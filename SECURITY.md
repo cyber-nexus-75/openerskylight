@@ -1,0 +1,39 @@
+# Security Model
+
+This repo is a bring-up script, not a network service, but the kiosk it builds has a network-exposed surface. This document describes what the script does and does not protect.
+
+## What the script changes on the target device
+
+- Installs packages from the linux-surface apt repo (key pinned via `signed-by` in `/etc/apt/keyrings`) and distro repos over HTTPS.
+- Downloads the OpenSkyLight AppImage over HTTPS from GitHub Releases.
+- Creates an unprivileged `kiosk` user (groups: `video`, `audio`, `input`, `autologin`) and enables LightDM autologin.
+- Installs a systemd user unit (`openskylight-kiosk.service`, `Restart=always`) for the kiosk process, falling back to an XDG autostart entry.
+- Optionally opens TCP 8420 in the host firewall (see below).
+
+## Threat model
+
+**Physical access = full session access.** LightDM autologin means anyone who can touch the device gets the kiosk session without a password. This is intentional for a wall kiosk, but it means the device should not be in a publicly reachable location, and the `kiosk` account must never be given sudo rights.
+
+**Companion web app port (TCP 8420).** When the OpenSkyLight companion web app is enabled in the app's settings, it listens on `0.0.0.0:8420`, and this script opens that port in ufw/firewalld for the whole LAN. Anyone on the LAN can then reach it. If you do not use the companion app from phones:
+
+```bash
+sudo ./setup-linux.sh ... --skip-firewall
+```
+
+or restrict the rule to a specific subnet instead of `ufw allow 8420/tcp`:
+
+```bash
+sudo ufw allow from 192.168.1.0/24 to any port 8420 proto tcp
+```
+
+The companion app's own authentication (e.g. `OSL_SERVER_TOKEN`) is the app's concern, not this script's — see the OpenSkyLight repo.
+
+**Server mode (`--kiosk-url`).** The kiosk browser loads the URL you pass. Use an `http://` LAN address or `https://`; do not point it at a public URL with embedded tokens — the URL is stored in plaintext in `/usr/local/bin/openskylight-kiosk` and the systemd unit, readable by the `kiosk` user and root only, but treat it as sensitive if it contains a token.
+
+**MOK enrollment password.** Generated fresh from `/dev/urandom` on every run, printed once to the terminal, and never written to disk or committed. Secure Boot stays enabled.
+
+**No secrets in this repo.** The script contains no tokens, keys, or passwords. Do not commit `*.env`, credentials, or device-specific URLs.
+
+## Reporting
+
+If you find a security issue in this script, open a private security advisory on GitHub rather than a public issue.
