@@ -9,7 +9,7 @@ Targets: Debian 13 (trixie), amd64, X11. Surface hardware requires the [linux-su
 1. Adds the linux-surface apt repository and installs `linux-image-surface`, `linux-headers-surface`, `libwacom-surface`, and `iptsd`. Touch and pen work after the next reboot; kernel updates arrive through apt like any other package.
 2. If Secure Boot is enabled, installs `linux-surface-secureboot-mok`, which auto-enrolls the linux-surface signing key. One interactive step at the next reboot: MOK Manager asks for a **one-time password that the script generates fresh on every run and prints at the end of its output** ("IMPORTANT: at the next reboot, MOK Manager asks for a one-time password: …"). Copy it from the terminal before rebooting. Secure Boot stays on.
 3. Either installs the OpenSkyLight AppImage to `/opt/openskylight` (explicit `--appimage` URL, or auto-resolved latest release via `--appimage-repo`), or installs Chromium (`--kiosk-url`) to display a server-hosted OpenSkyLight web app.
-4. Creates a `kiosk` user (if missing), writes an XDG autostart entry, and configures LightDM autologin into an X11 session. The machine boots straight into the display.
+4. Creates a `kiosk` user (if missing), installs a systemd user unit (`openskylight-kiosk.service` with `Restart=always`, so a crashed display relaunches itself; falls back to an XDG autostart entry if the user manager is unavailable), and configures LightDM autologin into an X11 session. The machine boots straight into the display.
 5. Opens TCP 8420 in the firewall (ufw or firewalld) so the companion web app is reachable from phones on the LAN.
 
 ## Usage
@@ -48,9 +48,22 @@ Options (exactly one of `--appimage` / `--kiosk-url` is required):
 - `--skip-mok` — do not enroll the Secure Boot key (Secure Boot must then be off)
 - `--skip-autologin` — install kernel and payload only, no kiosk session
 - `--skip-firewall` — do not open the companion web app port (TCP 8420)
+- `--dry-run`, `-n` — print every change that would be made (commands and file contents) without modifying the system; does not require root
 - `-h` — help
 
-Run it once on a fresh install, reboot, and the kiosk is live.
+Run it once on a fresh install, reboot, and the kiosk is live. Preview a run first with:
+
+```bash
+./setup-linux.sh --dry-run --kiosk-url http://192.168.1.10:8080/
+```
+
+## Security
+
+The kiosk uses LightDM autologin (physical access = session access) and, unless `--skip-firewall` is passed, opens TCP 8420 for the companion web app to the LAN. See [SECURITY.md](SECURITY.md) for the full threat model and hardening options.
+
+## License
+
+[MIT](LICENSE).
 
 ## App features relevant on Linux (v0.6.0+)
 
@@ -62,7 +75,7 @@ Run it once on a fresh install, reboot, and the kiosk is live.
 
 ## Status
 
-Syntax-checked with `bash -n`. Not yet executed on hardware. First validation target: Surface Pro 5, Debian 13 (trixie), X11, Secure Boot on. Treat the first run on real hardware as the test run.
+CI runs shellcheck, `bash -n`, and a `--dry-run` smoke test on every push (the dry-run needs no root and touches nothing). Not yet executed in non-dry-run mode on hardware. First validation target: Surface Pro 5, Debian 13 (trixie), X11, Secure Boot on. Treat the first real run as the test run.
 
 ## Roadmap
 

@@ -11,6 +11,7 @@
 # Usage:
 #   sudo ./setup-linux.sh --appimage <https-url> [options]
 #   sudo ./setup-linux.sh --kiosk-url <http-url> [options]
+#   ./setup-linux.sh --dry-run ...   (preview every change without touching the system)
 
 set -euo pipefail
 
@@ -36,10 +37,31 @@ KIOSK_USER="$DEFAULT_KIOSK_USER"
 WITH_MOK=1
 WITH_AUTOLOGIN=1
 WITH_FIREWALL=1
+DRY_RUN=0
 
 log() { printf '[%s] %s\n' "$SCRIPT_NAME" "$*"; }
 
 die() { printf '[%s] ERROR: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 1; }
+
+# Execute a shell command line, or just print it in dry-run mode.
+run() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '[dry-run] %s\n' "$*"
+    return 0
+  fi
+  eval "$*"
+}
+
+# Write stdin to a file, or just print the content in dry-run mode.
+write_file() {
+  local dest="$1"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '[dry-run] would write %s:\n' "$dest"
+    sed 's/^/    /'
+  else
+    cat > "$dest"
+  fi
+}
 
 usage() {
   cat <<EOF
@@ -55,6 +77,7 @@ Options:
   --skip-mok              Do not enroll the linux-surface Secure Boot key
   --skip-autologin        Do not configure LightDM autologin or the autostart entry
   --skip-firewall         Do not open the companion web app port (TCP 8420)
+  --dry-run, -n           Print every change that would be made, without modifying the system
   -h, --help              Show this help
 EOF
 }
@@ -88,6 +111,14 @@ parse_args() {
         ;;
       --skip-autologin)
         WITH_AUTOLOGIN=0
+        shift
+        ;;
+      --skip-firewall)
+        WITH_FIREWALL=0
+        shift
+        ;;
+      --dry-run|-n)
+        DRY_RUN=1
         shift
         ;;
       -h|--help)
@@ -126,7 +157,11 @@ parse_args() {
 }
 
 require_root() {
-  [ "$(id -u)" -eq 0 ] || die "run with sudo"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "Dry-run mode: no changes will be made"
+    return
+  fi
+  [ "$(id -u)" -eq 0 ] || die "run with sudo (or pass --dry-run to preview changes)"
 }
 
 detect_distro() {
@@ -143,19 +178,21 @@ detect_distro() {
 
 add_surface_repo() {
   log "Adding the linux-surface apt repository"
-  apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl gnupg
-  mkdir -p "$APT_KEYRING_DIR"
-  chmod 755 "$APT_KEYRING_DIR"
-  curl -fsSL "$SURFACE_KEY_URL" | gpg --dearmor > "$APT_KEYRING_DIR/linux-surface.gpg"
-  chmod 644 "$APT_KEYRING_DIR/linux-surface.gpg"
-  printf '%s\n' "$SURFACE_APT_LINE" > "$SURFACE_APT_LIST"
-  apt-get update -qq
+  run "apt-get update -qq"
+  run "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl gnupg"
+  run "mkdir -p '$APT_KEYRING_DIR'"
+  run "chmod 755 '$APT_KEYRING_DIR'"
+  run "curl -fsSL '$SURFACE_KEY_URL' | gpg --dearmor > '$APT_KEYRING_DIR/linux-surface.gpg'"
+  run "chmod 644 '$APT_KEYRING_DIR/linux-surface.gpg'"
+  write_file "$SURFACE_APT_LIST" <<EOF
+$SURFACE_APT_LINE
+EOF
+  run "apt-get update -qq"
 }
 
 install_surface_kernel() {
   log "Installing linux-surface kernel and iptsd"
-  DEBIAN_FRONTEND=noninteractive apt-get install -y "${SURFACE_PACKAGES[@]}"
+  run "DEBIAN_FRONTEND=noninteractive apt-get install -y ${SURFACE_PACKAGES[*]}"
   log "Kernel installed; it becomes active at the next reboot"
 }
 
@@ -164,10 +201,12 @@ enroll_mok() {
     log "Skipping Secure Boot key enrollment (--skip-mok)"
     return
   fi
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mokutil
-  if [ "$(mokutil --sb-state 2>/dev/null || true)" = "SecureBoot enabled" ]; then
+  run "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mokutil"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "Would check Secure Boot state with mokutil and enroll the key if enabled (password: $MOK_PASSWORD)"
+  elif [ "$(mokutil --sb-state 2>/dev/null || true)" = "SecureBoot enabled" ]; then
     log "Secure Boot is enabled; enrolling the linux-surface signing key"
-    DEBIAN_FRONTEND=noninteractive apt-get install -y "$MOK_PACKAGE"
+    run "DEBIAN_FRONTEND=noninteractive apt-get install -y '$MOK_PACKAGE'"
     log "IMPORTANT: at the next reboot, MOK Manager asks for a one-time password: $MOK_PASSWORD"
   else
     log "Secure Boot is disabled; skipping MOK enrollment"
@@ -181,6 +220,11 @@ resolve_appimage_url() {
   fi
   local repo="${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}"
   log "Resolving latest AppImage from GitHub Releases: $repo"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    APPIMAGE_URL="https://dry-run.invalid/openskylight.AppImage"
+    log "Dry-run: would query $GITHUB_API/repos/$repo/releases/latest for the .AppImage asset"
+    return
+  fi
   local url
   url="$(curl -fsSL "$GITHUB_API/repos/$repo/releases/latest" \
     | grep -oE '"browser_download_url":\s*"[^"]+\.AppImage"' \
@@ -198,14 +242,13 @@ configure_firewall() {
   fi
   if command -v ufw >/dev/null 2>&1; then
     log "Allowing companion web app on TCP $COMPANION_PORT (ufw)"
-    ufw allow "$COMPANION_PORT/tcp" comment 'OpenSkyLight companion' \
+    run "ufw allow '$COMPANION_PORT/tcp' comment 'OpenSkyLight companion'" \
       || log "warning: could not open port $COMPANION_PORT in ufw"
     return
   fi
   if command -v firewall-cmd >/dev/null 2>&1; then
     log "Allowing companion web app on TCP $COMPANION_PORT (firewalld)"
-    firewall-cmd --add-port="$COMPANION_PORT/tcp" \
-      && firewall-cmd --permanent --add-port="$COMPANION_PORT/tcp" \
+    run "firewall-cmd --add-port='$COMPANION_PORT/tcp' && firewall-cmd --permanent --add-port='$COMPANION_PORT/tcp'" \
       || log "warning: could not open port $COMPANION_PORT in firewalld"
     return
   fi
@@ -215,27 +258,60 @@ configure_firewall() {
 install_appimage() {
   log "Installing AppImage to $INSTALL_DIR"
   # Debian 13 (trixie) ships the FUSE 2 runtime as libfuse2t64.
-  if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libfuse2; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libfuse2t64 \
+  if ! run "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libfuse2"; then
+    run "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libfuse2t64" \
       || log "warning: FUSE 2 runtime not found; the AppImage may fail to launch"
   fi
-  mkdir -p "$INSTALL_DIR"
-  curl -fsSL "$APPIMAGE_URL" -o "$INSTALL_DIR/openskylight.AppImage"
-  chmod 755 "$INSTALL_DIR/openskylight.AppImage"
+  run "mkdir -p '$INSTALL_DIR'"
+  run "curl -fsSL '$APPIMAGE_URL' -o '$INSTALL_DIR/openskylight.AppImage'"
+  run "chmod 755 '$INSTALL_DIR/openskylight.AppImage'"
 }
 
 # Server mode: the app runs on another machine (npm run start:server there);
 # this device just boots into a fullscreen browser pointed at it.
 install_browser_kiosk() {
   log "Installing Chromium for the web kiosk ($KIOSK_URL)"
-  if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chromium; then
+  if ! run "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chromium"; then
     # Ubuntu ships chromium as a snap via the chromium-browser package.
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chromium-browser \
+    run "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chromium-browser" \
       || die "could not install chromium (or chromium-browser)"
   fi
-  CHROMIUM_BIN="$(command -v chromium || command -v chromium-browser)"
-  [ -n "$CHROMIUM_BIN" ] || die "chromium binary not found after install"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    CHROMIUM_BIN="/usr/bin/chromium"
+  else
+    CHROMIUM_BIN="$(command -v chromium || command -v chromium-browser)"
+    [ -n "$CHROMIUM_BIN" ] || die "chromium binary not found after install"
+  fi
   log "Chromium at $CHROMIUM_BIN"
+}
+
+# Install a systemd user unit that supervises the kiosk process with
+# Restart=always, so a crashed display comes back on its own.
+# Returns non-zero if the user manager is unavailable, so the caller can
+# fall back to the XDG autostart entry.
+install_kiosk_unit() {
+  local unit_dir="/home/$KIOSK_USER/.config/systemd/user"
+  local kiosk_group uid
+  kiosk_group="$(id -gn "$KIOSK_USER" 2>/dev/null || echo "$KIOSK_USER")"
+  uid="$(id -u "$KIOSK_USER" 2>/dev/null || echo 1000)"
+  run "mkdir -p '$unit_dir'"
+  write_file "$unit_dir/openskylight-kiosk.service" <<EOF
+[Unit]
+Description=OpenSkyLight Kiosk
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/openskylight-kiosk
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+EOF
+  run "chown -R '$KIOSK_USER:$kiosk_group' '/home/$KIOSK_USER/.config'"
+  run "loginctl enable-linger '$KIOSK_USER'"
+  run "runuser -u '$KIOSK_USER' -- env XDG_RUNTIME_DIR=/run/user/$uid DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus systemctl --user enable openskylight-kiosk.service"
 }
 
 configure_kiosk() {
@@ -246,12 +322,10 @@ configure_kiosk() {
 
   if ! id "$KIOSK_USER" >/dev/null 2>&1; then
     log "Creating kiosk user '$KIOSK_USER'"
-    useradd -m -s /bin/bash "$KIOSK_USER"
-    usermod -aG video,audio,input "$KIOSK_USER" || log "warning: could not add all auxiliary groups"
+    run "useradd -m -s /bin/bash '$KIOSK_USER'"
+    run "usermod -aG video,audio,input '$KIOSK_USER'" || log "warning: could not add all auxiliary groups"
   fi
 
-  log "Configuring XDG autostart for '$KIOSK_USER'"
-  local autostart_dir="/home/$KIOSK_USER/.config/autostart"
   local exec_line
   if [ -n "$KIOSK_URL" ]; then
     # If the server has OSL_SERVER_TOKEN set, point at the login URL once:
@@ -260,14 +334,30 @@ configure_kiosk() {
   else
     exec_line="$INSTALL_DIR/openskylight.AppImage --kiosk"
   fi
-  mkdir -p "$autostart_dir"
-  cat > "$autostart_dir/openskylight.desktop" <<EOF
+
+  log "Writing kiosk launcher /usr/local/bin/openskylight-kiosk"
+  write_file /usr/local/bin/openskylight-kiosk <<EOF
+#!/bin/sh
+exec $exec_line
+EOF
+  run "chmod 755 /usr/local/bin/openskylight-kiosk"
+
+  if install_kiosk_unit; then
+    log "Kiosk supervised by systemd user unit openskylight-kiosk.service (Restart=always)"
+  else
+    log "Systemd user unit could not be enabled; falling back to XDG autostart for '$KIOSK_USER'"
+    local autostart_dir="/home/$KIOSK_USER/.config/autostart"
+    run "mkdir -p '$autostart_dir'"
+    write_file "$autostart_dir/openskylight.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=OpenSkyLight Kiosk
-Exec=$exec_line
+Exec=/usr/local/bin/openskylight-kiosk
 EOF
-  chown -R "$KIOSK_USER":"$(id -gn "$KIOSK_USER")" "/home/$KIOSK_USER/.config"
+    local kiosk_group
+    kiosk_group="$(id -gn "$KIOSK_USER" 2>/dev/null || echo "$KIOSK_USER")"
+    run "chown -R '$KIOSK_USER:$kiosk_group' '/home/$KIOSK_USER/.config'"
+  fi
 
   log "Configuring LightDM autologin"
   local session="lightdm-xsession"
@@ -277,15 +367,15 @@ EOF
     [ -n "$first" ] && session="${first%.desktop}"
   fi
   log "Autologin session: $session"
-  mkdir -p /etc/lightdm/lightdm.conf.d
-  cat > /etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf <<EOF
+  run "mkdir -p /etc/lightdm/lightdm.conf.d"
+  write_file /etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf <<EOF
 [Seat:*]
 autologin-user=$KIOSK_USER
 autologin-user-timeout=0
 autologin-session=$session
 EOF
-  groupadd -f autologin
-  usermod -aG autologin "$KIOSK_USER" || log "warning: could not add '$KIOSK_USER' to the autologin group"
+  run "groupadd -f autologin"
+  run "usermod -aG autologin '$KIOSK_USER'" || log "warning: could not add '$KIOSK_USER' to the autologin group"
 }
 
 main() {

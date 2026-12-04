@@ -20,3 +20,29 @@ jobs:
           bash setup-linux.sh -h >/dev/null
       - name: shellcheck availability sanity
         run: shellcheck --version
+
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: dry-run smoke test (browser kiosk)
+        run: |
+          out="$(bash setup-linux.sh --dry-run --kiosk-url http://127.0.0.1:8420/ 2>&1)"
+          echo "$out"
+          echo "$out" | grep -q '\[dry-run\] apt-get' || { echo 'FAIL: no dry-run commands printed'; exit 1; }
+          echo "$out" | grep -q 'openskylight-kiosk.service' || { echo 'FAIL: systemd unit not planned'; exit 1; }
+          echo "$out" | grep -q 'Restart=always' || { echo 'FAIL: unit lacks Restart=always'; exit 1; }
+          echo "$out" | grep -q '70-openskylight-kiosk.conf' || { echo 'FAIL: LightDM conf not planned'; exit 1; }
+      - name: dry-run smoke test (appimage repo + skips)
+        run: |
+          out="$(bash setup-linux.sh -n --appimage-repo cyber-nexus-75/OpenSkyLight --skip-mok --skip-firewall --skip-autologin 2>&1)"
+          echo "$out"
+          echo "$out" | grep -q '\[dry-run\]' || { echo 'FAIL: no dry-run output'; exit 1; }
+          echo "$out" | grep -q 'api.github.com/repos/cyber-nexus-75/OpenSkyLight/releases/latest' || { echo 'FAIL: release resolution not planned'; exit 1; }
+          echo "$out" | grep -q 'Skipping firewall configuration' || { echo 'FAIL: --skip-firewall not honored'; exit 1; }
+      - name: dry-run must not require root and must change nothing
+        run: |
+          bash setup-linux.sh --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage >/dev/null
+          test ! -e /etc/apt/sources.list.d/linux-surface.list || { echo 'FAIL: apt list written in dry-run'; exit 1; }
+          test ! -e /usr/local/bin/openskylight-kiosk || { echo 'FAIL: launcher written in dry-run'; exit 1; }
+          test ! -e /etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf || { echo 'FAIL: lightdm conf written in dry-run'; exit 1; }
