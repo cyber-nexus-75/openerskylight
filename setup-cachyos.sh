@@ -43,6 +43,22 @@ log() { printf '[%s] %s\n' "$SCRIPT_NAME" "$*"; }
 
 die() { printf '[%s] ERROR: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 1; }
 
+# Security: APPIMAGE_URL/KIOSK_URL/APPIMAGE_REPO/KIOSK_USER are interpolated
+# into root-run shell commands and into autostart Exec lines, where quoting
+# alone is not a sufficient defense. Restrict them to a strict safe character
+# set up front (defense in depth against command injection through the
+# --appimage/--kiosk-url/--appimage-repo/--kiosk-user arguments, e.g. from a
+# copy-pasted command line).
+# Allowed: letters, digits and . _ ~ : / ? # @ ! % = -
+# (explicitly excludes brackets, quotes, backslash, $, backtick, ;, &, |,
+# <, >, ( ), commas, plus signs and all whitespace).
+url_is_safe() {
+  case "$1" in
+    *[!A-Za-z0-9._~:/?#@!%=-]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
 usage() {
   cat <<EOF
 Usage: sudo ./setup-cachyos.sh [--appimage <https-url> | --appimage-repo <owner/repo> | --kiosk-url <url>] [options]
@@ -123,12 +139,22 @@ parse_args() {
       https://*.AppImage) : ;;
       *) die "--appimage must be an https URL ending in .AppImage" ;;
     esac
+    url_is_safe "$APPIMAGE_URL" \
+      || die "--appimage URL contains characters that are not allowed (URL-safe charset only)"
+  elif [ -n "$APPIMAGE_REPO" ]; then
+    printf '%s' "$APPIMAGE_REPO" | grep -qE '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' \
+      || die "--appimage-repo must be owner/repo (letters, digits, '.', '_', '-' only)"
   elif [ -n "$KIOSK_URL" ]; then
     case "$KIOSK_URL" in
       http://*|https://*) : ;;
       *) die "--kiosk-url must be an http(s) URL" ;;
     esac
+    url_is_safe "$KIOSK_URL" \
+      || die "--kiosk-url contains characters that are not allowed (URL-safe charset only)"
   fi
+  # KIOSK_USER is interpolated into useradd/chown/autostart paths as root.
+  printf '%s' "$KIOSK_USER" | grep -qE '^[a-z_][a-z0-9_-]*$' \
+    || die "--kiosk-user must be a plain lowercase account name (letters, digits, '_', '-')"
   # No payload flag given: fall back to the latest AppImage from the default repo.
 }
 

@@ -11,7 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        uses: ludeeus/action-shellcheck@master
+        # Pinned to a commit SHA (defense in depth against tag/branch
+        # repointing in a third-party action).
+        uses: ludeeus/action-shellcheck@00b27aa7cb85167568cb48a3838b75f4265f2bca # master, 2024-06-20
         with:
           severity: error
       - name: bash syntax check
