@@ -12,7 +12,7 @@ emit() {
     printf 'set -euo pipefail\n\n'
     tail -n +2 "$adapter"
     printf '\n'
-    cat src/flow.sh
+    tail -n +2 src/flow.sh
   } > "$out"
 }
 

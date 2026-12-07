@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared bring-up flow, concatenated after a port adapter by build.sh.
 #
 # The adapter supplies the platform half of the seam: adapter_guard,
