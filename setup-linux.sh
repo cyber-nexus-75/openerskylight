@@ -43,6 +43,22 @@ log() { printf '[%s] %s\n' "$SCRIPT_NAME" "$*"; }
 
 die() { printf '[%s] ERROR: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 1; }
 
+# Security: APPIMAGE_URL/KIOSK_URL/APPIMAGE_REPO/KIOSK_USER are interpolated
+# into root-run shell commands (run() evals its argument) and into systemd
+# unit Exec lines, where quoting alone is not a sufficient defense. Restrict
+# them to a strict safe character set up front (defense in depth against
+# command injection through the --appimage/--kiosk-url/--appimage-repo/
+# --kiosk-user arguments, e.g. from a copy-pasted command line).
+# Allowed: letters, digits and . _ ~ : / ? # @ ! % = -
+# (explicitly excludes brackets, quotes, backslash, $, backtick, ;, &, |,
+# <, >, ( ), commas, plus signs and all whitespace).
+url_is_safe() {
+  case "$1" in
+    *[!A-Za-z0-9._~:/?#@!%=-]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
 # Execute a shell command line, or just print it in dry-run mode.
 run() {
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -143,17 +159,25 @@ parse_args() {
       https://*.AppImage) : ;;
       *) die "--appimage must be an https URL ending in .AppImage" ;;
     esac
+    url_is_safe "$APPIMAGE_URL" \
+      || die "--appimage URL contains characters that are not allowed (URL-safe charset only)"
   elif [ -n "$APPIMAGE_REPO" ]; then
-    : # resolved from the GitHub API in resolve_appimage_url
+    printf '%s' "$APPIMAGE_REPO" | grep -qE '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' \
+      || die "--appimage-repo must be owner/repo (letters, digits, '.', '_', '-' only)"
   elif [ -n "$KIOSK_URL" ]; then
     case "$KIOSK_URL" in
       http://*|https://*) : ;;
       *) die "--kiosk-url must be an http(s) URL" ;;
     esac
+    url_is_safe "$KIOSK_URL" \
+      || die "--kiosk-url contains characters that are not allowed (URL-safe charset only)"
   else
     usage >&2
     die "one of --appimage, --appimage-repo or --kiosk-url is required"
   fi
+  # KIOSK_USER is interpolated into useradd/chown/systemd paths as root.
+  printf '%s' "$KIOSK_USER" | grep -qE '^[a-z_][a-z0-9_-]*$' \
+    || die "--kiosk-user must be a plain lowercase account name (letters, digits, '_', '-')"
 }
 
 require_root() {
