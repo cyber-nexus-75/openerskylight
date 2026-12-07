@@ -29,7 +29,7 @@ sudo ./setup-linux.sh --appimage https://github.com/<you>/<fork>/releases/downlo
 sudo ./setup-linux.sh --appimage-repo <you>/<fork>
 ```
 
-Or connect the device to a server-hosted web app (run `npm run start:server` on the server first — see the [Server mode](https://github.com/cyber-nexus-75/OpenSkyLight#server-mode-host-on-a-server-open-from-any-device) section of the OpenSkyLight README):
+Or connect the device to a server-hosted web app (run `npm run start:server` on the server first — see the [server section](https://github.com/cyber-nexus-75/OpenSkyLight#server-mode-host-on-a-server-open-from-any-device) of the OpenSkyLight README):
 
 ```bash
 sudo ./setup-linux.sh --kiosk-url http://192.168.1.10:8080/
@@ -90,6 +90,8 @@ The kiosk uses LightDM autologin (physical access = session access) and, unless 
 - `src/adapter-debian.sh`, `src/adapter-arch.sh` — the port half of the seam: `adapter_guard`, `adapter_add_surface_repo`, `adapter_install_surface_kernel`, `adapter_install_package`, `adapter_secure_boot_state`, `adapter_mok_notice`, `adapter_install_appimage_runtime`, `adapter_install_browser`, `adapter_configure_autologin`.
 - `setup-linux.sh`, `setup-cachyos.sh` — single-file scripts, so a device can be provisioned from one file. CI fails if they drift from `src/`.
 - `tests/fixtures/` — a fake `os-release` and a stub `pacman`, so the Arch port's dry-run can run on any CI runner.
+- `GLOSSARY.md` — the vocabulary used here and in the ADRs: kiosk, payload, port, flow, adapter, plan.
+- `docs/adr/` — the decisions worth not re-arguing: generated single-file scripts, argv-only side effects, the plan as the test surface.
 
 `OS_RELEASE_FILE` overrides the file the distro guard reads; it exists so the Arch path is testable off Arch.
 
