@@ -1,30 +1,131 @@
 #!/usr/bin/env bash
-# OpenSkyLight Linux kiosk bring-up for Microsoft Surface devices.
-#
-# Installs the linux-surface kernel + iptsd (touch support), optionally
-# enrolls the linux-surface Secure Boot signing key, then either installs
-# the OpenSkyLight AppImage or points a browser kiosk at a server-hosted
-# OpenSkyLight web app (--kiosk-url), and configures LightDM autologin +
-# XDG autostart for the kiosk user.
-#
-# Targets: Debian 13 (trixie), amd64, X11.
-# Usage:
-#   sudo ./setup-linux.sh --appimage <https-url> [options]
-#   sudo ./setup-linux.sh --kiosk-url <http-url> [options]
-#   ./setup-linux.sh --dry-run ...   (preview every change without touching the system)
-
+# Generated from src/adapter-debian.sh and src/flow.sh by build.sh. Edit those files, not this one.
 set -euo pipefail
 
-SCRIPT_NAME="$(basename "$0")"
+# OpenSkyLight Linux kiosk bring-up for Microsoft Surface devices on Debian/Ubuntu.
+#
+# Debian-family adapter: apt + the linux-surface apt repo, mokutil for Secure
+# Boot, libfuse2(t64) for the AppImage, chromium for the web kiosk, LightDM for
+# autologin.
+#
+# Targets: Debian 13 (trixie), Ubuntu 22.04/24.04+, amd64, X11.
+
 APT_KEYRING_DIR="/etc/apt/keyrings"
-SURFACE_KEY_URL="https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc"
 SURFACE_APT_LIST="/etc/apt/sources.list.d/linux-surface.list"
 SURFACE_KEY_TMP="/tmp/linux-surface-key.asc"
 SURFACE_APT_LINE="deb [arch=amd64 signed-by=/etc/apt/keyrings/linux-surface.gpg] https://pkg.surfacelinux.com/debian release main"
 SURFACE_PACKAGES=(linux-image-surface linux-headers-surface libwacom-surface iptsd)
-MOK_PACKAGE="linux-surface-secureboot-mok"
 # One-time MOK enrollment password: generated fresh per run. Never hardcode it.
 MOK_PASSWORD="$(head -c 32 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 16)"
+
+adapter_guard() {
+  local os_release="${OS_RELEASE_FILE:-/etc/os-release}"
+  [ -r "$os_release" ] || die "$os_release missing; unsupported system"
+  # shellcheck source=/dev/null
+  . "$os_release"
+  case "${ID:-}" in
+    debian|ubuntu) : ;;
+    *) die "unsupported distro: ${ID:-unknown}; this port targets Debian 13+ and Ubuntu 22.04+" ;;
+  esac
+  command -v apt-get >/dev/null 2>&1 || die "apt-get not found"
+}
+
+adapter_add_surface_repo() {
+  log "Adding the linux-surface apt repository"
+  run apt-get update -qq
+  adapter_install_package curl gnupg
+  run mkdir -p "$APT_KEYRING_DIR"
+  run chmod 755 "$APT_KEYRING_DIR"
+  run curl -fsSL "$SURFACE_KEY_URL" -o "$SURFACE_KEY_TMP"
+  run gpg --dearmor --yes -o "$APT_KEYRING_DIR/linux-surface.gpg" "$SURFACE_KEY_TMP"
+  run rm -f "$SURFACE_KEY_TMP"
+  run chmod 644 "$APT_KEYRING_DIR/linux-surface.gpg"
+  write_file "$SURFACE_APT_LIST" <<EOF
+$SURFACE_APT_LINE
+EOF
+  run apt-get update -qq
+}
+
+adapter_install_surface_kernel() {
+  log "Installing linux-surface kernel and iptsd"
+  adapter_install_package "${SURFACE_PACKAGES[@]}"
+  log "Kernel installed; it becomes active at the next reboot"
+}
+
+adapter_install_package() {
+  run env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
+}
+
+adapter_secure_boot_state() {
+  adapter_install_package mokutil
+  if [ "$DRY_RUN" -eq 1 ]; then
+    SECURE_BOOT_STATE="unknown"
+    return 0
+  fi
+  if [ "$(mokutil --sb-state 2>/dev/null || true)" = "SecureBoot enabled" ]; then
+    SECURE_BOOT_STATE="enabled"
+  else
+    SECURE_BOOT_STATE="disabled"
+  fi
+}
+
+adapter_mok_notice() {
+  log "IMPORTANT: at the next reboot, MOK Manager asks for a one-time password: $MOK_PASSWORD"
+}
+
+adapter_install_appimage_runtime() {
+  if ! adapter_install_package libfuse2; then
+    # Debian 13 (trixie) ships the FUSE 2 runtime as libfuse2t64.
+    adapter_install_package libfuse2t64 \
+      || log "warning: FUSE 2 runtime not found; the AppImage may fail to launch"
+  fi
+}
+
+adapter_install_browser() {
+  if ! adapter_install_package chromium; then
+    # Ubuntu ships chromium as a snap via the chromium-browser package.
+    adapter_install_package chromium-browser \
+      || die "could not install chromium (or chromium-browser)"
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    CHROMIUM_BIN="/usr/bin/chromium"
+  else
+    CHROMIUM_BIN="$(command -v chromium || command -v chromium-browser)"
+    [ -n "$CHROMIUM_BIN" ] || die "chromium binary not found after install"
+  fi
+  log "Chromium at $CHROMIUM_BIN"
+}
+
+adapter_configure_autologin() {
+  local user="$1" session="lightdm-xsession" first
+  if [ -d /usr/share/xsessions ]; then
+    first="$(find /usr/share/xsessions -maxdepth 1 -name '*.desktop' -printf '%f\n' | sort | head -n1)"
+    if [ -n "$first" ]; then
+      session="${first%.desktop}"
+    fi
+  fi
+  log "Configuring LightDM autologin"
+  log "Autologin session: $session"
+  run mkdir -p /etc/lightdm/lightdm.conf.d
+  write_file /etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf <<EOF
+[Seat:*]
+autologin-user=$user
+autologin-user-timeout=0
+autologin-session=$session
+EOF
+}
+
+# Shared bring-up flow, concatenated after a port adapter by build.sh.
+#
+# The adapter supplies the platform half of the seam: adapter_guard,
+# adapter_add_surface_repo, adapter_install_surface_kernel,
+# adapter_install_package, adapter_secure_boot_state, adapter_mok_notice,
+# adapter_install_appimage_runtime, adapter_install_browser and
+# adapter_configure_autologin. Everything below is platform-neutral.
+
+SCRIPT_NAME="$(basename "$0")"
+SURFACE_KEY_URL="https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc"
+MOK_PACKAGE="linux-surface-secureboot-mok"
 INSTALL_DIR="/opt/openskylight"
 DEFAULT_KIOSK_USER="kiosk"
 DEFAULT_APPIMAGE_REPO="cyber-nexus-75/OpenSkyLight"
@@ -34,7 +135,9 @@ APPIMAGE_URL=""
 APPIMAGE_REPO=""
 KIOSK_URL=""
 CHROMIUM_BIN=""
+SECURE_BOOT_STATE=""
 KIOSK_USER="$DEFAULT_KIOSK_USER"
+WITH_KERNEL=1
 WITH_MOK=1
 WITH_AUTOLOGIN=1
 WITH_FIREWALL=1
@@ -77,10 +180,6 @@ run() {
   "$@"
 }
 
-apt_install() {
-  run env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
-}
-
 # Write stdin to a file, or just print the content in dry-run mode.
 write_file() {
   local dest="$1"
@@ -92,9 +191,20 @@ write_file() {
   fi
 }
 
+# Append stdin to a file, or just print the content in dry-run mode.
+append_file() {
+  local dest="$1"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    plan append "$dest"
+    sed 's/^/    /'
+  else
+    cat >> "$dest"
+  fi
+}
+
 usage() {
   cat <<EOF
-Usage: sudo ./setup-linux.sh (--appimage <url> | --appimage-repo <owner/repo> | --kiosk-url <url>) [options]
+Usage: sudo ./$SCRIPT_NAME (--appimage <url> | --appimage-repo <owner/repo> | --kiosk-url <url>) [options]
 
 Payload (exactly one):
   --appimage <url>        https URL of the OpenSkyLight .AppImage (GitHub Releases asset) — run the app locally
@@ -103,8 +213,9 @@ Payload (exactly one):
 
 Options:
   --kiosk-user <name>     Autologin account (default: kiosk, created if missing)
+  --skip-kernel           Do not add the linux-surface repo or install the kernel (for an already-converted machine)
   --skip-mok              Do not enroll the linux-surface Secure Boot key
-  --skip-autologin        Do not configure LightDM autologin or the autostart entry
+  --skip-autologin        Do not configure the display manager autologin or the autostart entry
   --skip-firewall         Do not open the companion web app port (TCP 8420)
   --dry-run, -n           Print the plan (one tab-separated record per action) without modifying the system
   -h, --help              Show this help
@@ -133,6 +244,10 @@ parse_args() {
         [ $# -ge 2 ] || die "--kiosk-user needs a name"
         KIOSK_USER="$2"
         shift 2
+        ;;
+      --skip-kernel)
+        WITH_KERNEL=0
+        shift
         ;;
       --skip-mok)
         WITH_MOK=0
@@ -202,37 +317,8 @@ require_root() {
 }
 
 detect_distro() {
-  [ -r /etc/os-release ] || die "/etc/os-release missing; unsupported system"
-  # shellcheck source=/dev/null
-  . /etc/os-release
-  case "${ID:-}" in
-    debian|ubuntu) : ;;
-    *) die "unsupported distro: ${ID:-unknown}; use Debian 12+ or Ubuntu 22.04/24.04+" ;;
-  esac
-  command -v apt-get >/dev/null 2>&1 || die "apt-get not found"
+  adapter_guard
   log "Detected ${PRETTY_NAME:-$ID}"
-}
-
-add_surface_repo() {
-  log "Adding the linux-surface apt repository"
-  run apt-get update -qq
-  apt_install curl gnupg
-  run mkdir -p "$APT_KEYRING_DIR"
-  run chmod 755 "$APT_KEYRING_DIR"
-  run curl -fsSL "$SURFACE_KEY_URL" -o "$SURFACE_KEY_TMP"
-  run gpg --dearmor --yes -o "$APT_KEYRING_DIR/linux-surface.gpg" "$SURFACE_KEY_TMP"
-  run rm -f "$SURFACE_KEY_TMP"
-  run chmod 644 "$APT_KEYRING_DIR/linux-surface.gpg"
-  write_file "$SURFACE_APT_LIST" <<EOF
-$SURFACE_APT_LINE
-EOF
-  run apt-get update -qq
-}
-
-install_surface_kernel() {
-  log "Installing linux-surface kernel and iptsd"
-  apt_install "${SURFACE_PACKAGES[@]}"
-  log "Kernel installed; it becomes active at the next reboot"
 }
 
 enroll_mok() {
@@ -240,16 +326,22 @@ enroll_mok() {
     log "Skipping Secure Boot key enrollment (--skip-mok)"
     return
   fi
-  apt_install mokutil
-  if [ "$DRY_RUN" -eq 1 ]; then
-    log "Would check Secure Boot state with mokutil and enroll the key if enabled (password: $MOK_PASSWORD)"
-  elif [ "$(mokutil --sb-state 2>/dev/null || true)" = "SecureBoot enabled" ]; then
-    log "Secure Boot is enabled; enrolling the linux-surface signing key"
-    apt_install "$MOK_PACKAGE"
-    log "IMPORTANT: at the next reboot, MOK Manager asks for a one-time password: $MOK_PASSWORD"
-  else
-    log "Secure Boot is disabled; skipping MOK enrollment"
-  fi
+  adapter_secure_boot_state
+  case "$SECURE_BOOT_STATE" in
+    enabled)
+      log "Secure Boot is enabled; enrolling the linux-surface signing key"
+      adapter_install_package "$MOK_PACKAGE" \
+        || die "could not install $MOK_PACKAGE; disable Secure Boot in the firmware or enroll the key manually"
+      adapter_mok_notice
+      ;;
+    disabled)
+      log "Secure Boot is disabled; skipping MOK enrollment"
+      ;;
+    *)
+      log "Secure Boot state is unreadable without touching the system; would enroll the key if enabled"
+      adapter_mok_notice
+      ;;
+  esac
 }
 
 resolve_appimage_url() {
@@ -297,11 +389,7 @@ configure_firewall() {
 
 install_appimage() {
   log "Installing AppImage to $INSTALL_DIR"
-  # Debian 13 (trixie) ships the FUSE 2 runtime as libfuse2t64.
-  if ! apt_install libfuse2; then
-    apt_install libfuse2t64 \
-      || log "warning: FUSE 2 runtime not found; the AppImage may fail to launch"
-  fi
+  adapter_install_appimage_runtime
   run mkdir -p "$INSTALL_DIR"
   run curl -fsSL "$APPIMAGE_URL" -o "$INSTALL_DIR/openskylight.AppImage"
   run chmod 755 "$INSTALL_DIR/openskylight.AppImage"
@@ -311,18 +399,7 @@ install_appimage() {
 # this device just boots into a fullscreen browser pointed at it.
 install_browser_kiosk() {
   log "Installing Chromium for the web kiosk ($KIOSK_URL)"
-  if ! apt_install chromium; then
-    # Ubuntu ships chromium as a snap via the chromium-browser package.
-    apt_install chromium-browser \
-      || die "could not install chromium (or chromium-browser)"
-  fi
-  if [ "$DRY_RUN" -eq 1 ]; then
-    CHROMIUM_BIN="/usr/bin/chromium"
-  else
-    CHROMIUM_BIN="$(command -v chromium || command -v chromium-browser)"
-    [ -n "$CHROMIUM_BIN" ] || die "chromium binary not found after install"
-  fi
-  log "Chromium at $CHROMIUM_BIN"
+  adapter_install_browser
 }
 
 # Install a systemd user unit that supervises the kiosk process with
@@ -399,21 +476,8 @@ EOF
     run chown -R "$KIOSK_USER:$kiosk_group" "/home/$KIOSK_USER/.config"
   fi
 
-  log "Configuring LightDM autologin"
-  local session="lightdm-xsession"
-  if [ -d /usr/share/xsessions ]; then
-    local first
-    first="$(find /usr/share/xsessions -maxdepth 1 -name '*.desktop' -printf '%f\n' | sort | head -n1)"
-    [ -n "$first" ] && session="${first%.desktop}"
-  fi
-  log "Autologin session: $session"
-  run mkdir -p /etc/lightdm/lightdm.conf.d
-  write_file /etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf <<EOF
-[Seat:*]
-autologin-user=$KIOSK_USER
-autologin-user-timeout=0
-autologin-session=$session
-EOF
+  adapter_configure_autologin "$KIOSK_USER"
+
   run groupadd -f autologin
   run usermod -aG autologin "$KIOSK_USER" || log "warning: could not add '$KIOSK_USER' to the autologin group"
 }
@@ -422,9 +486,13 @@ main() {
   parse_args "$@"
   require_root
   detect_distro
-  add_surface_repo
-  install_surface_kernel
-  enroll_mok
+  if [ "$WITH_KERNEL" -eq 1 ]; then
+    adapter_add_surface_repo
+    adapter_install_surface_kernel
+    enroll_mok
+  else
+    log "Skipping kernel installation (--skip-kernel)"
+  fi
   if [ -n "$KIOSK_URL" ]; then
     install_browser_kiosk
   else
@@ -434,6 +502,7 @@ main() {
   configure_kiosk
   configure_firewall
   log "Done. Reboot to activate the surface kernel and start the kiosk."
+  log "After reboot, verify the kernel with: uname -r   (output must contain 'surface')"
 }
 
 main "$@"

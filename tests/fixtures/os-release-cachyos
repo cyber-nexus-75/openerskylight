@@ -1,0 +1,4 @@
+NAME="CachyOS Linux"
+PRETTY_NAME="CachyOS Linux (dry-run fixture)"
+ID=cachyos
+ID_LIKE=arch
