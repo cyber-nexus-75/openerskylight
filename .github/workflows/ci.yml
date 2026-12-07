@@ -16,16 +16,23 @@ jobs:
         uses: ludeeus/action-shellcheck@00b27aa7cb85167568cb48a3838b75f4265f2bca # master, 2024-06-20
         with:
           severity: error
+      - name: published scripts match src/
+        run: |
+          bash build.sh
+          if ! git diff --exit-code; then
+            echo 'FAIL: setup-*.sh are stale; run build.sh and commit the result'
+            exit 1
+          fi
       - name: bash syntax check
         run: |
-          for f in setup-linux.sh setup-cachyos.sh .github/scripts/feature-watch.sh; do
+          for f in setup-linux.sh setup-cachyos.sh build.sh .github/scripts/feature-watch.sh; do
             bash -n "$f"
           done
           bash setup-linux.sh -h >/dev/null
           bash setup-cachyos.sh -h >/dev/null
       - name: side-effect seam takes argv, never a string to eval
         run: |
-          if grep -n 'eval' setup-linux.sh; then
+          if grep -rn 'eval' setup-linux.sh setup-cachyos.sh src/; then
             echo 'FAIL: eval reintroduced in the side-effect seam (pass argv to run)'
             exit 1
           fi
@@ -63,9 +70,30 @@ jobs:
           expect "Skipping firewall configuration" '--skip-firewall not honored'
           expect "Skipping Secure Boot key enrollment" '--skip-mok not honored'
           refute "plan${tab}write${tab}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" '--skip-autologin not honored'
+      - name: dry-run smoke test (arch port, fixture distro)
+        run: |
+          set -euo pipefail
+          out="$(OS_RELEASE_FILE=tests/fixtures/os-release-cachyos PATH="$PWD/tests/fixtures/bin:$PATH" \
+            bash setup-cachyos.sh --dry-run --kiosk-url http://127.0.0.1:8420/ 2>&1)"
+          echo "$out"
+          tab=$'\t'
+          expect() { grep -qF -- "$1" <<<"$out" || { echo "FAIL: $2"; exit 1; }; }
+          refute() { if grep -qF -- "$1" <<<"$out"; then echo "FAIL: $2"; exit 1; fi; }
+          expect "plan${tab}append${tab}/etc/pacman.conf" 'pacman repo not planned'
+          expect "plan${tab}exec${tab}pacman${tab}-Syu${tab}--noconfirm" 'system upgrade not planned'
+          expect "plan${tab}exec${tab}pacman${tab}-S${tab}--needed${tab}--noconfirm${tab}linux-surface" 'surface kernel not planned'
+          expect "plan${tab}exec${tab}pacman${tab}-S${tab}--needed${tab}--noconfirm${tab}chromium" 'chromium not planned'
+          expect "plan${tab}write${tab}/etc/sddm.conf.d/70-openskylight-kiosk.conf" 'SDDM conf not planned'
+          expect "plan${tab}write${tab}/home/kiosk/.config/systemd/user/openskylight-kiosk.service" 'systemd unit not planned'
+          refute "plan${tab}write${tab}/etc/apt/sources.list.d/linux-surface.list" 'arch port planned an apt list'
       - name: dry-run must not require root and must change nothing
         run: |
           bash setup-linux.sh --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage >/dev/null
+          OS_RELEASE_FILE=tests/fixtures/os-release-cachyos PATH="$PWD/tests/fixtures/bin:$PATH" \
+            bash setup-cachyos.sh --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage >/dev/null
+          test ! -e /tmp/linux-surface-key.asc || { echo 'FAIL: key downloaded in dry-run'; exit 1; }
+          test ! -e /etc/pacman.conf || { echo 'FAIL: pacman.conf touched in dry-run'; exit 1; }
+          test ! -e /etc/sddm.conf.d/70-openskylight-kiosk.conf || { echo 'FAIL: sddm conf written in dry-run'; exit 1; }
           test ! -e /etc/apt/sources.list.d/linux-surface.list || { echo 'FAIL: apt list written in dry-run'; exit 1; }
           test ! -e /usr/local/bin/openskylight-kiosk || { echo 'FAIL: launcher written in dry-run'; exit 1; }
           test ! -e /etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf || { echo 'FAIL: lightdm conf written in dry-run'; exit 1; }

@@ -2,14 +2,16 @@
 
 One-script bring-up for running [OpenSkyLight](https://github.com/lowerygt/OpenSkyLight) (or your fork of it) as a wall kiosk on a Microsoft Surface device under Linux.
 
-Targets: Debian 13 (trixie), amd64, X11. Surface hardware requires the [linux-surface](https://github.com/linux-surface/linux-surface) kernel; stock distro kernels do not drive the touchscreen.
+Targets: Debian 13 (trixie) and CachyOS / Arch Linux, amd64 or x86_64, X11. Surface hardware requires the [linux-surface](https://github.com/linux-surface/linux-surface) kernel; stock distro kernels do not drive the touchscreen.
+
+`setup-linux.sh` is the Debian-family port (apt, LightDM); `setup-cachyos.sh` is the Arch-family port (pacman, SDDM or LightDM). Both run the same flow, so a flag, the dry-run plan and the kiosk session behave the same on either.
 
 ## What it does
 
-1. Adds the linux-surface apt repository and installs `linux-image-surface`, `linux-headers-surface`, `libwacom-surface`, and `iptsd`. Touch and pen work after the next reboot; kernel updates arrive through apt like any other package.
-2. If Secure Boot is enabled, installs `linux-surface-secureboot-mok`, which auto-enrolls the linux-surface signing key. One interactive step at the next reboot: MOK Manager asks for a **one-time password that the script generates fresh on every run and prints at the end of its output** ("IMPORTANT: at the next reboot, MOK Manager asks for a one-time password: …"). Copy it from the terminal before rebooting. Secure Boot stays on.
+1. Adds the linux-surface package repository and installs the Surface kernel, its headers, `libwacom-surface`, and `iptsd` (the package names differ per port). Touch and pen work after the next reboot; kernel updates arrive through the package manager like any other package.
+2. If Secure Boot is enabled, installs `linux-surface-secureboot-mok`, which auto-enrolls the linux-surface signing key. One interactive step at the next reboot: MOK Manager asks for a **one-time password — generated fresh on every run and printed by the Debian port; on the Arch port, use the password the package prints during install** ("IMPORTANT: at the next reboot, MOK Manager asks for a one-time password: …"). Copy it from the terminal before rebooting. Secure Boot stays on.
 3. Either installs the OpenSkyLight AppImage to `/opt/openskylight` (explicit `--appimage` URL, or auto-resolved latest release via `--appimage-repo`), or installs Chromium (`--kiosk-url`) to display a server-hosted OpenSkyLight web app.
-4. Creates a `kiosk` user (if missing), installs a systemd user unit (`openskylight-kiosk.service` with `Restart=always`, so a crashed display relaunches itself; falls back to an XDG autostart entry if the user manager is unavailable), and configures LightDM autologin into an X11 session. The machine boots straight into the display.
+4. Creates a `kiosk` user (if missing), installs a systemd user unit (`openskylight-kiosk.service` with `Restart=always`, so a crashed display relaunches itself; falls back to an XDG autostart entry if the user manager is unavailable), and configures autologin into an X11 session (LightDM on Debian, SDDM or LightDM on Arch). The machine boots straight into the display.
 5. Opens TCP 8420 in the firewall (ufw or firewalld) so the companion web app is reachable from phones on the LAN.
 
 ## Usage
@@ -33,6 +35,8 @@ Or connect the device to a server-hosted web app (run `npm run start:server` on 
 sudo ./setup-linux.sh --kiosk-url http://192.168.1.10:8080/
 ```
 
+On CachyOS or Arch, use `./setup-cachyos.sh` with the same flags.
+
 If the server sets `OSL_SERVER_TOKEN`, point at its login URL instead — it sets the session cookie and redirects to the app:
 
 ```bash
@@ -45,6 +49,7 @@ Options (exactly one of `--appimage` / `--kiosk-url` is required):
 - `--appimage-repo <owner/repo>` — resolve the latest `.AppImage` from this repo's Releases
 - `--kiosk-url <url>` — display a server-hosted OpenSkyLight web app in a Chromium kiosk
 - `--kiosk-user <name>` — autologin account (default `kiosk`, created if missing)
+- `--skip-kernel` — do not add the linux-surface repo or install the kernel (already-converted machine)
 - `--skip-mok` — do not enroll the Secure Boot key (Secure Boot must then be off)
 - `--skip-autologin` — install kernel and payload only, no kiosk session
 - `--skip-firewall` — do not open the companion web app port (TCP 8420)
@@ -73,9 +78,24 @@ The kiosk uses LightDM autologin (physical access = session access) and, unless 
 - **Timer tile** (v0.8.0): countdown timers with presets, persistence, and an alarm. No Linux-specific setup.
 - **Auto-update**: the app checks GitHub Releases in the background and shows a "Restart now" pill on the display when an update is ready.
 
+## Repository layout
+
+`setup-linux.sh` and `setup-cachyos.sh` are **generated**. Edit `src/`, then regenerate:
+
+```bash
+./build.sh
+```
+
+- `src/flow.sh` — the platform-neutral flow: argument policy, plan, payload, kiosk session, firewall, systemd unit.
+- `src/adapter-debian.sh`, `src/adapter-arch.sh` — the port half of the seam: `adapter_guard`, `adapter_add_surface_repo`, `adapter_install_surface_kernel`, `adapter_install_package`, `adapter_secure_boot_state`, `adapter_mok_notice`, `adapter_install_appimage_runtime`, `adapter_install_browser`, `adapter_configure_autologin`.
+- `setup-linux.sh`, `setup-cachyos.sh` — single-file scripts, so a device can be provisioned from one file. CI fails if they drift from `src/`.
+- `tests/fixtures/` — a fake `os-release` and a stub `pacman`, so the Arch port's dry-run can run on any CI runner.
+
+`OS_RELEASE_FILE` overrides the file the distro guard reads; it exists so the Arch path is testable off Arch.
+
 ## Status
 
-CI runs shellcheck, `bash -n` on every script, a guard against `eval` in the side-effect seam, and `--dry-run` smoke tests that assert the plan records on every push (the dry-run needs no root and touches nothing). Not yet executed in non-dry-run mode on hardware. First validation target: Surface Pro 5, Debian 13 (trixie), X11, Secure Boot on. Treat the first real run as the test run.
+CI runs shellcheck, `bash -n` on every script, a guard against `eval` in the side-effect seam, a check that the published scripts match `src/`, and `--dry-run` smoke tests for both ports that assert the plan records on every push (the dry-run needs no root and touches nothing). Not yet executed in non-dry-run mode on hardware. First validation target: Surface Pro 5, Debian 13 (trixie), X11, Secure Boot on. Treat the first real run as the test run.
 
 ## Roadmap
 
