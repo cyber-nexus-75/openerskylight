@@ -19,6 +19,7 @@ SCRIPT_NAME="$(basename "$0")"
 APT_KEYRING_DIR="/etc/apt/keyrings"
 SURFACE_KEY_URL="https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc"
 SURFACE_APT_LIST="/etc/apt/sources.list.d/linux-surface.list"
+SURFACE_KEY_TMP="/tmp/linux-surface-key.asc"
 SURFACE_APT_LINE="deb [arch=amd64 signed-by=/etc/apt/keyrings/linux-surface.gpg] https://pkg.surfacelinux.com/debian release main"
 SURFACE_PACKAGES=(linux-image-surface linux-headers-surface libwacom-surface iptsd)
 MOK_PACKAGE="linux-surface-secureboot-mok"
@@ -44,11 +45,11 @@ log() { printf '[%s] %s\n' "$SCRIPT_NAME" "$*"; }
 die() { printf '[%s] ERROR: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 1; }
 
 # Security: APPIMAGE_URL/KIOSK_URL/APPIMAGE_REPO/KIOSK_USER are interpolated
-# into root-run shell commands (run() evals its argument) and into systemd
-# unit Exec lines, where quoting alone is not a sufficient defense. Restrict
-# them to a strict safe character set up front (defense in depth against
-# command injection through the --appimage/--kiosk-url/--appimage-repo/
-# --kiosk-user arguments, e.g. from a copy-pasted command line).
+# into generated shell scripts (the kiosk launcher and the systemd unit Exec
+# line), where quoting alone is not a sufficient defense. Restrict them to a
+# strict safe character set up front (defense in depth against command
+# injection through the --appimage/--kiosk-url/--appimage-repo/--kiosk-user
+# arguments, e.g. from a copy-pasted command line).
 # Allowed: letters, digits and . _ ~ : / ? # @ ! % = -
 # (explicitly excludes brackets, quotes, backslash, $, backtick, ;, &, |,
 # <, >, ( ), commas, plus signs and all whitespace).
@@ -59,20 +60,32 @@ url_is_safe() {
   esac
 }
 
-# Execute a shell command line, or just print it in dry-run mode.
+# One machine-readable record per action, so tests assert on argv not prose.
+plan() {
+  local kind="$1"
+  shift
+  printf 'plan\t%s' "$kind"
+  printf '\t%s' "$@"
+  printf '\n'
+}
+
 run() {
   if [ "$DRY_RUN" -eq 1 ]; then
-    printf '[dry-run] %s\n' "$*"
+    plan exec "$@"
     return 0
   fi
-  eval "$*"
+  "$@"
+}
+
+apt_install() {
+  run env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
 }
 
 # Write stdin to a file, or just print the content in dry-run mode.
 write_file() {
   local dest="$1"
   if [ "$DRY_RUN" -eq 1 ]; then
-    printf '[dry-run] would write %s:\n' "$dest"
+    plan write "$dest"
     sed 's/^/    /'
   else
     cat > "$dest"
@@ -93,7 +106,7 @@ Options:
   --skip-mok              Do not enroll the linux-surface Secure Boot key
   --skip-autologin        Do not configure LightDM autologin or the autostart entry
   --skip-firewall         Do not open the companion web app port (TCP 8420)
-  --dry-run, -n           Print every change that would be made, without modifying the system
+  --dry-run, -n           Print the plan (one tab-separated record per action) without modifying the system
   -h, --help              Show this help
 EOF
 }
@@ -202,21 +215,23 @@ detect_distro() {
 
 add_surface_repo() {
   log "Adding the linux-surface apt repository"
-  run "apt-get update -qq"
-  run "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl gnupg"
-  run "mkdir -p '$APT_KEYRING_DIR'"
-  run "chmod 755 '$APT_KEYRING_DIR'"
-  run "curl -fsSL '$SURFACE_KEY_URL' | gpg --dearmor > '$APT_KEYRING_DIR/linux-surface.gpg'"
-  run "chmod 644 '$APT_KEYRING_DIR/linux-surface.gpg'"
+  run apt-get update -qq
+  apt_install curl gnupg
+  run mkdir -p "$APT_KEYRING_DIR"
+  run chmod 755 "$APT_KEYRING_DIR"
+  run curl -fsSL "$SURFACE_KEY_URL" -o "$SURFACE_KEY_TMP"
+  run gpg --dearmor --yes -o "$APT_KEYRING_DIR/linux-surface.gpg" "$SURFACE_KEY_TMP"
+  run rm -f "$SURFACE_KEY_TMP"
+  run chmod 644 "$APT_KEYRING_DIR/linux-surface.gpg"
   write_file "$SURFACE_APT_LIST" <<EOF
 $SURFACE_APT_LINE
 EOF
-  run "apt-get update -qq"
+  run apt-get update -qq
 }
 
 install_surface_kernel() {
   log "Installing linux-surface kernel and iptsd"
-  run "DEBIAN_FRONTEND=noninteractive apt-get install -y ${SURFACE_PACKAGES[*]}"
+  apt_install "${SURFACE_PACKAGES[@]}"
   log "Kernel installed; it becomes active at the next reboot"
 }
 
@@ -225,12 +240,12 @@ enroll_mok() {
     log "Skipping Secure Boot key enrollment (--skip-mok)"
     return
   fi
-  run "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mokutil"
+  apt_install mokutil
   if [ "$DRY_RUN" -eq 1 ]; then
     log "Would check Secure Boot state with mokutil and enroll the key if enabled (password: $MOK_PASSWORD)"
   elif [ "$(mokutil --sb-state 2>/dev/null || true)" = "SecureBoot enabled" ]; then
     log "Secure Boot is enabled; enrolling the linux-surface signing key"
-    run "DEBIAN_FRONTEND=noninteractive apt-get install -y '$MOK_PACKAGE'"
+    apt_install "$MOK_PACKAGE"
     log "IMPORTANT: at the next reboot, MOK Manager asks for a one-time password: $MOK_PASSWORD"
   else
     log "Secure Boot is disabled; skipping MOK enrollment"
@@ -266,13 +281,14 @@ configure_firewall() {
   fi
   if command -v ufw >/dev/null 2>&1; then
     log "Allowing companion web app on TCP $COMPANION_PORT (ufw)"
-    run "ufw allow '$COMPANION_PORT/tcp' comment 'OpenSkyLight companion'" \
+    run ufw allow "$COMPANION_PORT/tcp" comment "OpenSkyLight companion" \
       || log "warning: could not open port $COMPANION_PORT in ufw"
     return
   fi
   if command -v firewall-cmd >/dev/null 2>&1; then
     log "Allowing companion web app on TCP $COMPANION_PORT (firewalld)"
-    run "firewall-cmd --add-port='$COMPANION_PORT/tcp' && firewall-cmd --permanent --add-port='$COMPANION_PORT/tcp'" \
+    run firewall-cmd --add-port="$COMPANION_PORT/tcp" \
+      && run firewall-cmd --permanent --add-port="$COMPANION_PORT/tcp" \
       || log "warning: could not open port $COMPANION_PORT in firewalld"
     return
   fi
@@ -282,22 +298,22 @@ configure_firewall() {
 install_appimage() {
   log "Installing AppImage to $INSTALL_DIR"
   # Debian 13 (trixie) ships the FUSE 2 runtime as libfuse2t64.
-  if ! run "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libfuse2"; then
-    run "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libfuse2t64" \
+  if ! apt_install libfuse2; then
+    apt_install libfuse2t64 \
       || log "warning: FUSE 2 runtime not found; the AppImage may fail to launch"
   fi
-  run "mkdir -p '$INSTALL_DIR'"
-  run "curl -fsSL '$APPIMAGE_URL' -o '$INSTALL_DIR/openskylight.AppImage'"
-  run "chmod 755 '$INSTALL_DIR/openskylight.AppImage'"
+  run mkdir -p "$INSTALL_DIR"
+  run curl -fsSL "$APPIMAGE_URL" -o "$INSTALL_DIR/openskylight.AppImage"
+  run chmod 755 "$INSTALL_DIR/openskylight.AppImage"
 }
 
 # Server mode: the app runs on another machine (npm run start:server there);
 # this device just boots into a fullscreen browser pointed at it.
 install_browser_kiosk() {
   log "Installing Chromium for the web kiosk ($KIOSK_URL)"
-  if ! run "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chromium"; then
+  if ! apt_install chromium; then
     # Ubuntu ships chromium as a snap via the chromium-browser package.
-    run "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chromium-browser" \
+    apt_install chromium-browser \
       || die "could not install chromium (or chromium-browser)"
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -318,7 +334,7 @@ install_kiosk_unit() {
   local kiosk_group uid
   kiosk_group="$(id -gn "$KIOSK_USER" 2>/dev/null || echo "$KIOSK_USER")"
   uid="$(id -u "$KIOSK_USER" 2>/dev/null || echo 1000)"
-  run "mkdir -p '$unit_dir'"
+  run mkdir -p "$unit_dir"
   write_file "$unit_dir/openskylight-kiosk.service" <<EOF
 [Unit]
 Description=OpenSkyLight Kiosk
@@ -333,9 +349,9 @@ RestartSec=3
 [Install]
 WantedBy=default.target
 EOF
-  run "chown -R '$KIOSK_USER:$kiosk_group' '/home/$KIOSK_USER/.config'"
-  run "loginctl enable-linger '$KIOSK_USER'"
-  run "runuser -u '$KIOSK_USER' -- env XDG_RUNTIME_DIR=/run/user/$uid DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus systemctl --user enable openskylight-kiosk.service"
+  run chown -R "$KIOSK_USER:$kiosk_group" "/home/$KIOSK_USER/.config"
+  run loginctl enable-linger "$KIOSK_USER"
+  run runuser -u "$KIOSK_USER" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" systemctl --user enable openskylight-kiosk.service
 }
 
 configure_kiosk() {
@@ -346,8 +362,8 @@ configure_kiosk() {
 
   if ! id "$KIOSK_USER" >/dev/null 2>&1; then
     log "Creating kiosk user '$KIOSK_USER'"
-    run "useradd -m -s /bin/bash '$KIOSK_USER'"
-    run "usermod -aG video,audio,input '$KIOSK_USER'" || log "warning: could not add all auxiliary groups"
+    run useradd -m -s /bin/bash "$KIOSK_USER"
+    run usermod -aG video,audio,input "$KIOSK_USER" || log "warning: could not add all auxiliary groups"
   fi
 
   local exec_line
@@ -364,14 +380,14 @@ configure_kiosk() {
 #!/bin/sh
 exec $exec_line
 EOF
-  run "chmod 755 /usr/local/bin/openskylight-kiosk"
+  run chmod 755 /usr/local/bin/openskylight-kiosk
 
   if install_kiosk_unit; then
     log "Kiosk supervised by systemd user unit openskylight-kiosk.service (Restart=always)"
   else
     log "Systemd user unit could not be enabled; falling back to XDG autostart for '$KIOSK_USER'"
     local autostart_dir="/home/$KIOSK_USER/.config/autostart"
-    run "mkdir -p '$autostart_dir'"
+    run mkdir -p "$autostart_dir"
     write_file "$autostart_dir/openskylight.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -380,7 +396,7 @@ Exec=/usr/local/bin/openskylight-kiosk
 EOF
     local kiosk_group
     kiosk_group="$(id -gn "$KIOSK_USER" 2>/dev/null || echo "$KIOSK_USER")"
-    run "chown -R '$KIOSK_USER:$kiosk_group' '/home/$KIOSK_USER/.config'"
+    run chown -R "$KIOSK_USER:$kiosk_group" "/home/$KIOSK_USER/.config"
   fi
 
   log "Configuring LightDM autologin"
@@ -391,15 +407,15 @@ EOF
     [ -n "$first" ] && session="${first%.desktop}"
   fi
   log "Autologin session: $session"
-  run "mkdir -p /etc/lightdm/lightdm.conf.d"
+  run mkdir -p /etc/lightdm/lightdm.conf.d
   write_file /etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf <<EOF
 [Seat:*]
 autologin-user=$KIOSK_USER
 autologin-user-timeout=0
 autologin-session=$session
 EOF
-  run "groupadd -f autologin"
-  run "usermod -aG autologin '$KIOSK_USER'" || log "warning: could not add '$KIOSK_USER' to the autologin group"
+  run groupadd -f autologin
+  run usermod -aG autologin "$KIOSK_USER" || log "warning: could not add '$KIOSK_USER' to the autologin group"
 }
 
 main() {

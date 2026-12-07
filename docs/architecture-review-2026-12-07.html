@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Architecture review for openskylight-linux</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+    </script>
+    <style>
+      .seam { stroke-dasharray: 5 5; }
+      .leak { stroke: #dc2626; }
+      .deep { background: linear-gradient(135deg, #0f172a, #1e293b); }
+      .skinny { min-height: 100%; }
+      .schematic { letter-spacing: 0.08em; }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans antialiased">
+    <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+      <header class="space-y-4">
+        <h1 class="font-serif text-4xl leading-tight">Architecture review for openskylight-linux</h1>
+        <p class="text-slate-500 text-sm">2026-12-07 · HEAD <span class="font-mono">dc956c6</span> · 2 scripts, 829 lines, 16 shared function names, 245 byte-identical lines</p>
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-600 uppercase tracking-wider schematic">
+          <span class="flex items-center gap-2"><span class="inline-block w-6 h-3 border border-slate-500 bg-white"></span>module</span>
+          <span class="flex items-center gap-2"><svg width="28" height="6"><line x1="0" y1="3" x2="28" y2="3" class="seam" stroke="#475569" stroke-width="2"/></svg>seam</span>
+          <span class="flex items-center gap-2"><svg width="28" height="8"><line x1="0" y1="4" x2="28" y2="4" class="leak" stroke-width="2"/></svg>leakage</span>
+          <span class="flex items-center gap-2"><span class="inline-block w-6 h-3 deep"></span>deep module</span>
+        </div>
+        <p class="text-sm text-slate-600">No <span class="font-mono">GLOSSARY.md</span>, no <span class="font-mono">docs/adr/</span>. Domain terms below come from the README and the scripts' own usage text.</p>
+      </header>
+
+      <section id="candidates" class="space-y-10">
+
+        <!-- C1 -->
+        <article id="c1" class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <header class="border-b border-slate-100 px-6 py-5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="rounded-full bg-emerald-100 text-emerald-800 text-xs px-2.5 py-1 font-semibold uppercase tracking-wider">Strong</span>
+              <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2.5 py-1 font-mono">ports &amp; adapters</span>
+            </div>
+            <h2 class="font-serif text-2xl mt-3">Collapse the two platform ports onto one adapter seam</h2>
+            <p class="font-mono text-sm text-slate-500 mt-1">setup-linux.sh · setup-cachyos.sh</p>
+          </header>
+
+          <div class="px-6 py-6 grid md:grid-cols-2 gap-6">
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before — the flow is the duplication</p>
+              <div class="grid grid-cols-2 gap-3 h-[300px]">
+                <div class="flex flex-col gap-1.5">
+                  <div class="text-xs uppercase tracking-wider text-slate-500 text-center">setup-linux.sh</div>
+                  <div class="border border-slate-300 rounded px-2 py-1 text-xs text-center">parse_args</div>
+                  <div class="border border-slate-300 rounded px-2 py-1 text-xs text-center">run / write_file</div>
+                  <div class="border border-emerald-300 bg-emerald-50 rounded px-2 py-1 text-xs text-center">apt repo</div>
+                  <div class="border border-slate-300 rounded px-2 py-1 text-xs text-center">kernel</div>
+                  <div class="border border-emerald-300 bg-emerald-50 rounded px-2 py-1 text-xs text-center">mokutil</div>
+                  <div class="border border-slate-300 rounded px-2 py-1 text-xs text-center">payload</div>
+                  <div class="border border-emerald-300 bg-emerald-50 rounded px-2 py-1 text-xs text-center">lightdm</div>
+                  <div class="border border-slate-300 rounded px-2 py-1 text-xs text-center">firewall</div>
+                </div>
+                <div class="flex flex-col gap-1.5">
+                  <div class="text-xs uppercase tracking-wider text-slate-500 text-center">setup-cachyos.sh</div>
+                  <div class="border border-slate-300 rounded px-2 py-1 text-xs text-center">parse_args</div>
+                  <div class="border border-dashed border-red-400 bg-red-50 rounded px-2 py-1 text-xs text-center text-red-700">no run / no dry-run</div>
+                  <div class="border border-emerald-300 bg-emerald-50 rounded px-2 py-1 text-xs text-center">pacman repo</div>
+                  <div class="border border-slate-300 rounded px-2 py-1 text-xs text-center">kernel</div>
+                  <div class="border border-emerald-300 bg-emerald-50 rounded px-2 py-1 text-xs text-center">efivars</div>
+                  <div class="border border-slate-300 rounded px-2 py-1 text-xs text-center">payload</div>
+                  <div class="border border-emerald-300 bg-emerald-50 rounded px-2 py-1 text-xs text-center">sddm + lightdm</div>
+                  <div class="border border-slate-300 rounded px-2 py-1 text-xs text-center">firewall</div>
+                </div>
+              </div>
+              <p class="text-xs text-slate-500 mt-3">Green = the part that actually varies. Everything else is copied.</p>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After — one flow, two adapters</p>
+              <div class="h-[300px] flex flex-col items-stretch justify-between">
+                <div class="deep text-white rounded-lg px-4 py-3 text-center">
+                  <div class="text-xs uppercase tracking-wider text-slate-300">deep module</div>
+                  <div class="font-semibold mt-0.5">bring-up flow</div>
+                  <div class="text-[11px] text-slate-300 mt-1">argv parsing · safety policy · plan · ordering</div>
+                </div>
+                <div class="flex items-center justify-center">
+                  <svg width="100%" height="36" viewBox="0 0 400 36" preserveAspectRatio="none">
+                    <path d="M200 0 L200 18" class="seam" stroke="#475569" stroke-width="2" fill="none"/>
+                    <path d="M200 18 L80 18 M200 18 L320 18" stroke="#475569" stroke-width="2" fill="none"/>
+                    <path d="M80 18 L80 34 M320 18 L320 34" class="seam" stroke="#475569" stroke-width="2" fill="none"/>
+                  </svg>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <div class="border border-slate-300 rounded px-3 py-2 text-center">
+                    <div class="text-xs uppercase tracking-wider text-slate-500">adapter</div>
+                    <div class="text-sm font-medium">apt / lightdm</div>
+                  </div>
+                  <div class="border border-slate-300 rounded px-3 py-2 text-center">
+                    <div class="text-xs uppercase tracking-wider text-slate-500">adapter</div>
+                    <div class="text-sm font-medium">pacman / sddm</div>
+                  </div>
+                </div>
+                <div class="text-[11px] text-slate-500 text-center">Adapter interface: add_repo · install · bootloader · enroll · session</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="px-6 pb-6 grid md:grid-cols-2 gap-6">
+            <div class="space-y-3">
+              <div>
+                <h3 class="text-xs uppercase tracking-wider text-slate-500">Problem</h3>
+                <p class="text-sm mt-1">The duplicated module is the whole flow: 245 identical lines, and flow-level policy keeps landing in one port only.</p>
+              </div>
+              <div>
+                <h3 class="text-xs uppercase tracking-wider text-slate-500">Solution</h3>
+                <p class="text-sm mt-1">Move the flow behind one interface and let each distro satisfy a five-operation adapter seam.</p>
+              </div>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500">Wins</h3>
+              <ul class="text-sm mt-1 space-y-1 list-disc list-inside">
+                <li>locality: injection policy written once</li>
+                <li>leverage: a third distro is one adapter</li>
+                <li>dry-run exists on every port</li>
+                <li>one plan format, one test suite</li>
+              </ul>
+              <div class="mt-3 rounded-md bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
+                Friction with the README's "one-script bring-up" promise: the published file must stay self-contained, so the flow and its adapter need a build step that concatenates them.
+              </div>
+            </div>
+          </div>
+          <div class="px-6 pb-5 text-xs text-slate-500 font-mono">
+            evidence: 470e54f added the injection guard to linux, adbe564 re-added it to cachyos · d227f6c added dry-run + systemd unit to linux only
+          </div>
+        </article>
+
+        <!-- C2 -->
+        <article id="c2" class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <header class="border-b border-slate-100 px-6 py-5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="rounded-full bg-emerald-100 text-emerald-800 text-xs px-2.5 py-1 font-semibold uppercase tracking-wider">Strong</span>
+              <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2.5 py-1 font-mono">in-process</span>
+            </div>
+            <h2 class="font-serif text-2xl mt-3">Make the side-effect module take argv, not a string it evals</h2>
+            <p class="font-mono text-sm text-slate-500 mt-1">setup-linux.sh:63 · 31 <span class="normal-case">run "…"</span> call sites · url_is_safe setup-linux.sh:55</p>
+          </header>
+
+          <div class="px-6 py-6 grid md:grid-cols-2 gap-6">
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before — string tunnel</p>
+              <pre class="mermaid">
+flowchart TB
+  A["caller"] -->|"one string"| B["run()"]
+  B -->|"eval"| C["shell"]
+  C --> D["apt-get"]
+  C -.->|"metacharacters"| E["injection"]
+  F["url_is_safe()"] -.->|"guards"| A
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class C,E leak
+              </pre>
+              <p class="text-xs text-slate-500 mt-2">Caller must know shell quoting to use the module correctly.</p>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After — argv list</p>
+              <div class="h-[220px] flex flex-col justify-center gap-3">
+                <div class="border border-slate-300 rounded px-3 py-2 font-mono text-xs">run apt-get install -y "${pkgs[@]}"</div>
+                <div class="flex justify-center">
+                  <svg width="24" height="28"><line x1="12" y1="0" x2="12" y2="20" stroke="#475569" stroke-width="2"/><path d="M6 18 L12 26 L18 18" fill="none" stroke="#475569" stroke-width="2"/></svg>
+                </div>
+                <div class="deep text-white rounded px-3 py-3 text-center">
+                  <div class="text-xs uppercase tracking-wider text-slate-300">deep module</div>
+                  <div class="text-sm font-semibold mt-1">run</div>
+                  <div class="text-[11px] text-slate-300 mt-1">exec once, no word splitting, no re-parse</div>
+                </div>
+                <div class="grid grid-cols-2 gap-2 text-[11px] text-center">
+                  <div class="border border-slate-300 rounded py-1">real system</div>
+                  <div class="border border-slate-300 rounded py-1">dry-run plan</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="px-6 pb-6 grid md:grid-cols-2 gap-6">
+            <div class="space-y-3">
+              <div>
+                <h3 class="text-xs uppercase tracking-wider text-slate-500">Problem</h3>
+                <p class="text-sm mt-1">The interface is a shell string, so its contract includes quoting rules — and two security commits were spent defending it.</p>
+              </div>
+              <div>
+                <h3 class="text-xs uppercase tracking-wider text-slate-500">Solution</h3>
+                <p class="text-sm mt-1"><span class="font-mono text-xs">run cmd args…</span>; the dry-run branch is the second adapter at the same seam.</p>
+              </div>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500">Wins</h3>
+              <ul class="text-sm mt-1 space-y-1 list-disc list-inside">
+                <li>injection becomes unrepresentable</li>
+                <li>two adapters: exec and plan</li>
+                <li>url_is_safe shrinks to unit-file concern</li>
+                <li>31 call sites stop re-auditing quoting</li>
+              </ul>
+            </div>
+          </div>
+          <div class="px-6 pb-5 text-xs text-slate-500 font-mono">
+            deletion test: deleting run() spreads 31 quotes plus one eval across callers — it earns its keep; only its interface is wrong
+          </div>
+        </article>
+
+        <!-- C3 -->
+        <article id="c3" class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <header class="border-b border-slate-100 px-6 py-5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="rounded-full bg-emerald-100 text-emerald-800 text-xs px-2.5 py-1 font-semibold uppercase tracking-wider">Strong</span>
+              <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2.5 py-1 font-mono">mock</span>
+            </div>
+            <h2 class="font-serif text-2xl mt-3">Give the flow a plan, and let CI read the plan instead of the prose</h2>
+            <p class="font-mono text-sm text-slate-500 mt-1">.github/workflows/ci.yml · run() and write_file() in setup-linux.sh</p>
+          </header>
+
+          <div class="px-6 py-6 grid md:grid-cols-2 gap-6">
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before — tests cross the seam by grepping log lines</p>
+              <div class="space-y-2">
+                <div class="border border-slate-300 rounded px-3 py-2 text-xs">stdout prose <span class="text-slate-400">"[dry-run] apt-get update -qq"</span></div>
+                <div class="flex justify-center"><svg width="24" height="20"><line x1="12" y1="0" x2="12" y2="14" stroke="#475569" stroke-width="2"/><path d="M6 12 L12 19 L18 12" fill="none" stroke="#475569" stroke-width="2"/></svg></div>
+                <div class="border border-red-300 bg-red-50 rounded px-3 py-2 text-xs text-red-700">grep -q '\[dry-run\] apt-get'</div>
+                <div class="border border-red-300 bg-red-50 rounded px-3 py-2 text-xs text-red-700">grep -q 'Restart=always'</div>
+                <div class="border border-red-300 bg-red-50 rounded px-3 py-2 text-xs text-red-700">grep -q '70-openskylight-kiosk.conf'</div>
+                <div class="pt-2 border-t border-dashed border-slate-300 text-xs text-slate-600">setup-cachyos.sh: <span class="font-mono">--dry-run</span> → ERROR: unknown option</div>
+                <div class="text-xs text-slate-600">scripts covered by <span class="font-mono">bash -n</span>: 1 of 3</div>
+              </div>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After — plan records, one assertion per step</p>
+              <div class="space-y-2">
+                <div class="border border-slate-300 rounded px-3 py-2 text-xs font-mono">exec&#9;apt-get install -y linux-image-surface iptsd</div>
+                <div class="border border-slate-300 rounded px-3 py-2 text-xs font-mono">write&#9;/usr/local/bin/openskylight-kiosk</div>
+                <div class="border border-slate-300 rounded px-3 py-2 text-xs font-mono">unit&#9;openskylight-kiosk.service Restart=always</div>
+                <div class="flex justify-center"><svg width="24" height="20"><line x1="12" y1="0" x2="12" y2="14" stroke="#475569" stroke-width="2"/><path d="M6 12 L12 19 L18 12" fill="none" stroke="#475569" stroke-width="2"/></svg></div>
+                <div class="border border-emerald-300 bg-emerald-50 rounded px-3 py-2 text-xs text-emerald-800">golden plan per platform, diffed in CI</div>
+                <div class="pt-2 border-t border-dashed border-slate-300 text-xs text-slate-600">both scripts, one harness, no root</div>
+                <div class="text-xs text-slate-600">drift between ports fails a test</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="px-6 pb-6 grid md:grid-cols-2 gap-6">
+            <div class="space-y-3">
+              <div>
+                <h3 class="text-xs uppercase tracking-wider text-slate-500">Problem</h3>
+                <p class="text-sm mt-1">The only observable interface is prose, so tests assert on wording and one port is untestable.</p>
+              </div>
+              <div>
+                <h3 class="text-xs uppercase tracking-wider text-slate-500">Solution</h3>
+                <p class="text-sm mt-1">Emit one record per planned action, keep logs human, assert the plan against a fixture.</p>
+              </div>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500">Wins</h3>
+              <ul class="text-sm mt-1 space-y-1 list-disc list-inside">
+                <li>interface is the test surface</li>
+                <li>leverage: one harness, both ports</li>
+                <li>locality: drift fails one test</li>
+                <li>log wording stops being load-bearing</li>
+              </ul>
+            </div>
+          </div>
+          <div class="px-6 pb-5 text-xs text-slate-500 font-mono">
+            ci.yml smoke steps grep 3 prose substrings · setup-cachyos.sh and feature-watch.sh have no smoke coverage
+          </div>
+        </article>
+
+        <!-- C4 -->
+        <article id="c4" class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <header class="border-b border-slate-100 px-6 py-5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="rounded-full bg-amber-100 text-amber-800 text-xs px-2.5 py-1 font-semibold uppercase tracking-wider">Worth exploring</span>
+              <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2.5 py-1 font-mono">ports &amp; adapters</span>
+            </div>
+            <h2 class="font-serif text-2xl mt-3">One kiosk-session module: supervisor × display manager</h2>
+            <p class="font-mono text-sm text-slate-500 mt-1">configure_kiosk() setup-linux.sh:341 · setup-cachyos.sh:317 · install_kiosk_unit() setup-linux.sh:316</p>
+          </header>
+
+          <div class="px-6 py-6 grid md:grid-cols-2 gap-6">
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before — four mechanisms, five call sites, two behaviours</p>
+              <div class="h-[300px] flex flex-col justify-start gap-2">
+                <div class="border border-slate-300 rounded px-3 py-1.5 text-xs">systemd user unit <span class="text-slate-400">(linux only)</span></div>
+                <div class="border border-slate-300 rounded px-3 py-1.5 text-xs">XDG autostart <span class="text-slate-400">(both, as fallback)</span></div>
+                <div class="border border-slate-300 rounded px-3 py-1.5 text-xs">lightdm.conf.d <span class="text-slate-400">(linux)</span></div>
+                <div class="border border-slate-300 rounded px-3 py-1.5 text-xs">sddm.conf.d <span class="text-slate-400">(cachyos)</span></div>
+                <div class="border border-red-300 bg-red-50 rounded px-3 py-1.5 text-xs text-red-700">no X11 session: linux defaults lightdm-xsession</div>
+                <div class="border border-red-300 bg-red-50 rounded px-3 py-1.5 text-xs text-red-700">no X11 session: cachyos dies</div>
+                <div class="border border-dashed border-slate-400 rounded px-3 py-1.5 text-xs text-slate-600">same concept, two answers</div>
+              </div>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After — one interface, internals absorbed</p>
+              <div class="relative h-[300px] flex items-center justify-center">
+                <div class="deep text-white rounded-lg px-5 py-4 w-full text-center">
+                  <div class="text-xs uppercase tracking-wider text-slate-300">deep module</div>
+                  <div class="font-semibold mt-1">install_kiosk_session</div>
+                  <div class="text-[11px] text-slate-300 mt-1">exec line · kiosk user → session that survives a crash</div>
+                  <div class="mt-4 grid grid-cols-2 gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
+                    <div class="border border-slate-600 rounded py-1">systemd user</div>
+                    <div class="border border-slate-600 rounded py-1">autostart</div>
+                    <div class="border border-slate-600 rounded py-1">lightdm</div>
+                    <div class="border border-slate-600 rounded py-1">sddm</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="px-6 pb-6 grid md:grid-cols-2 gap-6">
+            <div class="space-y-3">
+              <div>
+                <h3 class="text-xs uppercase tracking-wider text-slate-500">Problem</h3>
+                <p class="text-sm mt-1">"What starts the display" leaks across callers: the flow must know four mechanisms and two fallback rules.</p>
+              </div>
+              <div>
+                <h3 class="text-xs uppercase tracking-wider text-slate-500">Solution</h3>
+                <p class="text-sm mt-1">One module picks supervisor and display-manager adapter, and owns the session-detection fallback.</p>
+              </div>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500">Wins</h3>
+              <ul class="text-sm mt-1 space-y-1 list-disc list-inside">
+                <li>locality: session policy in one place</li>
+                <li>two adapters per axis = real seam</li>
+                <li>fallback rules become testable</li>
+                <li>flow call sites drop four mechanisms</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- C5 -->
+        <article id="c5" class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <header class="border-b border-slate-100 px-6 py-5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="rounded-full bg-amber-100 text-amber-800 text-xs px-2.5 py-1 font-semibold uppercase tracking-wider">Worth exploring</span>
+              <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2.5 py-1 font-mono">local-substitutable</span>
+            </div>
+            <h2 class="font-serif text-2xl mt-3">One Secure Boot policy, a detector behind the seam</h2>
+            <p class="font-mono text-sm text-slate-500 mt-1">enroll_mok() both ports · secure_boot_enabled() setup-cachyos.sh:183 · MOK_PASSWORD setup-linux.sh:26</p>
+          </header>
+
+          <div class="px-6 py-6 grid md:grid-cols-2 gap-6">
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before — three answers to "is the key enrolled"</p>
+              <pre class="mermaid">
+sequenceDiagram
+  participant L as setup-linux
+  participant C as setup-cachyos
+  participant FW as firmware
+  L->>FW: mokutil --sb-state
+  FW-->>L: string compare
+  L->>L: generated password
+  C->>FW: read efivar byte 4
+  FW-->>C: od -tu1
+  C->>C: "read the package output"
+              </pre>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After — policy once, detector swapped</p>
+              <div class="h-[280px] flex flex-col justify-center gap-3">
+                <div class="deep text-white rounded px-4 py-3 text-center">
+                  <div class="text-xs uppercase tracking-wider text-slate-300">deep module</div>
+                  <div class="font-semibold mt-1">enroll_surface_key</div>
+                  <div class="text-[11px] text-slate-300 mt-1">detect → install package → surface one password</div>
+                </div>
+                <div class="flex justify-center">
+                  <svg width="60" height="30"><line x1="30" y1="0" x2="30" y2="16" class="seam" stroke="#475569" stroke-width="2"/><path d="M30 16 L6 16 M30 16 L54 16" stroke="#475569" stroke-width="2" fill="none"/><path d="M6 16 L6 28 M54 16 L54 28" class="seam" stroke="#475569" stroke-width="2" fill="none"/></svg>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <div class="border border-slate-300 rounded px-3 py-2 text-center text-xs">mokutil detector</div>
+                  <div class="border border-slate-300 rounded px-3 py-2 text-center text-xs">efivar detector</div>
+                </div>
+                <div class="text-[11px] text-slate-500 text-center">policy tests use a fake detector</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="px-6 pb-6 grid md:grid-cols-2 gap-6">
+            <div class="space-y-3">
+              <div>
+                <h3 class="text-xs uppercase tracking-wider text-slate-500">Problem</h3>
+                <p class="text-sm mt-1">Same policy, two detectors and two password stories, so no single place answers "is Secure Boot handled".</p>
+              </div>
+              <div>
+                <h3 class="text-xs uppercase tracking-wider text-slate-500">Solution</h3>
+                <p class="text-sm mt-1">Policy module owns generate-or-read-password; the detector is the only thing the platform supplies.</p>
+              </div>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500">Wins</h3>
+              <ul class="text-sm mt-1 space-y-1 list-disc list-inside">
+                <li>leverage: one policy, N ports</li>
+                <li>detector is substitutable in tests</li>
+                <li>one password story for users</li>
+                <li>Secure Boot answers stop diverging</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- C6 -->
+        <article id="c6" class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <header class="border-b border-slate-100 px-6 py-5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="rounded-full bg-slate-200 text-slate-700 text-xs px-2.5 py-1 font-semibold uppercase tracking-wider">Speculative</span>
+              <span class="rounded-full bg-slate-100 text-slate-700 text-xs px-2.5 py-1 font-mono">in-process</span>
+            </div>
+            <h2 class="font-serif text-2xl mt-3">Name the domain: GLOSSARY.md, and ADRs for the constraints</h2>
+            <p class="font-mono text-sm text-slate-500 mt-1">new GLOSSARY.md · new docs/adr/</p>
+          </header>
+
+          <div class="px-6 py-6 grid md:grid-cols-2 gap-6">
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before — mass diagram, terms defined only in prose</p>
+              <div class="h-[300px] flex items-end justify-around gap-6">
+                <div class="flex flex-col items-center gap-1">
+                  <div class="w-24 h-6 border-2 border-red-400 bg-red-50"></div>
+                  <div class="w-24 h-24 border-2 border-red-400 bg-red-50"></div>
+                  <div class="text-[10px] uppercase tracking-wider text-red-700 text-center">docs</div>
+                </div>
+                <div class="flex flex-col items-center gap-1">
+                  <div class="w-24 h-6 border-2 border-red-400 bg-red-50"></div>
+                  <div class="w-24 h-24 border-2 border-red-400 bg-red-50"></div>
+                  <div class="text-[10px] uppercase tracking-wider text-red-700 text-center">decisions</div>
+                </div>
+              </div>
+              <p class="text-xs text-slate-500 mt-2">"payload", "kiosk user", "surface kernel", "dry-run": defined nowhere reusable.</p>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After — short interface, the reasoning behind it</p>
+              <div class="h-[300px] flex items-end justify-around gap-6">
+                <div class="flex flex-col items-center gap-1">
+                  <div class="w-24 h-6 border-2 border-slate-500 bg-white"></div>
+                  <div class="w-24 h-40 border-2 border-slate-500 bg-white"></div>
+                  <div class="text-[10px] uppercase tracking-wider text-slate-600 text-center">GLOSSARY.md</div>
+                </div>
+                <div class="flex flex-col items-center gap-1">
+                  <div class="w-24 h-6 border-2 border-slate-500 bg-white"></div>
+                  <div class="w-24 h-28 border-2 border-slate-500 bg-white"></div>
+                  <div class="text-[10px] uppercase tracking-wider text-slate-600 text-center">ADR-0001..3</div>
+                </div>
+              </div>
+              <p class="text-xs text-slate-500 mt-2">Next review stops re-suggesting what the ADRs already settled.</p>
+            </div>
+          </div>
+
+          <div class="px-6 pb-6 grid md:grid-cols-2 gap-6">
+            <div class="space-y-3">
+              <div>
+                <h3 class="text-xs uppercase tracking-wider text-slate-500">Problem</h3>
+                <p class="text-sm mt-1">Load-bearing terms and constraints live in the README's prose, so every review re-derives them — or contradicts them.</p>
+              </div>
+              <div>
+                <h3 class="text-xs uppercase tracking-wider text-slate-500">Solution</h3>
+                <p class="text-sm mt-1">A glossary for domain terms and three ADRs: single-file distribution, dry-run as the test surface, LightDM as the apt default.</p>
+              </div>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500">Wins</h3>
+              <ul class="text-sm mt-1 space-y-1 list-disc list-inside">
+                <li>AI-navigable: terms resolve once</li>
+                <li>ADRs stop re-litigation</li>
+                <li>review vocabulary matches code</li>
+                <li>cheap: no code moves</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <section id="top-recommendation">
+        <div class="rounded-xl border-2 border-emerald-300 bg-emerald-50/60 px-6 py-6">
+          <p class="text-xs uppercase tracking-wider text-emerald-800">Top recommendation</p>
+          <h2 class="font-serif text-2xl mt-2"><a href="#c2" class="underline decoration-emerald-400 underline-offset-4">C2 — run takes argv, not a string it evals</a></h2>
+          <p class="text-sm mt-2 max-w-3xl">Every other candidate has to pass through this seam: a plan format needs argv to serialise, and an adapter interface needs argv to express "install these packages" without a quoting contract. It is one module, 31 call sites, and it retires the reason two security commits exist.</p>
+          <p class="text-xs text-slate-600 mt-3 font-mono">then C3, then C1 · C1 carries a real cost (a build step) and deserves the grilling before anyone writes it</p>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

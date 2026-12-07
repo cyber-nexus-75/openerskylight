@@ -18,8 +18,17 @@ jobs:
           severity: error
       - name: bash syntax check
         run: |
-          bash -n setup-linux.sh
+          for f in setup-linux.sh setup-cachyos.sh .github/scripts/feature-watch.sh; do
+            bash -n "$f"
+          done
           bash setup-linux.sh -h >/dev/null
+          bash setup-cachyos.sh -h >/dev/null
+      - name: side-effect seam takes argv, never a string to eval
+        run: |
+          if grep -n 'eval' setup-linux.sh; then
+            echo 'FAIL: eval reintroduced in the side-effect seam (pass argv to run)'
+            exit 1
+          fi
       - name: shellcheck availability sanity
         run: shellcheck --version
 
@@ -29,19 +38,31 @@ jobs:
       - uses: actions/checkout@v4
       - name: dry-run smoke test (browser kiosk)
         run: |
+          set -euo pipefail
           out="$(bash setup-linux.sh --dry-run --kiosk-url http://127.0.0.1:8420/ 2>&1)"
           echo "$out"
-          echo "$out" | grep -q '\[dry-run\] apt-get' || { echo 'FAIL: no dry-run commands printed'; exit 1; }
-          echo "$out" | grep -q 'openskylight-kiosk.service' || { echo 'FAIL: systemd unit not planned'; exit 1; }
-          echo "$out" | grep -q 'Restart=always' || { echo 'FAIL: unit lacks Restart=always'; exit 1; }
-          echo "$out" | grep -q '70-openskylight-kiosk.conf' || { echo 'FAIL: LightDM conf not planned'; exit 1; }
+          tab=$'\t'
+          expect() { grep -qF -- "$1" <<<"$out" || { echo "FAIL: $2"; exit 1; }; }
+          expect "plan${tab}exec${tab}env${tab}DEBIAN_FRONTEND=noninteractive${tab}apt-get${tab}install${tab}-y${tab}chromium" 'chromium install not planned'
+          expect "plan${tab}write${tab}/usr/local/bin/openskylight-kiosk" 'kiosk launcher not planned'
+          expect "plan${tab}exec${tab}chmod${tab}755${tab}/usr/local/bin/openskylight-kiosk" 'launcher not made executable'
+          expect "plan${tab}write${tab}/home/kiosk/.config/systemd/user/openskylight-kiosk.service" 'systemd unit not planned'
+          expect "Restart=always" 'unit lacks Restart=always'
+          expect "plan${tab}write${tab}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" 'LightDM conf not planned'
+          expect "autologin-user=kiosk" 'autologin user missing'
       - name: dry-run smoke test (appimage repo + skips)
         run: |
+          set -euo pipefail
           out="$(bash setup-linux.sh -n --appimage-repo cyber-nexus-75/OpenSkyLight --skip-mok --skip-firewall --skip-autologin 2>&1)"
           echo "$out"
-          echo "$out" | grep -q '\[dry-run\]' || { echo 'FAIL: no dry-run output'; exit 1; }
-          echo "$out" | grep -q 'api.github.com/repos/cyber-nexus-75/OpenSkyLight/releases/latest' || { echo 'FAIL: release resolution not planned'; exit 1; }
-          echo "$out" | grep -q 'Skipping firewall configuration' || { echo 'FAIL: --skip-firewall not honored'; exit 1; }
+          tab=$'\t'
+          expect() { grep -qF -- "$1" <<<"$out" || { echo "FAIL: $2"; exit 1; }; }
+          refute() { if grep -qF -- "$1" <<<"$out"; then echo "FAIL: $2"; exit 1; fi; }
+          expect "plan${tab}exec${tab}" 'no plan records printed'
+          expect "api.github.com/repos/cyber-nexus-75/OpenSkyLight/releases/latest" 'release resolution not planned'
+          expect "Skipping firewall configuration" '--skip-firewall not honored'
+          expect "Skipping Secure Boot key enrollment" '--skip-mok not honored'
+          refute "plan${tab}write${tab}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" '--skip-autologin not honored'
       - name: dry-run must not require root and must change nothing
         run: |
           bash setup-linux.sh --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage >/dev/null

@@ -48,7 +48,7 @@ Options (exactly one of `--appimage` / `--kiosk-url` is required):
 - `--skip-mok` — do not enroll the Secure Boot key (Secure Boot must then be off)
 - `--skip-autologin` — install kernel and payload only, no kiosk session
 - `--skip-firewall` — do not open the companion web app port (TCP 8420)
-- `--dry-run`, `-n` — print every change that would be made (commands and file contents) without modifying the system; does not require root
+- `--dry-run`, `-n` — print the plan without modifying the system; does not require root. Each action is one tab-separated record — `plan<TAB>exec<TAB>argv…` or `plan<TAB>write<TAB>path` — with written file contents indented underneath. CI asserts against these records, not against log prose.
 - `-h` — help
 
 Run it once on a fresh install, reboot, and the kiosk is live. Preview a run first with:
@@ -75,7 +75,7 @@ The kiosk uses LightDM autologin (physical access = session access) and, unless 
 
 ## Status
 
-CI runs shellcheck, `bash -n`, and a `--dry-run` smoke test on every push (the dry-run needs no root and touches nothing). Not yet executed in non-dry-run mode on hardware. First validation target: Surface Pro 5, Debian 13 (trixie), X11, Secure Boot on. Treat the first real run as the test run.
+CI runs shellcheck, `bash -n` on every script, a guard against `eval` in the side-effect seam, and `--dry-run` smoke tests that assert the plan records on every push (the dry-run needs no root and touches nothing). Not yet executed in non-dry-run mode on hardware. First validation target: Surface Pro 5, Debian 13 (trixie), X11, Secure Boot on. Treat the first real run as the test run.
 
 ## Roadmap
 
