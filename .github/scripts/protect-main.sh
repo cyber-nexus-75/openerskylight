@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Applies protect-main.ruleset.json to the repository's default branch: the
 # branch cannot be deleted or force-pushed, changes arrive by pull request, and
-# the `lint` check must pass before merge. Re-running updates the existing
+# the CI checks must pass before merge. Re-running updates the existing
 # ruleset instead of stacking a second one.
 #
 # Needs a token with admin rights on the repository, i.e. `gh auth login` as an
@@ -15,7 +15,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RULESET_FILE="$SCRIPT_DIR/protect-main.ruleset.json"
 RULESET_NAME="protect-main"
 REQUIRED_RULES=(deletion non_fast_forward pull_request required_status_checks)
-REQUIRED_CHECK="lint"
+REQUIRED_CHECKS=(lint smoke)
 REPO=""
 MODE="apply"
 
@@ -31,7 +31,7 @@ Applies the '$RULESET_NAME' branch ruleset to the default branch:
   - no branch deletion
   - no force pushes
   - pull request required to merge
-  - the '$REQUIRED_CHECK' status check must pass
+  - the '${REQUIRED_CHECKS[*]}' status checks must pass
 
 Options:
   --check           Report whether the protection is in place; change nothing
@@ -99,7 +99,7 @@ ruleset_id() {
 }
 
 verify() {
-  local id detail enforcement types checks missing=0 rule
+  local id detail enforcement types checks missing=0 rule check
   if ! gh api "repos/$REPO" --jq .full_name >/dev/null 2>&1; then
     log "NOT PROTECTED: cannot read $REPO; check the name and your access"
     return 1
@@ -124,13 +124,15 @@ verify() {
         ;;
     esac
   done
-  case " $checks " in
-    *" $REQUIRED_CHECK "*) : ;;
-    *)
-      log "MISSING CHECK: $REQUIRED_CHECK"
-      missing=1
-      ;;
-  esac
+  for check in "${REQUIRED_CHECKS[@]}"; do
+    case " $checks " in
+      *" $check "*) : ;;
+      *)
+        log "MISSING CHECK: $check"
+        missing=1
+        ;;
+    esac
+  done
   [ "$missing" -eq 0 ] || return 1
 
   log "PROTECTED: '$RULESET_NAME' (id $id) covers the default branch of $REPO"
