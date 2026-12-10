@@ -57,6 +57,21 @@ jobs:
           expect "Restart=always" 'unit lacks Restart=always'
           expect "plan${tab}write${tab}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" 'LightDM conf not planned'
           expect "autologin-user=kiosk" 'autologin user missing'
+          if grep -qE "^plan${tab}check${tab}[a-z]+${tab}(payload|disk-payload)${tab}" <<<"$out"; then
+            echo 'FAIL: browser mode gated on an AppImage it never installs'
+            exit 1
+          fi
+          # a token-bearing kiosk URL may only appear inside written file
+          # content (the launcher needs it); never in a check record or a log line
+          tok_out="$(bash setup-linux.sh -n --kiosk-url 'http://127.0.0.1:8420/api/login?t=SECRET' 2>&1)"
+          if grep -v '^    ' <<<"$tok_out" | grep -q 'SECRET'; then
+            echo 'FAIL: the kiosk login token leaked outside written file content'
+            exit 1
+          fi
+          if ! grep -qE "^plan${tab}check${tab}[a-z]+${tab}kiosk-url${tab}http://127.0.0.1:8420/" <<<"$tok_out"; then
+            echo 'FAIL: the kiosk URL check did not report the credential-free endpoint'
+            exit 1
+          fi
       - name: preflight is planned before anything is touched
         run: |
           set -euo pipefail
@@ -72,11 +87,12 @@ jobs:
           expect_re "^plan${tab}check${tab}(ok|warn)${tab}x11-session" 'preflight did not record the X11 session'
           expect_re "^plan${tab}check${tab}(ok|warn)${tab}display-manager" 'preflight did not record the display manager'
           refute_re "^plan${tab}check${tab}fail" 'dry-run reported a fatal fact for a machine that is not the target'
-          # every check record must precede the first action record
-          first_check="$(grep -nF "plan${tab}check" <<<"$out" | head -n1 | cut -d: -f1)"
-          first_exec="$(grep -nF "plan${tab}exec" <<<"$out" | head -n1 | cut -d: -f1)"
-          if [ -z "$first_check" ] || [ -z "$first_exec" ] || [ "$first_check" -gt "$first_exec" ]; then
-            echo 'FAIL: a side effect is planned before the preflight records'
+          # the last check record must precede the first action record, so no
+          # exec/write/append can slip between the checks
+          last_check="$(grep -nE "^plan${tab}check${tab}" <<<"$out" | tail -n1 | cut -d: -f1)"
+          first_action="$(grep -nE "^plan${tab}(exec|write|append)${tab}" <<<"$out" | head -n1 | cut -d: -f1)"
+          if [ -z "$last_check" ] || [ -z "$first_action" ] || [ "$last_check" -gt "$first_action" ]; then
+            echo 'FAIL: an action is planned before the preflight checks finish'
             exit 1
           fi
       - name: preflight warns on an unknown distro instead of dying
@@ -91,6 +107,10 @@ jobs:
           expect "plan${tab}check${tab}ok${tab}package-manager${tab}apt-get" 'the Debian port should still find apt-get here'
           expect "Preflight:" 'preflight summary missing'
           if grep -qF "ERROR:" <<<"$out"; then echo 'FAIL: an unknown distro stopped the run'; exit 1; fi
+          if grep -qE "^plan${tab}check${tab}[a-z]+${tab}disk-boot${tab}" <<<"$out"; then
+            echo 'FAIL: --skip-kernel still gated on /boot space'
+            exit 1
+          fi
       - name: dry-run smoke test (appimage repo + skips)
         run: |
           set -euo pipefail
