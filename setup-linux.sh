@@ -50,7 +50,7 @@ adapter_probe_x11_session() {
   local first=""
   PROBE_X11_SESSION=""
   if [ -d /usr/share/xsessions ]; then
-    first="$(find /usr/share/xsessions -maxdepth 1 -name '*.desktop' -printf '%f\n' | sort | head -n1)"
+    first="$(find /usr/share/xsessions -maxdepth 1 -name '*.desktop' -printf '%f\n' 2>/dev/null | sort | head -n1)" || first=""
   fi
   if [ -n "$first" ]; then
     PROBE_X11_SESSION="${first%.desktop}"
@@ -127,13 +127,7 @@ adapter_install_browser() {
 }
 
 adapter_configure_autologin() {
-  local user="$1" session="lightdm-xsession" first
-  if [ -d /usr/share/xsessions ]; then
-    first="$(find /usr/share/xsessions -maxdepth 1 -name '*.desktop' -printf '%f\n' | sort | head -n1)"
-    if [ -n "$first" ]; then
-      session="${first%.desktop}"
-    fi
-  fi
+  local user="$1" session="${PROBE_X11_SESSION:-lightdm-xsession}"
   log "Configuring LightDM autologin"
   log "Autologin session: $session"
   run mkdir -p /etc/lightdm/lightdm.conf.d
@@ -196,6 +190,7 @@ PROBE_DISK_PAYLOAD_MB=""
 PROBE_PAYLOAD="skipped"
 PROBE_PAYLOAD_URL=""
 PROBE_KIOSK_URL="skipped"
+PROBE_KIOSK_URL_ORIGIN=""
 PROBE_FIREWALL="none"
 PROBE_KIOSK_USER="missing"
 
@@ -329,8 +324,25 @@ check() {
 # An HTTP response of any code means the host answered; 000 means it did not.
 http_reachable() {
   local code
-  code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null)" || return 1
+  code="$(curl -q -sS -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null)" || return 1
   [ -n "$code" ] && [ "$code" != "000" ]
+}
+
+# scheme://host[:port]/ from a URL, with path, query and fragment dropped.
+# The kiosk URL can carry OSL_SERVER_TOKEN in its query string, and a probe must
+# not replay it to the server nor print it in a check record.
+url_origin() {
+  local url="$1" rest scheme
+  url="${url%%#*}"
+  url="${url%%\?*}"
+  case "$url" in
+    https://*) scheme="https://" ; rest="${url#https://}" ;;
+    http://*) scheme="http://" ; rest="${url#http://}" ;;
+    *) return 1 ;;
+  esac
+  rest="${rest%%/*}"
+  [ -n "$rest" ] || return 1
+  printf '%s%s/' "$scheme" "$rest"
 }
 
 free_mb() {
@@ -347,7 +359,10 @@ probe_secure_boot() {
   local f value
   for f in /sys/firmware/efi/efivars/SecureBoot-*; do
     [ -e "$f" ] || continue
-    value="$(od -An -tu1 -j4 -N1 "$f" 2>/dev/null | tr -d '[:space:]')"
+    if ! value="$(od -An -tu1 -j4 -N1 "$f" 2>/dev/null | tr -d '[:space:]')"; then
+      PROBE_SECURE_BOOT="unknown"
+      return 0
+    fi
     case "$value" in
       1) PROBE_SECURE_BOOT="enabled" ;;
       0) PROBE_SECURE_BOOT="disabled" ;;
@@ -374,6 +389,10 @@ probe_disk() {
 probe_payload() {
   PROBE_PAYLOAD="skipped"
   PROBE_PAYLOAD_URL=""
+  # Browser mode runs no AppImage, so a missing release must never block it.
+  if [ -n "$KIOSK_URL" ]; then
+    return 0
+  fi
   if [ -n "$APPIMAGE_URL" ]; then
     PROBE_PAYLOAD="ready"
     PROBE_PAYLOAD_URL="$APPIMAGE_URL"
@@ -385,7 +404,7 @@ probe_payload() {
   fi
   local repo="${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}" url
   log "Checking $GITHUB_API/repos/$repo/releases/latest for a .AppImage asset"
-  url="$(curl -fsSL --max-time 15 "$GITHUB_API/repos/$repo/releases/latest" \
+  url="$(curl -q -fsSL --max-time 15 "$GITHUB_API/repos/$repo/releases/latest" \
     | grep -oE '"browser_download_url":\s*"[^"]+\.AppImage"' \
     | head -n1 \
     | sed -E 's/.*"(https:[^"]+)"$/\1/')" || true
@@ -399,9 +418,15 @@ probe_payload() {
 
 probe_kiosk_url() {
   PROBE_KIOSK_URL="skipped"
+  PROBE_KIOSK_URL_ORIGIN=""
   [ -n "$KIOSK_URL" ] || return 0
   [ -n "$PROBE_CURL" ] || { PROBE_KIOSK_URL="unknown"; return 0; }
-  if http_reachable "$KIOSK_URL"; then
+  PROBE_KIOSK_URL_ORIGIN="$(url_origin "$KIOSK_URL")" || PROBE_KIOSK_URL_ORIGIN=""
+  if [ -z "$PROBE_KIOSK_URL_ORIGIN" ]; then
+    PROBE_KIOSK_URL="unknown"
+    return 0
+  fi
+  if http_reachable "$PROBE_KIOSK_URL_ORIGIN"; then
     PROBE_KIOSK_URL="reachable"
   else
     PROBE_KIOSK_URL="unreachable"
@@ -434,7 +459,9 @@ preflight() {
   adapter_probe_package_manager
   adapter_probe_x11_session
   adapter_probe_display_manager
-  adapter_probe_surface_repo
+  if [ "$WITH_KERNEL" -eq 1 ]; then
+    adapter_probe_surface_repo
+  fi
   probe_secure_boot
   probe_disk
   probe_payload
@@ -495,35 +522,41 @@ preflight() {
     *) check secure-boot warn "unreadable (no efivars); verify after reboot" ;;
   esac
 
-  if [ -n "$PROBE_DISK_BOOT_MB" ]; then
-    if [ "$PROBE_DISK_BOOT_MB" -ge "$DISK_BOOT_MIN_MB" ]; then
+  if [ "$WITH_KERNEL" -eq 1 ]; then
+    if [ -z "$PROBE_DISK_BOOT_MB" ]; then
+      check disk-boot warn "could not measure free space on /boot"
+    elif [ "$PROBE_DISK_BOOT_MB" -ge "$DISK_BOOT_MIN_MB" ]; then
       check disk-boot ok "${PROBE_DISK_BOOT_MB} MB free"
     else
       check disk-boot fail "${PROBE_DISK_BOOT_MB} MB free, need ${DISK_BOOT_MIN_MB} MB"
     fi
   fi
-  if [ -n "$PROBE_DISK_PAYLOAD_MB" ]; then
-    if [ "$PROBE_DISK_PAYLOAD_MB" -ge "$DISK_PAYLOAD_MIN_MB" ]; then
+  if [ -z "$KIOSK_URL" ]; then
+    if [ -z "$PROBE_DISK_PAYLOAD_MB" ]; then
+      check disk-payload warn "could not measure free space for the payload"
+    elif [ "$PROBE_DISK_PAYLOAD_MB" -ge "$DISK_PAYLOAD_MIN_MB" ]; then
       check disk-payload ok "${PROBE_DISK_PAYLOAD_MB} MB free"
     else
       check disk-payload fail "${PROBE_DISK_PAYLOAD_MB} MB free, need ${DISK_PAYLOAD_MIN_MB} MB"
     fi
   fi
 
-  case "$PROBE_PAYLOAD" in
-    ready) check payload ok "$PROBE_PAYLOAD_URL" ;;
-    unresolved)
-      check payload fail "no .AppImage asset in the latest release of ${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}"
-      ;;
-    unknown) check payload warn "not checked (curl missing)" ;;
-    *) check payload ok "explicit --appimage URL" ;;
-  esac
+  if [ -z "$KIOSK_URL" ]; then
+    case "$PROBE_PAYLOAD" in
+      ready) check payload ok "$PROBE_PAYLOAD_URL" ;;
+      unresolved)
+        check payload fail "no .AppImage asset in the latest release of ${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}"
+        ;;
+      unknown) check payload warn "not checked (curl missing)" ;;
+      *) check payload ok "explicit --appimage URL" ;;
+    esac
+  fi
 
   if [ -n "$KIOSK_URL" ]; then
     case "$PROBE_KIOSK_URL" in
-      reachable) check kiosk-url ok "$KIOSK_URL" ;;
-      unknown) check kiosk-url warn "not checked (curl missing)" ;;
-      *) check kiosk-url warn "$KIOSK_URL did not answer" ;;
+      reachable) check kiosk-url ok "${PROBE_KIOSK_URL_ORIGIN:-the server} answered" ;;
+      unknown) check kiosk-url warn "not checked (could not derive a probe endpoint)" ;;
+      *) check kiosk-url warn "${PROBE_KIOSK_URL_ORIGIN:-the server} did not answer" ;;
     esac
   fi
 
@@ -535,10 +568,14 @@ preflight() {
     check firewall ok "$PROBE_FIREWALL"
   fi
 
-  case "$PROBE_KIOSK_USER" in
-    exists) check kiosk-user ok "$KIOSK_USER (existing account)" ;;
-    *) check kiosk-user ok "$KIOSK_USER (will be created)" ;;
-  esac
+  if [ "$WITH_AUTOLOGIN" -eq 0 ]; then
+    check kiosk-user ok "$KIOSK_USER (not used with --skip-autologin)"
+  else
+    case "$PROBE_KIOSK_USER" in
+      exists) check kiosk-user ok "$KIOSK_USER (existing account)" ;;
+      *) check kiosk-user ok "$KIOSK_USER (will be created)" ;;
+    esac
+  fi
 
   log "Preflight: ${CHECK_WARNINGS} warning(s), ${CHECK_FAILURES} failure(s)"
   if [ "$CHECK_FAILURES" -gt 0 ]; then
@@ -684,8 +721,8 @@ enroll_mok() {
       log "Secure Boot is disabled; skipping MOK enrollment"
       ;;
     *)
-      log "Secure Boot state is unreadable (no efivars); would enroll the key if enabled"
-      adapter_mok_notice
+      log "Secure Boot state is unreadable (no efivars); no enrollment was staged for this run"
+      log "Verify after reboot: if firmware has Secure Boot on and the surface kernel does not boot, enroll the key manually"
       ;;
   esac
 }
@@ -742,7 +779,10 @@ install_appimage() {
 # Server mode: the app runs on another machine (npm run start:server there);
 # this device just boots into a fullscreen browser pointed at it.
 install_browser_kiosk() {
-  log "Installing Chromium for the web kiosk ($KIOSK_URL)"
+  local origin=""
+  # The URL can carry OSL_SERVER_TOKEN; log the endpoint, not the credential.
+  origin="$(url_origin "$KIOSK_URL")" || origin=""
+  log "Installing Chromium for the web kiosk (${origin:-the configured URL})"
   adapter_install_browser
 }
 

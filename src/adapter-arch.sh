@@ -47,7 +47,7 @@ adapter_probe_x11_session() {
   local first=""
   PROBE_X11_SESSION=""
   if [ -d /usr/share/xsessions ]; then
-    first="$(find /usr/share/xsessions -maxdepth 1 -name '*.desktop' -printf '%f\n' | sort | head -n1)"
+    first="$(find /usr/share/xsessions -maxdepth 1 -name '*.desktop' -printf '%f\n' 2>/dev/null | sort | head -n1)" || first=""
   fi
   if [ -n "$first" ]; then
     PROBE_X11_SESSION="${first%.desktop}"
@@ -151,14 +151,8 @@ adapter_install_browser() {
 }
 
 adapter_configure_autologin() {
-  local user="$1" session="" first conf_dir
-  # The kiosk runs an X11 session; /usr/share/xsessions contains X11 sessions only.
-  if [ -d /usr/share/xsessions ]; then
-    first="$(find /usr/share/xsessions -maxdepth 1 -name '*.desktop' -printf '%f\n' | sort | head -n1)"
-    if [ -n "$first" ]; then
-      session="${first%.desktop}"
-    fi
-  fi
+  local user="$1" session="$PROBE_X11_SESSION" conf_dir
+  # The kiosk runs an X11 session; the probe already read /usr/share/xsessions.
   if [ -z "$session" ]; then
     if [ "$DRY_RUN" -eq 1 ]; then
       session="plasma-x11"
@@ -169,26 +163,30 @@ adapter_configure_autologin() {
   fi
   log "Autologin session: $session"
 
-  if command -v sddm >/dev/null 2>&1 || [ "$DRY_RUN" -eq 1 ]; then
-    log "Configuring SDDM autologin"
-    conf_dir="/etc/sddm.conf.d"
-    run mkdir -p "$conf_dir"
-    write_file "$conf_dir/70-openskylight-kiosk.conf" <<EOF
-[Autologin]
-User=$user
-Session=$session
-EOF
-  elif [ -d /etc/lightdm ]; then
-    log "Configuring LightDM autologin"
-    conf_dir="/etc/lightdm/lightdm.conf.d"
-    run mkdir -p "$conf_dir"
-    write_file "$conf_dir/70-openskylight-kiosk.conf" <<EOF
+  case "$PROBE_DISPLAY_MANAGER" in
+    lightdm)
+      log "Configuring LightDM autologin"
+      conf_dir="/etc/lightdm/lightdm.conf.d"
+      run mkdir -p "$conf_dir"
+      write_file "$conf_dir/70-openskylight-kiosk.conf" <<EOF
 [Seat:*]
 autologin-user=$user
 autologin-user-timeout=0
 autologin-session=$session
 EOF
-  else
-    die "neither SDDM nor LightDM found; install sddm for autologin"
-  fi
+      ;;
+    sddm|"")
+      if [ -z "$PROBE_DISPLAY_MANAGER" ] && [ "$DRY_RUN" -eq 0 ]; then
+        die "neither SDDM nor LightDM found; install sddm for autologin"
+      fi
+      log "Configuring SDDM autologin"
+      conf_dir="/etc/sddm.conf.d"
+      run mkdir -p "$conf_dir"
+      write_file "$conf_dir/70-openskylight-kiosk.conf" <<EOF
+[Autologin]
+User=$user
+Session=$session
+EOF
+      ;;
+  esac
 }
