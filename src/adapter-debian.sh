@@ -12,19 +12,62 @@ SURFACE_APT_LIST="/etc/apt/sources.list.d/linux-surface.list"
 SURFACE_KEY_TMP="/tmp/linux-surface-key.asc"
 SURFACE_APT_LINE="deb [arch=amd64 signed-by=/etc/apt/keyrings/linux-surface.gpg] https://pkg.surfacelinux.com/debian release main"
 SURFACE_PACKAGES=(linux-image-surface linux-headers-surface libwacom-surface iptsd)
+# Display managers this port can configure autologin for.
+ADAPTER_AUTOLOGIN_MANAGERS="lightdm"
 # One-time MOK enrollment password: generated fresh per run. Never hardcode it.
 MOK_PASSWORD="$(head -c 32 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 16)"
 
-adapter_guard() {
+adapter_probe_distro() {
   local os_release="${OS_RELEASE_FILE:-/etc/os-release}"
-  [ -r "$os_release" ] || die "$os_release missing; unsupported system"
+  PROBE_DISTRO_NAME="unknown"
+  PROBE_DISTRO_SUPPORT="unsupported"
+  [ -r "$os_release" ] || return 0
   # shellcheck source=/dev/null
   . "$os_release"
+  PROBE_DISTRO_NAME="${PRETTY_NAME:-${ID:-unknown}}"
   case "${ID:-}" in
-    debian|ubuntu) : ;;
-    *) die "unsupported distro: ${ID:-unknown}; this port targets Debian 13+ and Ubuntu 22.04+" ;;
+    debian|ubuntu) PROBE_DISTRO_SUPPORT="supported" ;;
+    *)
+      case " ${ID_LIKE:-} " in
+        *" debian "*|*" ubuntu "*) PROBE_DISTRO_SUPPORT="derivative" ;;
+      esac
+      ;;
   esac
-  command -v apt-get >/dev/null 2>&1 || die "apt-get not found"
+}
+
+adapter_probe_package_manager() {
+  if command -v apt-get >/dev/null 2>&1; then
+    PROBE_PACKAGE_MANAGER="apt-get"
+  else
+    PROBE_PACKAGE_MANAGER=""
+  fi
+}
+
+adapter_probe_x11_session() {
+  local first=""
+  PROBE_X11_SESSION=""
+  if [ -d /usr/share/xsessions ]; then
+    first="$(find /usr/share/xsessions -maxdepth 1 -name '*.desktop' -printf '%f\n' | sort | head -n1)"
+  fi
+  if [ -n "$first" ]; then
+    PROBE_X11_SESSION="${first%.desktop}"
+  fi
+}
+
+adapter_probe_display_manager() {
+  PROBE_DISPLAY_MANAGER=""
+  if command -v lightdm >/dev/null 2>&1; then
+    PROBE_DISPLAY_MANAGER="lightdm"
+  fi
+}
+
+adapter_probe_surface_repo() {
+  local host="https://pkg.surfacelinux.com/debian/dists/release/"
+  PROBE_SURFACE_REPO="unreachable"
+  [ -n "$PROBE_CURL" ] || return 0
+  if http_reachable "$host"; then
+    PROBE_SURFACE_REPO="reachable"
+  fi
 }
 
 adapter_add_surface_repo() {
@@ -51,19 +94,6 @@ adapter_install_surface_kernel() {
 
 adapter_install_package() {
   run env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
-}
-
-adapter_secure_boot_state() {
-  adapter_install_package mokutil
-  if [ "$DRY_RUN" -eq 1 ]; then
-    SECURE_BOOT_STATE="unknown"
-    return 0
-  fi
-  if [ "$(mokutil --sb-state 2>/dev/null || true)" = "SecureBoot enabled" ]; then
-    SECURE_BOOT_STATE="enabled"
-  else
-    SECURE_BOOT_STATE="disabled"
-  fi
 }
 
 adapter_mok_notice() {

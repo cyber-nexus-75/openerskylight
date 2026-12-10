@@ -14,22 +14,62 @@ SURFACE_REPO_BLOCK="[linux-surface]
 Server = https://pkg.surfacelinux.com/arch/"
 # linux-firmware-marvell: WiFi firmware for Surface Pro 4/5/6, Book 1/2, Laptop 1/2.
 SURFACE_PACKAGES=(linux-surface linux-surface-headers iptsd intel-microcode linux-firmware-marvell)
+# Display managers this port can configure autologin for.
+ADAPTER_AUTOLOGIN_MANAGERS="sddm lightdm"
 
-adapter_guard() {
+adapter_probe_distro() {
   local os_release="${OS_RELEASE_FILE:-/etc/os-release}"
-  [ -r "$os_release" ] || die "$os_release missing; unsupported system"
+  PROBE_DISTRO_NAME="unknown"
+  PROBE_DISTRO_SUPPORT="unsupported"
+  [ -r "$os_release" ] || return 0
   # shellcheck source=/dev/null
   . "$os_release"
+  PROBE_DISTRO_NAME="${PRETTY_NAME:-${ID:-unknown}}"
   case "${ID:-}" in
-    cachyos|arch) : ;;
+    cachyos|arch) PROBE_DISTRO_SUPPORT="supported" ;;
     *)
       case " ${ID_LIKE:-} " in
-        *" arch "*|*" archlinux "*) : ;;
-        *) die "unsupported distro: ${ID:-unknown}; this port targets CachyOS / Arch Linux" ;;
+        *" arch "*|*" archlinux "*) PROBE_DISTRO_SUPPORT="derivative" ;;
       esac
       ;;
   esac
-  command -v pacman >/dev/null 2>&1 || die "pacman not found"
+}
+
+adapter_probe_package_manager() {
+  if command -v pacman >/dev/null 2>&1; then
+    PROBE_PACKAGE_MANAGER="pacman"
+  else
+    PROBE_PACKAGE_MANAGER=""
+  fi
+}
+
+adapter_probe_x11_session() {
+  local first=""
+  PROBE_X11_SESSION=""
+  if [ -d /usr/share/xsessions ]; then
+    first="$(find /usr/share/xsessions -maxdepth 1 -name '*.desktop' -printf '%f\n' | sort | head -n1)"
+  fi
+  if [ -n "$first" ]; then
+    PROBE_X11_SESSION="${first%.desktop}"
+  fi
+}
+
+adapter_probe_display_manager() {
+  PROBE_DISPLAY_MANAGER=""
+  if command -v sddm >/dev/null 2>&1; then
+    PROBE_DISPLAY_MANAGER="sddm"
+  elif command -v lightdm >/dev/null 2>&1; then
+    PROBE_DISPLAY_MANAGER="lightdm"
+  fi
+}
+
+adapter_probe_surface_repo() {
+  local host="https://pkg.surfacelinux.com/arch/"
+  PROBE_SURFACE_REPO="unreachable"
+  [ -n "$PROBE_CURL" ] || return 0
+  if http_reachable "$host"; then
+    PROBE_SURFACE_REPO="reachable"
+  fi
 }
 
 adapter_add_surface_repo() {
@@ -85,24 +125,6 @@ adapter_refresh_bootloader() {
 
 adapter_install_package() {
   run pacman -S --needed --noconfirm "$@"
-}
-
-adapter_secure_boot_state() {
-  if [ "$DRY_RUN" -eq 1 ]; then
-    SECURE_BOOT_STATE="unknown"
-    return 0
-  fi
-  local f
-  for f in /sys/firmware/efi/efivars/SecureBoot-*; do
-    [ -e "$f" ] || continue
-    if [ "$(od -An -tu1 -j4 -N1 "$f" 2>/dev/null | tr -d '[:space:]')" = "1" ]; then
-      SECURE_BOOT_STATE="enabled"
-    else
-      SECURE_BOOT_STATE="disabled"
-    fi
-    return 0
-  done
-  SECURE_BOOT_STATE="disabled"
 }
 
 adapter_mok_notice() {
