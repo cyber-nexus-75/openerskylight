@@ -57,6 +57,40 @@ jobs:
           expect "Restart=always" 'unit lacks Restart=always'
           expect "plan${tab}write${tab}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" 'LightDM conf not planned'
           expect "autologin-user=kiosk" 'autologin user missing'
+      - name: preflight is planned before anything is touched
+        run: |
+          set -euo pipefail
+          out="$(bash setup-linux.sh --dry-run --kiosk-url http://127.0.0.1:8420/ 2>&1)"
+          echo "$out"
+          tab=$'\t'
+          expect() { grep -qF -- "$1" <<<"$out" || { echo "FAIL: $2"; exit 1; }; }
+          expect_re() { if ! grep -qE -- "$1" <<<"$out"; then echo "FAIL: $2"; exit 1; fi; }
+          refute_re() { if grep -qE -- "$1" <<<"$out"; then echo "FAIL: $2"; exit 1; fi; }
+          expect "plan${tab}check${tab}ok${tab}package-manager${tab}apt-get" 'preflight did not record the package manager'
+          expect "plan${tab}check${tab}ok${tab}curl${tab}" 'preflight did not record curl'
+          expect "plan${tab}check${tab}ok${tab}distro${tab}" 'preflight did not record the distro'
+          expect_re "^plan${tab}check${tab}(ok|warn)${tab}x11-session" 'preflight did not record the X11 session'
+          expect_re "^plan${tab}check${tab}(ok|warn)${tab}display-manager" 'preflight did not record the display manager'
+          refute_re "^plan${tab}check${tab}fail" 'dry-run reported a fatal fact for a machine that is not the target'
+          # every check record must precede the first action record
+          first_check="$(grep -nF "plan${tab}check" <<<"$out" | head -n1 | cut -d: -f1)"
+          first_exec="$(grep -nF "plan${tab}exec" <<<"$out" | head -n1 | cut -d: -f1)"
+          if [ -z "$first_check" ] || [ -z "$first_exec" ] || [ "$first_check" -gt "$first_exec" ]; then
+            echo 'FAIL: a side effect is planned before the preflight records'
+            exit 1
+          fi
+      - name: preflight warns on an unknown distro instead of dying
+        run: |
+          set -euo pipefail
+          out="$(OS_RELEASE_FILE=tests/fixtures/os-release-fedora bash setup-linux.sh \
+            --dry-run --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin --skip-firewall 2>&1)"
+          echo "$out"
+          tab=$'\t'
+          expect() { grep -qF -- "$1" <<<"$out" || { echo "FAIL: $2"; exit 1; }; }
+          expect "plan${tab}check${tab}warn${tab}distro${tab}Fedora Linux 41 (dry-run fixture)" 'an unknown distro must warn, not match a port'
+          expect "plan${tab}check${tab}ok${tab}package-manager${tab}apt-get" 'the Debian port should still find apt-get here'
+          expect "Preflight:" 'preflight summary missing'
+          if grep -qF "ERROR:" <<<"$out"; then echo 'FAIL: an unknown distro stopped the run'; exit 1; fi
       - name: dry-run smoke test (appimage repo + skips)
         run: |
           set -euo pipefail
@@ -85,6 +119,8 @@ jobs:
           expect "plan${tab}exec${tab}pacman${tab}-S${tab}--needed${tab}--noconfirm${tab}chromium" 'chromium not planned'
           expect "plan${tab}write${tab}/etc/sddm.conf.d/70-openskylight-kiosk.conf" 'SDDM conf not planned'
           expect "plan${tab}write${tab}/home/kiosk/.config/systemd/user/openskylight-kiosk.service" 'systemd unit not planned'
+          expect "plan${tab}check${tab}ok${tab}package-manager${tab}pacman" 'the arch preflight did not record pacman'
+          expect "plan${tab}check${tab}ok${tab}distro${tab}CachyOS Linux (dry-run fixture)" 'the fixture distro was not recognised'
           refute "plan${tab}write${tab}/etc/apt/sources.list.d/linux-surface.list" 'arch port planned an apt list'
       - name: dry-run must not require root and must change nothing
         run: |
