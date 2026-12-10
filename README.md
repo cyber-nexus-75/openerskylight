@@ -8,6 +8,7 @@ Targets: Debian 13 (trixie) and CachyOS / Arch Linux, amd64 or x86_64, X11. Surf
 
 ## What it does
 
+0. **Checks the machine first.** Before touching anything it probes the distro, the package manager, `curl`, the X11 session, the display manager, the linux-surface mirror, Secure Boot, free space on `/boot` and on the payload filesystem, and the payload URL, then reports every finding at once. Target-shape and network findings (session, display manager, disk, payload, kiosk URL) never stop a `--dry-run`, because a preview often runs on a machine that is not the target; toolchain findings (package manager, `curl`) stop either mode.
 1. Adds the linux-surface package repository and installs the Surface kernel, its headers, `libwacom-surface`, and `iptsd` (the package names differ per port). Touch and pen work after the next reboot; kernel updates arrive through the package manager like any other package.
 2. If Secure Boot is enabled, installs `linux-surface-secureboot-mok`, which auto-enrolls the linux-surface signing key. One interactive step at the next reboot: MOK Manager asks for a **one-time password — generated fresh on every run and printed by the Debian port; on the Arch port, use the password the package prints during install** ("IMPORTANT: at the next reboot, MOK Manager asks for a one-time password: …"). Copy it from the terminal before rebooting. Secure Boot stays on.
 3. Either installs the OpenSkyLight AppImage to `/opt/openskylight` (explicit `--appimage` URL, or auto-resolved latest release via `--appimage-repo`), or installs Chromium (`--kiosk-url`) to display a server-hosted OpenSkyLight web app.
@@ -53,7 +54,7 @@ Options (exactly one of `--appimage` / `--kiosk-url` is required):
 - `--skip-mok` — do not enroll the Secure Boot key (Secure Boot must then be off)
 - `--skip-autologin` — install kernel and payload only, no kiosk session
 - `--skip-firewall` — do not open the companion web app port (TCP 8420)
-- `--dry-run`, `-n` — print the plan without modifying the system; does not require root. Each action is one tab-separated record — `plan<TAB>exec<TAB>argv…` or `plan<TAB>write<TAB>path` — with written file contents indented underneath. CI asserts against these records, not against log prose.
+- `--dry-run`, `-n` — print the plan without modifying the system; does not require root. Each action is one tab-separated record — `plan<TAB>exec<TAB>argv…`, `plan<TAB>write<TAB>path` or `plan<TAB>check<TAB>ok|warn|fail<TAB>fact<TAB>detail` — with written file contents indented underneath. The `check` records are the preflight findings and always come first. CI asserts against these records, not against log prose.
 - `-h` — help
 
 Run it once on a fresh install, reboot, and the kiosk is live. Preview a run first with:
@@ -86,19 +87,22 @@ The kiosk uses LightDM autologin (physical access = session access) and, unless 
 ./build.sh
 ```
 
-- `src/flow.sh` — the platform-neutral flow: argument policy, plan, payload, kiosk session, firewall, systemd unit.
-- `src/adapter-debian.sh`, `src/adapter-arch.sh` — the port half of the seam: `adapter_guard`, `adapter_add_surface_repo`, `adapter_install_surface_kernel`, `adapter_install_package`, `adapter_secure_boot_state`, `adapter_mok_notice`, `adapter_install_appimage_runtime`, `adapter_install_browser`, `adapter_configure_autologin`.
+- `src/flow.sh` — the platform-neutral flow: argument policy, preflight and its check records, plan, payload, kiosk session, firewall, systemd unit.
+- `src/adapter-debian.sh`, `src/adapter-arch.sh` — the port half of the seam, in two halves. Probes answer facts and change nothing: `adapter_probe_distro`, `adapter_probe_package_manager`, `adapter_probe_x11_session`, `adapter_probe_display_manager`, `adapter_probe_surface_repo`. Actions perform the bring-up: `adapter_add_surface_repo`, `adapter_install_surface_kernel`, `adapter_install_package`, `adapter_mok_notice`, `adapter_install_appimage_runtime`, `adapter_install_browser`, `adapter_configure_autologin`. Each adapter also declares `ADAPTER_AUTOLOGIN_MANAGERS`, the display managers its port can configure autologin for.
 - `setup-linux.sh`, `setup-cachyos.sh` — single-file scripts, so a device can be provisioned from one file. CI fails if they drift from `src/`.
-- `tests/fixtures/` — a fake `os-release` and a stub `pacman`, so the Arch port's dry-run can run on any CI runner.
+- `tests/fixtures/` — fake `os-release` files (CachyOS, Fedora) and a stub `pacman`, so the Arch port's dry-run and the unknown-distro warning path run on any CI runner.
+
+A distro the port does not recognise is a warning, not a stop: the package-manager probe is the real blocker, so Debian and Ubuntu derivatives proceed with a note.
 
 `OS_RELEASE_FILE` overrides the file the distro guard reads; it exists so the Arch path is testable off Arch.
 
 ## Status
 
-CI runs shellcheck, `bash -n` on every script, a guard against `eval` in the side-effect seam, a check that the published scripts match `src/`, and `--dry-run` smoke tests for both ports that assert the plan records on every push (the dry-run needs no root and touches nothing). Not yet executed in non-dry-run mode on hardware. First validation target: Surface Pro 5, Debian 13 (trixie), X11, Secure Boot on. Treat the first real run as the test run.
+CI runs shellcheck, `bash -n` on every script, a guard against `eval` in the side-effect seam, a check that the published scripts match `src/`, and `--dry-run` smoke tests for both ports that assert the plan records on every push (the dry-run needs no root and touches nothing). The preflight is asserted too: every `check` record must precede the first action record, an unrecognised distro must warn rather than stop, and no `fail` record may reach a dry-run. Not yet executed in non-dry-run mode on hardware. First validation target: Surface Pro 5, Debian 13 (trixie), X11, Secure Boot on. Treat the first real run as the test run.
 
 ## Roadmap
 
+- `--verify`: a post-reboot mode over the same probes — kernel name contains `surface`, `iptsd` active, touchscreen present, kiosk unit enabled and active, autologin configured, TCP 8420 answerable
 - Preseed file for repeatable fleet installs
 - systemd session hardening for the Electron process (memory/CPU limits)
 
