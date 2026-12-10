@@ -1,4 +1,4 @@
-# OpenSkyLight Linux Kiosk
+# OpenerSkyLight
 
 One-script bring-up for running [OpenSkyLight](https://github.com/lowerygt/OpenSkyLight) (or your fork of it) as a wall kiosk on a Microsoft Surface device under Linux.
 
