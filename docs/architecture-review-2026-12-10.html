@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Architecture review for openskylight-linux — the install path</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+    </script>
+    <style>
+      .seam { stroke-dasharray: 5 4; }
+      .leak { stroke: #dc2626; }
+      .deep { background: linear-gradient(135deg, #0f172a, #1e293b); }
+      .grid-paper {
+        background-image: radial-gradient(#0f172a14 1px, transparent 1px);
+        background-size: 16px 16px;
+      }
+      .mono-label { font-variant-ligatures: none; }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans antialiased">
+    <main class="max-w-5xl mx-auto px-6 py-12 space-y-14">
+      <header class="space-y-4">
+        <div class="flex items-baseline justify-between gap-4 flex-wrap">
+          <h1 class="font-serif text-4xl tracking-tight">Architecture review for openskylight-linux</h1>
+          <p class="text-sm text-slate-500 mono-label">2026-12-10 · scope: the install path</p>
+        </div>
+        <p class="text-slate-600 max-w-3xl">
+          Direction taken from the request: make the install better and easier. Everything below is friction a person
+          meets between "I have a Surface" and "the wall kiosk is live".
+        </p>
+        <ul class="flex flex-wrap gap-x-6 gap-y-2 text-xs uppercase tracking-wider text-slate-500">
+          <li class="flex items-center gap-2"><span class="inline-block h-3 w-6 border-2 border-slate-400"></span> module</li>
+          <li class="flex items-center gap-2"><svg width="26" height="8"><line x1="1" y1="4" x2="25" y2="4" class="seam" stroke="#64748b" stroke-width="2"/></svg> seam</li>
+          <li class="flex items-center gap-2"><svg width="26" height="8"><line x1="1" y1="4" x2="25" y2="4" class="leak" stroke-width="2"/></svg> leakage</li>
+          <li class="flex items-center gap-2"><span class="inline-block h-3 w-6 deep"></span> deep module</li>
+        </ul>
+      </header>
+
+      <section id="candidates" class="space-y-12">
+
+        <!-- ================= CANDIDATE 1 ================= -->
+        <article id="preflight" class="rounded-2xl border border-slate-200 bg-white shadow-sm p-8 space-y-6">
+          <div class="space-y-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-semibold uppercase tracking-wider text-emerald-800 bg-emerald-100 px-2 py-1 rounded">Strong</span>
+              <span class="text-xs uppercase tracking-wider text-slate-600 bg-slate-100 px-2 py-1 rounded">ports &amp; adapters</span>
+            </div>
+            <h2 class="font-serif text-2xl">Give the adapter seam a probe half, and run it before anything changes</h2>
+            <p class="font-mono text-sm text-slate-600">src/flow.sh · src/adapter-debian.sh · src/adapter-cachyos.sh</p>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-6">
+            <div class="space-y-2">
+              <p class="text-xs uppercase tracking-wider text-red-700">Before — facts discovered mid-flight</p>
+              <div class="rounded-lg border border-slate-200 bg-white p-4">
+                <pre class="mermaid">
+flowchart TB
+  M[main] --> G[adapter_guard<br/>reads /etc/os-release]
+  M --> K[install AppImage]
+  K --> C1[curl — may not exist<br/>under --skip-kernel]
+  M --> A[configure_kiosk]
+  A --> F[adapter_configure_autologin<br/>discovers sessions here]
+  M --> S[enroll_mok]
+  S --> B[adapter_secure_boot_state<br/>installs mokutil first]
+  classDef leak stroke:#dc2626,stroke-width:2px,color:#dc2626;
+  class C1,F,B leak
+                </pre>
+              </div>
+            </div>
+            <div class="space-y-2">
+              <p class="text-xs uppercase tracking-wider text-emerald-800">After — one probe, then act</p>
+              <div class="rounded-lg border-2 border-slate-900 bg-white p-4">
+                <pre class="mermaid">
+flowchart TB
+  M2[main] --> P[probe<br/>distro · pkg manager · curl<br/>secure boot · display manager<br/>x11 sessions · network · space]
+  P -->|"report"| R[facts, or fail with a remedy]
+  R --> I[install]
+  R --> D["--dry-run plan"]
+  R --> V["--verify"]
+  classDef deep stroke:#0f172a,stroke-width:2px,color:#0f172a;
+  class P deep
+                </pre>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid sm:grid-cols-2 gap-4 text-sm">
+            <p><span class="font-semibold">Problem.</span> Preconditions are discovered by the step that needs them, so a run reports one broken fact per failed attempt, and dry-run cannot show them at all.</p>
+            <p><span class="font-semibold">Solution.</span> Add a probe half to the seam that returns facts instead of acting, and have the flow validate every fact before the first side effect.</p>
+          </div>
+
+          <div class="space-y-2">
+            <p class="text-xs uppercase tracking-wider text-slate-500">Wins</p>
+            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700 list-disc list-inside">
+              <li>locality: one place answers "can this run here?"</li>
+              <li>fails in five seconds, not at step four</li>
+              <li><code class="font-mono text-xs">curl</code> absence stops leaking into the download step</li>
+              <li>dry-run prints the facts it would rely on</li>
+              <li>leverage: the same probe feeds <code class="font-mono text-xs">--verify</code></li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- ================= CANDIDATE 2 ================= -->
+        <article id="session" class="rounded-2xl border border-slate-200 bg-white shadow-sm p-8 space-y-6">
+          <div class="space-y-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-semibold uppercase tracking-wider text-emerald-800 bg-emerald-100 px-2 py-1 rounded">Strong</span>
+              <span class="text-xs uppercase tracking-wider text-slate-600 bg-slate-100 px-2 py-1 rounded">ports &amp; adapters</span>
+            </div>
+            <h2 class="font-serif text-2xl">One autologin host invariant, not two adapter dialects</h2>
+            <p class="font-mono text-sm text-slate-600">src/adapter-debian.sh:97 · src/adapter-cachyos.sh:141 · src/flow.sh:configure_kiosk</p>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-6">
+            <div class="space-y-2">
+              <p class="text-xs uppercase tracking-wider text-red-700">Before — the same invariant, enforced in one adapter only</p>
+              <div class="grid-paper rounded-lg border border-slate-200 p-4 space-y-3">
+                <div class="border-2 border-red-300 rounded p-3 bg-white">
+                  <p class="text-xs uppercase tracking-wider text-red-700">adapter-debian</p>
+                  <p class="text-xs mt-1 text-slate-700"><code class="font-mono">session="lightdm-xsession"</code> — then writes LightDM config regardless of whether LightDM, or any X11 session, exists.</p>
+                </div>
+                <div class="border-2 border-emerald-300 rounded p-3 bg-white">
+                  <p class="text-xs uppercase tracking-wider text-emerald-800">adapter-cachyos</p>
+                  <p class="text-xs mt-1 text-slate-700">finds a real session, dies with the package to install, checks SDDM then LightDM.</p>
+                </div>
+                <p class="text-xs text-slate-500">Two adapters, one behaviour that differs by port: a device that boots to a text prompt is a successful run on Debian and a hard failure on Arch.</p>
+              </div>
+            </div>
+            <div class="space-y-2">
+              <p class="text-xs uppercase tracking-wider text-emerald-800">After — one ensure step behind the seam</p>
+              <div class="rounded-lg border-2 border-slate-900 bg-white p-4 space-y-2">
+                <div class="deep text-slate-100 rounded p-3">
+                  <p class="text-xs uppercase tracking-wider">adapter_ensure_autologin_host</p>
+                  <p class="text-xs mt-1 text-slate-300">resolve session · install a display manager if none · or fail naming the package</p>
+                </div>
+                <p class="text-xs text-slate-600">Debian adapter: <code class="font-mono">lightdm</code> when nothing is installed. Arch adapter: <code class="font-mono">sddm</code>. Same contract, two implementations.</p>
+                <p class="text-xs text-slate-600">flow calls it once, before any config is written.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid sm:grid-cols-2 gap-4 text-sm">
+            <p><span class="font-semibold">Problem.</span> The "there is a session to autologin into" invariant is enforced by only one of the two adapters, so the Debian port can finish green and boot to nothing.</p>
+            <p><span class="font-semibold">Solution.</span> Move the invariant into one module at the seam: resolve a session, provide a display manager if absent, or fail with the exact package name.</p>
+          </div>
+
+          <div class="space-y-2">
+            <p class="text-xs uppercase tracking-wider text-slate-500">Wins</p>
+            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700 list-disc list-inside">
+              <li>black-screen installs stop being a green run</li>
+              <li>locality: the invariant has one home</li>
+              <li>dry-run shows the session it would pick</li>
+              <li>the two adapters stop drifting</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- ================= CANDIDATE 3 ================= -->
+        <article id="summary" class="rounded-2xl border border-slate-200 bg-white shadow-sm p-8 space-y-6">
+          <div class="space-y-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-semibold uppercase tracking-wider text-emerald-800 bg-emerald-100 px-2 py-1 rounded">Strong</span>
+              <span class="text-xs uppercase tracking-wider text-slate-600 bg-slate-100 px-2 py-1 rounded">in-process</span>
+            </div>
+            <h2 class="font-serif text-2xl">One summary module: what changed, what to do next, the password</h2>
+            <p class="font-mono text-sm text-slate-600">src/flow.sh:main · README.md</p>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-6">
+            <div class="space-y-2">
+              <p class="text-xs uppercase tracking-wider text-red-700">Before — the instructions are log lines in the scrollback</p>
+              <div class="rounded-lg bg-slate-900 text-slate-300 p-4 font-mono text-[11px] leading-relaxed">
+                <p>[setup] Installing linux-surface kernel and iptsd</p>
+                <p>[setup] IMPORTANT: at the next reboot, MOK Manager asks for a one-time password: 7fK2...</p>
+                <p>[setup] Configuring LightDM autologin</p>
+                <p>[setup] Writing kiosk launcher</p>
+                <p>[setup] Done. Reboot to activate the surface kernel...</p>
+                <p>[setup] After reboot, verify the kernel with: uname -r</p>
+                <p class="text-slate-500 mt-2">— 60 lines above, the password. Below, nothing.</p>
+              </div>
+            </div>
+            <div class="space-y-2">
+              <p class="text-xs uppercase tracking-wider text-emerald-800">After — one block, emitted as records too</p>
+              <div class="rounded-lg border-2 border-slate-900 bg-white p-4 font-mono text-[11px] leading-relaxed">
+                <p class="text-slate-500">plan&#9;next&#9;reboot</p>
+                <p class="text-slate-500">plan&#9;next&#9;mok-password&#9;7fK2…</p>
+                <p class="text-slate-500">plan&#9;next&#9;verify&#9;./setup-linux.sh --verify</p>
+                <div class="mt-3 border-t border-dashed border-slate-400 pt-3">
+                  <p class="text-slate-800 font-semibold">NEXT</p>
+                  <p class="text-slate-700">1. reboot</p>
+                  <p class="text-slate-700">2. MOK Manager password: 7fK2…</p>
+                  <p class="text-slate-700">3. ./setup-linux.sh --verify</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid sm:grid-cols-2 gap-4 text-sm">
+            <p><span class="font-semibold">Problem.</span> The one fact the user must keep (the MOK password) and the steps they must take are log lines that scroll away, duplicated in the README.</p>
+            <p><span class="font-semibold">Solution.</span> Collect the run's next steps in one module that both prints them last and emits them as <code class="font-mono text-xs">plan&nbsp;next</code> records.</p>
+          </div>
+
+          <div class="space-y-2">
+            <p class="text-xs uppercase tracking-wider text-slate-500">Wins</p>
+            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700 list-disc list-inside">
+              <li>leverage: one module, every install mode</li>
+              <li>dry-run previews the next steps</li>
+              <li>README stops being the runbook</li>
+              <li>cheapest candidate here</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- ================= CANDIDATE 4 ================= -->
+        <article id="verify" class="rounded-2xl border border-slate-200 bg-white shadow-sm p-8 space-y-6">
+          <div class="space-y-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-semibold uppercase tracking-wider text-amber-800 bg-amber-100 px-2 py-1 rounded">Worth exploring</span>
+              <span class="text-xs uppercase tracking-wider text-slate-600 bg-slate-100 px-2 py-1 rounded">in-process</span>
+            </div>
+            <h2 class="font-serif text-2xl"><code class="font-mono text-xl">--verify</code>: a post-reboot mode over the same probe</h2>
+            <p class="font-mono text-sm text-slate-600">src/flow.sh:main · src/adapter-*.sh</p>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-6">
+            <div class="space-y-2">
+              <p class="text-xs uppercase tracking-wider text-red-700">Before — success is judged by reading the README</p>
+              <div class="rounded-lg border border-slate-200 bg-white p-4">
+                <pre class="mermaid">
+flowchart LR
+  R[reboot] --> U["uname -r"]
+  U --> H{contains surface?}
+  H --> Q[and then? iptsd? touch?<br/>unit active? autologin?]
+  classDef leak stroke:#dc2626,stroke-width:2px,color:#dc2626;
+  class Q leak
+                </pre>
+              </div>
+            </div>
+            <div class="space-y-2">
+              <p class="text-xs uppercase tracking-wider text-emerald-800">After — one mode, PASS/FAIL per fact</p>
+              <div class="rounded-lg border-2 border-slate-900 bg-white p-4 font-mono text-[11px] leading-relaxed">
+                <p><span class="text-emerald-700">PASS</span>&#9;kernel&#9;6.11.3-surface</p>
+                <p><span class="text-emerald-700">PASS</span>&#9;iptsd&#9;active</p>
+                <p><span class="text-emerald-700">PASS</span>&#9;touchscreen&#9;/dev/input/event6</p>
+                <p><span class="text-emerald-700">PASS</span>&#9;unit&#9;enabled+active</p>
+                <p><span class="text-red-700">FAIL</span>&#9;autologin&#9;no lightdm.conf.d entry</p>
+                <p class="text-slate-500 mt-2">exit 1 — remedy printed under the failure</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid sm:grid-cols-2 gap-4 text-sm">
+            <p><span class="font-semibold">Problem.</span> Nothing ever checks the finished install, so the only feedback loop is a human squinting at a screen and a README line.</p>
+            <p><span class="font-semibold">Solution.</span> A second mode over the probe half: same facts, plus kiosk facts, printed as PASS/FAIL with a remedy per failure.</p>
+          </div>
+
+          <div class="space-y-2">
+            <p class="text-xs uppercase tracking-wider text-slate-500">Wins</p>
+            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700 list-disc list-inside">
+              <li>leverage: probes pay back twice</li>
+              <li>first hardware run stops being guesswork</li>
+              <li>testable: PASS/FAIL lines in CI</li>
+              <li>depends on the probe half landing first</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- ================= CANDIDATE 5 ================= -->
+        <article id="walkthrough" class="rounded-2xl border border-slate-200 bg-white shadow-sm p-8 space-y-6">
+          <div class="space-y-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-semibold uppercase tracking-wider text-amber-800 bg-amber-100 px-2 py-1 rounded">Worth exploring</span>
+              <span class="text-xs uppercase tracking-wider text-slate-600 bg-slate-100 px-2 py-1 rounded">documentation</span>
+            </div>
+            <h2 class="font-serif text-2xl">The script is step four of an install the repo never describes</h2>
+            <p class="font-mono text-sm text-slate-600">README.md · docs/ (absent)</p>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-6">
+            <div class="space-y-2">
+              <p class="text-xs uppercase tracking-wider text-red-700">Before — the documented path starts mid-journey</p>
+              <div class="rounded-lg border border-slate-200 bg-white p-4 space-y-1">
+                <div class="h-10 border-l-4 border-slate-200 bg-slate-100 flex items-center px-3 text-[11px] uppercase tracking-wider text-slate-400">firmware: usb boot, secure boot</div>
+                <div class="h-10 border-l-4 border-slate-200 bg-slate-100 flex items-center px-3 text-[11px] uppercase tracking-wider text-slate-400">install Debian 13 on the Surface</div>
+                <div class="h-10 border-l-4 border-slate-200 bg-slate-100 flex items-center px-3 text-[11px] uppercase tracking-wider text-slate-400">get the script onto the device</div>
+                <div class="h-14 border-l-4 border-emerald-500 bg-emerald-50 flex items-center px-3 text-[11px] uppercase tracking-wider text-emerald-800">documented: sudo ./setup-linux.sh</div>
+                <div class="h-10 border-l-4 border-slate-200 bg-slate-100 flex items-center px-3 text-[11px] uppercase tracking-wider text-slate-400">reboot, MOK, verify</div>
+                <p class="text-xs text-slate-500 pt-1">Three of five bands are undocumented; the README assumes a clone that a fresh device does not have.</p>
+              </div>
+            </div>
+            <div class="space-y-2">
+              <p class="text-xs uppercase tracking-wider text-emerald-800">After — one walkthrough, one bootstrap</p>
+              <div class="rounded-lg border-2 border-slate-900 bg-white p-4 space-y-2">
+                <div class="deep text-slate-200 rounded p-3 text-[11px] uppercase tracking-wider">docs/install.md — five bands, one page</div>
+                <div class="border border-slate-300 rounded p-3 font-mono text-[11px] text-slate-700">curl -fsSLO …/setup-linux.sh<br/>sha256sum -c …</div>
+                <p class="text-xs text-slate-600">No clone, no git, one printed checksum. Piping a root script from the network stays out of it.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid sm:grid-cols-2 gap-4 text-sm">
+            <p><span class="font-semibold">Problem.</span> Everything before <code class="font-mono text-xs">sudo ./setup-linux.sh</code> — firmware settings, the distro install, getting the file onto the device — lives outside the repo.</p>
+            <p><span class="font-semibold">Solution.</span> A single walkthrough page, plus a checksum-verified bootstrap for step three.</p>
+          </div>
+
+          <div class="space-y-2">
+            <p class="text-xs uppercase tracking-wider text-slate-500">Wins</p>
+            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700 list-disc list-inside">
+              <li>no module to maintain</li>
+              <li>removes the clone prerequisite</li>
+              <li>keeps the supply chain honest: checksum, not a pipe</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- ================= CANDIDATE 6 ================= -->
+        <article id="rerun" class="rounded-2xl border border-slate-200 bg-white shadow-sm p-8 space-y-6">
+          <div class="space-y-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-semibold uppercase tracking-wider text-slate-700 bg-slate-200 px-2 py-1 rounded">Speculative</span>
+              <span class="text-xs uppercase tracking-wider text-slate-600 bg-slate-100 px-2 py-1 rounded">in-process</span>
+            </div>
+            <h2 class="font-serif text-2xl">Prove the second run is a no-op</h2>
+            <p class="font-mono text-sm text-slate-600">.github/workflows/ci.yml · src/flow.sh</p>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-6">
+            <div class="space-y-2">
+              <p class="text-xs uppercase tracking-wider text-red-700">Before — rerun cost is unmeasured</p>
+              <div class="grid-paper rounded-lg border border-slate-200 p-4">
+                <div class="flex items-end gap-4">
+                  <div class="w-1/2 space-y-1">
+                    <p class="text-[11px] uppercase tracking-wider text-slate-500">run 1</p>
+                    <div class="bg-slate-700" style="height:150px"></div>
+                  </div>
+                  <div class="w-1/2 space-y-1">
+                    <p class="text-[11px] uppercase tracking-wider text-slate-500">run 2</p>
+                    <div class="bg-red-400" style="height:140px"></div>
+                  </div>
+                </div>
+                <p class="text-xs text-slate-500 pt-2">Almost as tall: repo re-added, AppImage re-downloaded, unit rewritten. The Arch port checks <code class="font-mono">pacman.conf</code>; little else is guarded, and nothing asserts it.</p>
+              </div>
+            </div>
+            <div class="space-y-2">
+              <p class="text-xs uppercase tracking-wider text-emerald-800">After — the plan itself is the assertion</p>
+              <div class="rounded-lg border-2 border-slate-900 bg-white p-4 font-mono text-[11px] leading-relaxed">
+                <p class="text-slate-500"># ci: seed a fixture system, plan twice</p>
+                <p>plan&#9;exec&#9;apt-get&#9;install&#9;-y&#9;linux-image-surface</p>
+                <p class="text-slate-500 mt-2">run 2, same fixture</p>
+                <p class="text-emerald-700"># no plan exec records</p>
+                <p class="text-emerald-700"># plan write only if content changed</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid sm:grid-cols-2 gap-4 text-sm">
+            <p><span class="font-semibold">Problem.</span> A failed run is rerun from the top; nothing states which steps are already satisfied, and no test asserts idempotency.</p>
+            <p><span class="font-semibold">Solution.</span> Guard each step on a probe fact and assert the second plan in CI.</p>
+          </div>
+
+          <div class="space-y-2">
+            <p class="text-xs uppercase tracking-wider text-slate-500">Wins</p>
+            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700 list-disc list-inside">
+              <li>reruns become cheap and safe</li>
+              <li>testable through the existing plan interface</li>
+              <li>needs the probe half to be useful</li>
+            </ul>
+          </div>
+        </article>
+
+      </section>
+
+      <section id="top-recommendation">
+        <div class="rounded-2xl border-2 border-slate-900 bg-white p-8 space-y-3">
+          <p class="text-xs uppercase tracking-wider text-slate-500">Top recommendation</p>
+          <h2 class="font-serif text-2xl"><a href="#preflight" class="underline decoration-emerald-400 decoration-2 underline-offset-4">Give the adapter seam a probe half</a></h2>
+          <p class="text-slate-700 max-w-3xl">
+            It is the one candidate the others stand on: <code class="font-mono text-xs">--verify</code> reads the same facts,
+            the session invariant becomes checkable, the summary gains something to summarise, and a failed run starts
+            failing in the first five seconds instead of at step four. Pair it with the autologin host invariant
+            (<a href="#session" class="underline">candidate 2</a>) — that one is a live defect, and it is small once a probe
+            can see whether a display manager exists.
+          </p>
+        </div>
+      </section>
+
+      <footer class="text-xs text-slate-400 pt-6 border-t border-slate-200">
+        Scope: the install path of openskylight-linux at 5f283eb. Previous review: docs/architecture-review-2026-12-07.html.
+      </footer>
+    </main>
+  </body>
+</html>
