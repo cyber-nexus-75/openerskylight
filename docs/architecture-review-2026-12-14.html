@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Architecture review — OpenerSkyLight, 2026-12-14</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+    </script>
+    <style>
+      .seam { stroke-dasharray: 5 4; }
+      .deep { background: linear-gradient(135deg, #0f172a, #1e293b); }
+      .hatch {
+        background-image: repeating-linear-gradient(45deg, #fecaca 0 6px, #fee2e2 6px 12px);
+      }
+      .mono { font-variant-ligatures: none; }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans">
+    <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+
+      <header class="space-y-4">
+        <h1 class="font-serif text-4xl tracking-tight">OpenerSkyLight — architecture review</h1>
+        <p class="text-slate-600">Third pass · 2026-12-14 · <span class="font-mono text-sm">ebd2c77</span></p>
+        <div class="flex flex-wrap gap-4 text-xs uppercase tracking-wider text-slate-500 border-y border-slate-200 py-3">
+          <span class="flex items-center gap-2"><span class="inline-block w-6 h-3 border border-slate-400 bg-white"></span> module</span>
+          <span class="flex items-center gap-2"><svg width="28" height="8"><line x1="0" y1="4" x2="28" y2="4" stroke="#475569" stroke-width="2" class="seam"/></svg> seam</span>
+          <span class="flex items-center gap-2"><svg width="28" height="8"><line x1="0" y1="4" x2="28" y2="4" stroke="#dc2626" stroke-width="2"/></svg> leak</span>
+          <span class="flex items-center gap-2"><span class="inline-block w-6 h-3 deep"></span> deep module</span>
+        </div>
+      </header>
+
+      <section id="candidates" class="space-y-10">
+
+        <!-- 1 -->
+        <article class="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">1 · The Kiosk session has no module</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-slate-100 text-slate-600">in-process</span>
+            </div>
+          </div>
+
+          <p class="font-mono text-xs text-slate-600 leading-relaxed">src/flow.sh:1006-1039 install_kiosk_unit · 1041-1074 write_autologin · 1076-1083 kiosk_display_manager · 1085-1139 configure_kiosk · both adapters' ADAPTER_AUTOLOGIN_MANAGERS</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before — five heredocs, four formats, three modules</p>
+              <div class="space-y-2 text-xs">
+                <div class="border-l-4 border-slate-300 bg-white p-2">
+                  <span class="font-mono">configure_kiosk</span>
+                  <div class="text-slate-500">launcher · <span class="font-mono">sh</span> heredoc &nbsp;+&nbsp; autostart · <span class="font-mono">.desktop</span></div>
+                </div>
+                <div class="border-l-4 border-slate-300 bg-white p-2">
+                  <span class="font-mono">install_kiosk_unit</span>
+                  <div class="text-slate-500">supervisor · <span class="font-mono">systemd ini</span> · enable + linger</div>
+                </div>
+                <div class="border-l-4 border-slate-300 bg-white p-2">
+                  <span class="font-mono">write_autologin</span>
+                  <div class="text-slate-500">lightdm <span class="font-mono">ini</span> · sddm <span class="font-mono">ini</span></div>
+                </div>
+                <div class="hatch border border-red-300 p-2 text-red-800 font-mono text-[11px]">
+                  /usr/local/bin/openskylight-kiosk — written once, pointed at twice, a literal in three places
+                </div>
+                <div class="text-red-700 text-[11px] leading-relaxed">no <span class="font-mono">DISPLAY</span>, no <span class="font-mono">XAUTHORITY</span> in the unit → <span class="font-mono">Restart=always</span> turns a missing X into a 3-second loop</div>
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-300 bg-white p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After — one module, one value per fact</p>
+              <div class="deep rounded-lg p-3 text-slate-100">
+                <p class="text-xs uppercase tracking-wider text-emerald-300 mb-2">kiosk session</p>
+                <div class="space-y-1 text-[11px] text-slate-400 font-mono">
+                  <div class="opacity-60">launcher path — one value</div>
+                  <div class="opacity-60">supervisor: unit | autostart — one choice</div>
+                  <div class="opacity-60">X environment — declared once</div>
+                  <div class="opacity-60">autologin writer — keyed by display manager</div>
+                  <div class="opacity-60">group · uid — derived once</div>
+                </div>
+                <div class="mt-3 pt-2 border-t border-slate-600 text-[11px] text-emerald-300 font-mono">
+                  → launcher, supervisor, autologin, or a named refusal
+                </div>
+              </div>
+              <p class="mt-3 text-[11px] text-slate-600">The interface is the inputs plus what to write. The plan and a test ask the same question of the same module.</p>
+            </div>
+          </div>
+
+          <dl class="space-y-2 text-sm">
+            <div><dt class="inline font-semibold">Problem.</dt> <dd class="inline">The Kiosk session is five heredocs in four formats across three modules, joined by a repeated path literal and by statement order — and the default supervisor is the one whose environment nobody establishes.</dd></div>
+            <div><dt class="inline font-semibold">Solution.</dt> <dd class="inline">One module: given the kiosk user, the session name, the display manager and the payload argv, it emits the launcher, the supervisor and the autologin entry, and owns the launcher path and the X environment.</dd></div>
+          </dl>
+
+          <ul class="grid sm:grid-cols-2 gap-1 text-sm text-slate-700 list-disc list-inside">
+            <li>locality: one place to read what starts the kiosk</li>
+            <li>the launcher path stops being a literal ×3</li>
+            <li><span class="font-mono text-xs">DISPLAY</span> declared, not assumed</li>
+            <li>content per format becomes assertable</li>
+            <li>deletes <span class="font-mono text-xs">kiosk_display_manager</span> (six duplicated lines)</li>
+            <li>the fallback stops being better provisioned than the default</li>
+          </ul>
+
+          <p class="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">The unit says <span class="font-mono">After=graphical-session.target</span> and <span class="font-mono">WantedBy=default.target</span>: ordering, not a dependency. The XDG autostart fallback is launched by the running session and inherits the environment by construction — the path taken only when enabling fails is the path that works.</p>
+        </article>
+
+        <!-- 2 -->
+        <article class="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">2 · The display manager is a name, not a decision</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-slate-100 text-slate-600">in-process</span>
+            </div>
+          </div>
+
+          <p class="font-mono text-xs text-slate-600 leading-relaxed">src/flow.sh:50 KNOWN_DISPLAY_MANAGERS · :54 AUTOLOGIN_WRITERS · :130 remedy · :196-217 require_adapter_contract · :395-407 judge_display_manager · :610-619 probe_display_manager · :1076-1083 kiosk_display_manager · :1041-1074 write_autologin</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before — one Fact, five membership tests</p>
+              <div class="space-y-1 text-[11px]">
+                <div class="border border-slate-300 bg-white px-2 py-1 font-mono">require_adapter_contract:211</div>
+                <div class="border border-slate-300 bg-white px-2 py-1 font-mono">judge_display_manager:402</div>
+                <div class="border border-slate-300 bg-white px-2 py-1 font-mono">probe_display_manager:612</div>
+                <div class="border border-slate-300 bg-white px-2 py-1 font-mono">kiosk_display_manager:1079</div>
+                <div class="border border-slate-300 bg-white px-2 py-1 font-mono">CHECK_REMEDY[display-manager]:130</div>
+                <div class="text-center text-slate-400">↓ all test the same declaration ↓</div>
+                <div class="border-2 border-red-400 bg-red-50 px-2 py-1 font-mono text-red-800">fact display_manager = &ldquo;highest-preference installed&rdquo;</div>
+                <div class="text-red-700 pt-1">read by everyone as &ldquo;the manager this machine runs&rdquo;</div>
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-300 bg-white p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After — cross-section collapses to one answer</p>
+              <div class="deep rounded-lg p-3 text-slate-100 space-y-2">
+                <p class="text-xs uppercase tracking-wider text-emerald-300">the display manager</p>
+                <div class="text-[11px] text-slate-400 font-mono opacity-70">reads: installed · active</div>
+                <div class="text-[11px] text-slate-400 font-mono opacity-70">holds: writers keyed by manager</div>
+                <div class="flex gap-1 text-[10px] font-mono">
+                  <span class="border border-emerald-500 text-emerald-300 px-1">lightdm</span>
+                  <span class="border border-emerald-500 text-emerald-300 px-1">sddm</span>
+                  <span class="border border-dashed border-slate-500 text-slate-500 px-1">gdm3 = one row</span>
+                </div>
+                <div class="pt-2 border-t border-slate-600 text-[11px] text-emerald-300 font-mono">→ write for X, or refuse by name</div>
+              </div>
+              <p class="mt-3 text-[11px] text-slate-600">Two writers already exist, so this is a real seam, not a hypothetical one.</p>
+            </div>
+          </div>
+
+          <dl class="space-y-2 text-sm">
+            <div><dt class="inline font-semibold">Problem.</dt> <dd class="inline">One Fact named <span class="font-mono text-xs">display_manager</span> is answered by &ldquo;highest-preference installed manager&rdquo;, judged as &ldquo;the manager this machine runs&rdquo;, and re-tested against one declaration in five places — so a Port refuses machines the Flow has a writer for, and accepts machines whose entry will never load.</dd></div>
+            <div><dt class="inline font-semibold">Solution.</dt> <dd class="inline">One module reads what is installed and what is active, holds the writers as a table keyed by manager, and answers one question: which entry to write, or that this machine runs one this Flow cannot drive. <span class="font-mono text-xs">ADAPTER_AUTOLOGIN_MANAGERS</span> keeps only its preference meaning.</dd></div>
+          </dl>
+
+          <div class="grid sm:grid-cols-2 gap-3 text-[11px] mono">
+            <div class="rounded border border-red-300 bg-red-50 p-2 text-red-900">
+              <div class="text-slate-500 uppercase tracking-wider mb-1">Debian port, sddm installed</div>
+              <div>check warn display-manager</div>
+              <div>&nbsp;&nbsp;sddm found; this port configures lightdm</div>
+              <div class="text-slate-600 mt-1">fatal in a real run, and <span class="font-mono">write_autologin</span> has an sddm branch</div>
+            </div>
+            <div class="rounded border border-red-300 bg-red-50 p-2 text-red-900">
+              <div class="text-slate-500 uppercase tracking-wider mb-1">Arch port, both installed, LightDM active</div>
+              <div>check ok display-manager sddm</div>
+              <div>write /etc/sddm.conf.d/70-openskylight-kiosk.conf</div>
+              <div class="text-slate-600 mt-1">a file the running manager never reads; kiosk never starts</div>
+            </div>
+          </div>
+
+          <ul class="grid sm:grid-cols-2 gap-1 text-sm text-slate-700 list-disc list-inside">
+            <li>one membership test, not five</li>
+            <li>a Fact that means what it says</li>
+            <li>capability stops masquerading as preference</li>
+            <li>leverage: a new manager is one row</li>
+            <li>Debian + SDDM stops being refused</li>
+            <li>the invented-manager branch stops being reachable</li>
+          </ul>
+        </article>
+
+        <!-- 3 -->
+        <article class="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">3 · The plan invents values the run would not produce</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-slate-100 text-slate-600">in-process</span>
+            </div>
+          </div>
+
+          <p class="font-mono text-xs text-slate-600 leading-relaxed">src/flow.sh:927-930 resolve_payload_url · :982-988 install_browser · :1009-1010 id -gn / id -u · :1076-1083 kiosk_display_manager · :1125-1135 the rule it states · :62 the promise it breaks</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-900 p-3 text-[11px] mono text-slate-200 overflow-x-auto">
+              <p class="text-slate-400 uppercase tracking-wider mb-2 text-[10px]">Before — one plan, three lines that cannot all be true</p>
+              <div><span class="text-sky-400">plan</span>&nbsp;check&nbsp;<span class="text-emerald-400">ok</span>&nbsp;&nbsp;&nbsp;x11-session&nbsp;&nbsp;&nbsp;xfce</div>
+              <div><span class="text-sky-400">plan</span>&nbsp;check&nbsp;<span class="text-amber-400">warn</span>&nbsp;display-manager&nbsp;no display manager found</div>
+              <div class="text-red-400"><span class="text-sky-400">plan</span>&nbsp;write&nbsp;/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf</div>
+              <div class="mt-3 text-slate-400 uppercase tracking-wider text-[10px]">and elsewhere</div>
+              <div><span class="text-sky-400">plan</span>&nbsp;fail&nbsp;…apt-get&nbsp;install&nbsp;-y&nbsp;chromium</div>
+              <div class="text-red-400"># Chromium at /usr/bin/chromium</div>
+              <div class="text-red-400">exec /usr/bin/chromium --kiosk …</div>
+              <div class="mt-3 text-slate-400 uppercase tracking-wider text-[10px]">and a Fact with two writers</div>
+              <div>probe_payload&nbsp;→ payload_url = <span class="text-amber-300">&lt;release asset&gt;</span></div>
+              <div>resolve_payload_url&nbsp;→ <span class="text-red-400">https://dry-run.invalid/…</span></div>
+            </div>
+            <div class="rounded-lg border border-slate-300 bg-white p-4 space-y-3">
+              <p class="text-xs uppercase tracking-wider text-slate-500">After — the dry-run policy governs values too</p>
+              <div class="rounded border border-slate-200 bg-stone-50 p-2 text-[11px]">
+                <span class="font-mono">CHECK_DRY</span> already says <span class="font-mono">local</span> or <span class="font-mono">target</span> per check.
+                <div class="mt-2 text-slate-700">A value the plan cannot know is printed as <span class="font-mono">unknown</span>, and a Fact has one writer.</div>
+              </div>
+              <div class="rounded border border-emerald-200 bg-emerald-50 p-2 text-[11px] text-emerald-900 mono">
+                plan write /etc/lightdm/…<br/>
+                <span class="text-slate-500">&nbsp;&nbsp;&nbsp;&nbsp;autologin-session=</span>&lt;unknown&gt;
+              </div>
+              <p class="text-[11px] text-slate-600">One rule, owned by the table that already owns the dry-run verdicts — instead of five sites deciding for themselves and two deciding oppositely.</p>
+            </div>
+          </div>
+
+          <dl class="space-y-2 text-sm">
+            <div><dt class="inline font-semibold">Problem.</dt> <dd class="inline"><span class="font-mono text-xs">configure_kiosk</span> writes the rule down — <em>never invent a session name</em> — and enforces it for the session only, while the manager, the browser binary, the group, the uid and the payload URL are invented; the dry-run policy has nothing to say about values.</dd></div>
+            <div><dt class="inline font-semibold">Solution.</dt> <dd class="inline">Extend the dry-run policy from verdicts to values, and hold the one-writer rule the Fact store claims: where a plan cannot know a value it says so, and no step overwrites a Fact a Probe answered.</dd></div>
+          </dl>
+
+          <ul class="grid sm:grid-cols-2 gap-1 text-sm text-slate-700 list-disc list-inside">
+            <li>one writer per Fact, actually held</li>
+            <li>adjacent records stop contradicting each other</li>
+            <li>the check record and the download agree</li>
+            <li>tests assert <span class="font-mono text-xs">unknown</span>, not a fiction</li>
+            <li>the plan stays the review surface</li>
+            <li>deletes the six-line <span class="font-mono text-xs">kiosk_display_manager</span></li>
+          </ul>
+        </article>
+
+        <!-- 4 -->
+        <article class="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">4 · Seven side effects live outside the side-effect seam</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-slate-100 text-slate-600">in-process</span>
+            </div>
+          </div>
+
+          <p class="font-mono text-xs text-slate-600 leading-relaxed">src/flow.sh:253-290 run · :333-356 write_file, append_file · call sites :1012, :1048, :1059, :1102, :1114 · src/adapter-debian.sh:37 · src/adapter-arch.sh:34</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before — one seam, two populations</p>
+              <div class="flex gap-3 items-stretch">
+                <div class="flex-1 border-2 border-dashed border-slate-400 rounded p-2">
+                  <p class="text-[10px] uppercase tracking-wider text-slate-500 mb-1">the seam</p>
+                  <div class="border-l-4 border-emerald-400 bg-white px-2 py-1 text-[11px] font-mono">
+                    run · install_first · install_packages
+                    <div class="text-slate-500">44 sites: policy · --plan-fail · die</div>
+                  </div>
+                </div>
+                <div class="flex-1 space-y-1">
+                  <div class="hatch border border-red-300 px-2 py-1 text-[11px] font-mono text-red-800">
+                    write_file ×5 · append_file ×2
+                  </div>
+                  <div class="text-[11px] text-red-700 leading-relaxed">no policy<br/>unreachable by --plan-fail<br/>failure = a raw redirect error</div>
+                </div>
+              </div>
+              <div class="mt-3 rounded bg-slate-900 text-slate-200 p-2 text-[10px] mono">
+                setup-linux.sh: line 398: /nonexistent-dir/f: No such file or directory
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-300 bg-white p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After — one seam, both shapes</p>
+              <div class="deep rounded-lg p-3 text-slate-100 space-y-2">
+                <p class="text-xs uppercase tracking-wider text-emerald-300">the side-effect seam</p>
+                <div class="text-[11px] font-mono text-slate-400 opacity-70">argv → exec</div>
+                <div class="text-[11px] font-mono text-slate-400 opacity-70">stdin → path</div>
+                <div class="pt-2 border-t border-slate-600 text-[11px] text-emerald-300 font-mono">51 sites: policy · --plan-fail · one error mode</div>
+              </div>
+              <p class="mt-3 text-[11px] text-slate-600">Both already emit a Plan record; both should read the same policy word and fail the same way.</p>
+            </div>
+          </div>
+
+          <dl class="space-y-2 text-sm">
+            <div><dt class="inline font-semibold">Problem.</dt> <dd class="inline"><span class="font-mono text-xs">run</span> documents itself as the seam every step crosses, and 44 of 51 do; the seven writes cross nothing, so they have no failure policy, no <span class="font-mono text-xs">--plan-fail</span>, and an error mode that names a line in the generated file.</dd></div>
+            <div><dt class="inline font-semibold">Solution.</dt> <dd class="inline">One seam for both shapes: the module that performs a step also writes a file, so policy, plan record, <span class="font-mono text-xs">--plan-fail</span> and the error mode are one vocabulary. Deletion test says the module earns its keep — inlining re-derives the dry-run branch seven times.</dd></div>
+          </dl>
+
+          <ul class="grid sm:grid-cols-2 gap-1 text-sm text-slate-700 list-disc list-inside">
+            <li>51 side effects, one seam</li>
+            <li>a write becomes plannable-failable</li>
+            <li>one error mode, with the script prefix</li>
+            <li>content stops using a second convention</li>
+            <li>the four config formats become assertable</li>
+            <li>operator reports point at <span class="font-mono text-xs">src/</span>, not the generator</li>
+          </ul>
+        </article>
+
+        <!-- 5 -->
+        <article class="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">5 · <span class="font-mono text-xl">. /etc/os-release</span> is machine text running in the Flow's namespace</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-slate-100 text-slate-600">in-process</span>
+            </div>
+          </div>
+
+          <p class="font-mono text-xs text-slate-600 leading-relaxed">src/flow.sh:561-581 probe_distro · :4 set -euo pipefail · :880-881 the check it can undo · .github/workflows/ci.yml:33-38 the eval grep</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before — a Probe that runs code</p>
+              <pre class="mermaid">
+flowchart TD
+  F[/etc/os-release/] --> S{{". filename"}}
+  S --> G1[ID]
+  S --> G2[ID_LIKE]
+  S --> G3[PRETTY_NAME]
+  S -.->|can rebind| V[KIOSK_USER · KIOSK_URL · DRY_RUN]
+  S -.->|a failing line aborts| V2[preflight, unnamed]
+  classDef bad stroke:#dc2626,stroke-width:2px,color:#991b1b;
+  class V,V2 bad
+              </pre>
+            </div>
+            <div class="rounded-lg border border-slate-300 bg-white p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-2">After — a Probe that reads a file</p>
+              <pre class="mermaid">
+flowchart TD
+  F[/etc/os-release/] --> P[read_os_release]
+  P --> N["name"]
+  P --> S2["support: supported · derivative · unsupported"]
+  N --> J[judge_distro]
+  S2 --> J
+  classDef deep fill:#0f172a,color:#a7f3d0,stroke:#0f172a;
+  class P deep
+              </pre>
+            </div>
+          </div>
+
+          <dl class="space-y-2 text-sm">
+            <div><dt class="inline font-semibold">Problem.</dt> <dd class="inline">The Flow's own rule is that a seam takes argv and never a string to eval — CI enforces it by grepping for <span class="font-mono text-xs">eval</span> — while the only Probe that executes machine-supplied code is a <span class="font-mono text-xs">. </span> of a file whose contents come from the machine, after <span class="font-mono text-xs">parse_args</span> has already validated the globals it can rebind.</dd></div>
+            <div><dt class="inline font-semibold">Solution.</dt> <dd class="inline">A parser, not a source: the module returns the two values the check needs, so the file is data, a bad line becomes a <span class="font-mono text-xs">warn</span> record instead of a bare exit, and a fixture can express a computed <span class="font-mono text-xs">ID</span>.</dd></div>
+          </dl>
+
+          <ul class="grid sm:grid-cols-2 gap-1 text-sm text-slate-700 list-disc list-inside">
+            <li>the file is data, not code</li>
+            <li>validated globals cannot be rebound</li>
+            <li>a broken file reports a Fact</li>
+            <li>the <span class="font-mono text-xs">eval</span> rule covers the real hole</li>
+            <li>one Probe answers one question</li>
+          </ul>
+        </article>
+
+        <!-- 6 -->
+        <article class="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">6 · The sign-off is the only report that reads nothing</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-slate-100 text-slate-600">in-process</span>
+            </div>
+          </div>
+
+          <p class="font-mono text-xs text-slate-600 leading-relaxed">src/flow.sh:1175-1176 · skip branches :1150-1158, :1168, :1173 · preflight's summary :760-767</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-900 p-3 text-[11px] mono text-slate-200 overflow-x-auto">
+              <p class="text-slate-400 uppercase tracking-wider mb-2 text-[10px]">Before — a real dry run, --skip-kernel</p>
+              <div>Skipping kernel installation (--skip-kernel)</div>
+              <div class="text-red-400">Done. Reboot to activate the surface kernel and start the kiosk.</div>
+              <div class="text-red-400">After reboot, verify the kernel with: uname -r</div>
+              <div class="text-red-400">&nbsp;&nbsp;(output must contain 'surface')</div>
+              <div class="mt-2 text-slate-500">Under --skip-kernel --skip-mok the MOK skip</div>
+              <div class="text-slate-500">never prints at all: nested inside the kernel branch.</div>
+            </div>
+            <div class="rounded-lg border border-slate-300 bg-white p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-2">After — the run reports what it did</p>
+              <div class="deep rounded-lg p-3 text-slate-100 space-y-2">
+                <p class="text-xs uppercase tracking-wider text-emerald-300">the run's report</p>
+                <div class="text-[11px] font-mono text-slate-400 opacity-70">reads: the plan records · the check counts · the gates</div>
+                <div class="pt-2 border-t border-slate-600 text-[11px] text-emerald-300 font-mono space-y-1">
+                  <div>changed: kernel · payload · session</div>
+                  <div>skipped: --skip-kernel</div>
+                  <div>next: nothing to do until reboot</div>
+                </div>
+              </div>
+              <p class="mt-3 text-[11px] text-slate-600">Deletion test: these two log lines are the shallowest module in the Flow — delete them and no complexity reappears.</p>
+            </div>
+          </div>
+
+          <dl class="space-y-2 text-sm">
+            <div><dt class="inline font-semibold">Problem.</dt> <dd class="inline">Every other report derives from knowledge; the last two lines are unconditional, so a <span class="font-mono text-xs">--skip-kernel</span> run ends by telling the operator to reboot to activate the kernel it just declined to install, and then to verify a string that will not be there.</dd></div>
+            <div><dt class="inline font-semibold">Solution.</dt> <dd class="inline">One summary module that reads the run's own record stream: what changed, what was skipped, what to do next — and the MOK password where there is one.</dd></div>
+          </dl>
+
+          <ul class="grid sm:grid-cols-2 gap-1 text-sm text-slate-700 list-disc list-inside">
+            <li>the last line stops lying</li>
+            <li><span class="font-mono text-xs">--skip-mok</span> gets acknowledged</li>
+            <li>one home for &ldquo;what next&rdquo;</li>
+            <li>the summary becomes assertable</li>
+          </ul>
+        </article>
+
+        <!-- 7 -->
+        <article class="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">7 · The check got a table; the step it gates did not</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-slate-100 text-slate-600">in-process</span>
+            </div>
+          </div>
+
+          <p class="font-mono text-xs text-slate-600 leading-relaxed">src/flow.sh:86-89 flags · :156-169 step_enabled · :101-136 four check tables · :739-753 probe_all · :772-792 usage · :793-883 parse_args · :1141-1177 main</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before — one gated step, six regions</p>
+              <div class="space-y-1 text-[11px] font-mono">
+                <div class="border border-slate-300 bg-white px-2 py-1">WITH_AUTOLOGIN=1&nbsp;&nbsp;&nbsp;<span class="text-slate-500 font-sans">default</span></div>
+                <div class="border border-slate-300 bg-white px-2 py-1">--skip-autologin&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500 font-sans">parse_args</span></div>
+                <div class="border border-slate-300 bg-white px-2 py-1">--skip-autologin&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500 font-sans">usage</span></div>
+                <div class="border border-slate-300 bg-white px-2 py-1">autologin)&nbsp;…&nbsp;;;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="text-slate-500 font-sans">step_enabled</span></div>
+                <div class="border border-slate-300 bg-white px-2 py-1">x11-session · display-manager&nbsp;<span class="text-slate-500 font-sans">2 table rows</span></div>
+                <div class="border border-slate-300 bg-white px-2 py-1">if step_enabled autologin&nbsp;<span class="text-slate-500 font-sans">main + skip line</span></div>
+                <div class="text-red-700 pt-1 leading-relaxed">and the gate is answered twice: <span class="font-mono">CHECK_NEEDS</span> row, and an <span class="font-mono">if</span> inside <span class="font-mono">probe_all</span></div>
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-300 bg-white p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After — one row per step</p>
+              <div class="deep rounded-lg p-3 text-slate-100">
+                <p class="text-xs uppercase tracking-wider text-emerald-300 mb-2">step table</p>
+                <div class="text-[10px] font-mono space-y-1">
+                  <div class="flex gap-2 border-b border-slate-600 pb-1 text-slate-400"><span class="w-20">name</span><span class="w-14">flag</span><span class="w-12">default</span><span>checks · probes · skip line</span></div>
+                  <div class="flex gap-2 text-emerald-300"><span class="w-20">autologin</span><span class="w-14">--skip-…</span><span class="w-12">on</span><span class="text-slate-400">x11 · dm</span></div>
+                  <div class="flex gap-2 text-slate-400"><span class="w-20">firewall</span><span class="w-14">--skip-…</span><span class="w-12">on</span><span>fw</span></div>
+                  <div class="flex gap-2 text-slate-400"><span class="w-20">kernel</span><span class="w-14">--skip-…</span><span class="w-12">on</span><span>repo · boot</span></div>
+                </div>
+              </div>
+              <p class="mt-3 text-[11px] text-slate-600"><span class="font-mono">preflight</span>, <span class="font-mono">probe_all</span>, <span class="font-mono">main</span>, <span class="font-mono">usage</span> and <span class="font-mono">parse_args</span> read the row.</p>
+            </div>
+          </div>
+
+          <dl class="space-y-2 text-sm">
+            <div><dt class="inline font-semibold">Problem.</dt> <dd class="inline">Adding one gated step is six regions of one 1183-line file plus two generated scripts plus the suite plus the README; nothing reconciles the gate in <span class="font-mono text-xs">CHECK_NEEDS</span> with the <span class="font-mono text-xs">if</span> in <span class="font-mono text-xs">probe_all</span>, so a disagreement produces a check record about a Fact nothing asked for.</dd></div>
+            <div><dt class="inline font-semibold">Solution.</dt> <dd class="inline">The same treatment the check table already got, one level up: one row per step carrying its flag, default, gate, checks and skip line, read by every module that needs it.</dd></div>
+          </dl>
+
+          <ul class="grid sm:grid-cols-2 gap-1 text-sm text-slate-700 list-disc list-inside">
+            <li>a new step is one row</li>
+            <li>the double gate becomes one</li>
+            <li>usage stops being restated by hand</li>
+            <li>the skip line stops being prose CI asserts</li>
+          </ul>
+        </article>
+
+        <!-- 8 -->
+        <article class="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">8 · Two Probes have a fixture seam; ten do not</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2 py-1 rounded text-xs uppercase tracking-wider bg-slate-100 text-slate-600">local-substitutable</span>
+            </div>
+          </div>
+
+          <p class="font-mono text-xs text-slate-600 leading-relaxed">src/flow.sh:562 OS_RELEASE_FILE · :596 XSESSIONS_DIR · probes :561-737 · tests/run.sh:26-36 and the four ad-hoc capture sites · tests/fixtures (two command stubs)</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before — six ways to read one machine</p>
+              <pre class="mermaid">
+flowchart LR
+  E1[OS_RELEASE_FILE] --> P1[probe_distro]
+  E2[XSESSIONS_DIR] --> P2[probe_x11_session]
+  E3[PATH stubs] --> P3[probe_display_manager]
+  E4["/sys/firmware/efi"] -.-> P4[probe_secure_boot]
+  E5["df · id · real"] -.-> P5[probe_disk<br/>probe_kiosk_user]
+  E6[network] -.-> P6[probe_surface_repo<br/>probe_payload]
+  classDef bad stroke:#dc2626,stroke-width:2px;
+  class E4,E5,E6 bad
+              </pre>
+            </div>
+            <div class="rounded-lg border border-slate-300 bg-white p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-2">After — one interface, two adapters</p>
+              <pre class="mermaid">
+flowchart LR
+  R[real machine] --> M[["the machine<br/>answers a Fact"]]
+  X[fixture machine] --> M
+  M --> P[probes]
+  classDef deep fill:#0f172a,color:#a7f3d0,stroke:#0f172a;
+  class M deep
+              </pre>
+            </div>
+          </div>
+
+          <dl class="space-y-2 text-sm">
+            <div><dt class="inline font-semibold">Problem.</dt> <dd class="inline">The machine is read through six uncoordinated seams — two named overrides, <span class="font-mono text-xs">PATH</span>, absolute paths, real <span class="font-mono text-xs">df</span>/<span class="font-mono text-xs">id</span>, the network — and the writes have no seam at all, so a machine state is a fixture only if it happens to be one of two stubs, and <span class="font-mono text-xs">case_arch_port</span> passes only because the CI runner has no <span class="font-mono">[linux-surface]</span> block in <span class="font-mono text-xs">/etc/pacman.conf</span>.</dd></div>
+            <div><dt class="inline font-semibold">Solution.</dt> <dd class="inline">One machine module the Probes ask for a Fact, with the two adapters that already exist: the real machine, and a fixture machine the suite assembles in one place.</dd></div>
+          </dl>
+
+          <ul class="grid sm:grid-cols-2 gap-1 text-sm text-slate-700 list-disc list-inside">
+            <li>a machine state is a value</li>
+            <li>one place to declare the shape</li>
+            <li>secure-boot and disk arms become reachable</li>
+            <li>the probes stop being the untestable half</li>
+          </ul>
+        </article>
+
+      </section>
+
+      <section id="top-recommendation" class="rounded-xl border-2 border-emerald-300 bg-emerald-50 p-6 space-y-3">
+        <p class="text-xs uppercase tracking-wider text-emerald-700">Top recommendation</p>
+        <h2 class="font-serif text-2xl"><a href="#candidates" class="underline decoration-emerald-400">2 · The display manager is a name, not a decision</a></h2>
+        <p class="text-sm text-slate-800">It is the smallest card with the highest cost of leaving it: two machines that would run the kiosk are refused or written a file that never loads, both silently, with every check record <span class="font-mono text-xs">ok</span>. It is also the first slice of card 1 — the Kiosk session module needs one display-manager decision as an input, so landing the decision first means the bigger refactor starts from a smaller, tested piece.</p>
+      </section>
+
+      <section class="space-y-4">
+        <h2 class="font-serif text-2xl">Since the last pass</h2>
+        <table class="w-full text-sm border-collapse">
+          <thead>
+            <tr class="text-left text-xs uppercase tracking-wider text-slate-500 border-b border-slate-300">
+              <th class="py-2">2026-12-13 candidate</th><th class="py-2">State</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200">
+            <tr><td class="py-2 font-mono text-xs">declare the Adapter seam as a checked contract</td><td class="py-2">landed <span class="font-mono text-xs text-slate-500">#19</span> — card 2 and 5 are what it still misses</td></tr>
+            <tr><td class="py-2 font-mono text-xs">move the neutral Probes onto the neutral side</td><td class="py-2">landed <span class="font-mono text-xs text-slate-500">#18</span></td></tr>
+            <tr><td class="py-2 font-mono text-xs">Facts cross the seam as return values</td><td class="py-2">landed <span class="font-mono text-xs text-slate-500">#20</span> — card 3 is the one-writer promise it left unheld</td></tr>
+            <tr><td class="py-2 font-mono text-xs">one check table: name, dry-run policy, remedy</td><td class="py-2">landed <span class="font-mono text-xs text-slate-500">#22</span> — card 7 is the same idea for steps</td></tr>
+            <tr><td class="py-2 font-mono text-xs">give the suite a module</td><td class="py-2">landed <span class="font-mono text-xs text-slate-500">#22</span> — <span class="font-mono text-xs">101 passed</span></td></tr>
+            <tr><td class="py-2 font-mono text-xs">let a dry run fail a step</td><td class="py-2">landed <span class="font-mono text-xs text-slate-500">#22</span> — card 4 is the seven steps it cannot reach</td></tr>
+          </tbody>
+        </table>
+        <p class="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded p-2"><span class="font-mono">docs/architecture-review-2026-12-13.md</span> still marks candidates 4, 5 and 6 open. They landed in <span class="font-mono">#22</span> under a second numbering; the status page is the only stale artefact in the repo.</p>
+      </section>
+
+      <section class="space-y-4">
+        <h2 class="font-serif text-2xl">Recorded last pass, re-verified</h2>
+        <table class="w-full text-sm border-collapse">
+          <thead>
+            <tr class="text-left text-xs uppercase tracking-wider text-slate-500 border-b border-slate-300">
+              <th class="py-2">Finding</th><th class="py-2">Verdict</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200">
+            <tr><td class="py-2">disk-boot measures the root filesystem when <span class="font-mono text-xs">/boot</span> is not separate</td><td class="py-2"><span class="text-amber-700">weaker than recorded</span> — the number is right for the question on Debian's default layout; what is wrong is the record's narrative and the absence of a Fact naming the filesystem measured</td></tr>
+            <tr><td class="py-2"><span class="font-mono text-xs">require_root</span> runs after the Probes</td><td class="py-2"><span class="text-red-700">still real</span> — a non-root run does all 13 probes and up to two network round-trips, prints the report, then dies at <span class="font-mono text-xs">:889</span></td></tr>
+            <tr><td class="py-2">Probe ordering matters for the <span class="font-mono text-xs">curl</span> Fact</td><td class="py-2"><span class="text-red-700">still real, latent</span> — three Probes read it; only <span class="font-mono text-xs">probe_all</span>'s statement order makes that valid, and nothing states or tests it</td></tr>
+            <tr><td class="py-2">a dry run makes up to three outbound requests</td><td class="py-2"><span class="text-amber-700">corrected: two</span> — the payload and kiosk-URL Probes are mutually exclusive by mode</td></tr>
+            <tr><td class="py-2">the sign-off lies under <span class="font-mono text-xs">--skip-*</span></td><td class="py-2"><span class="text-red-700">still real</span> — card 6; and <span class="font-mono text-xs">--skip-mok</span> prints no skip line at all under <span class="font-mono text-xs">--skip-kernel</span></td></tr>
+            <tr><td class="py-2"><span class="font-mono text-xs">usage</span> advertises an unreachable default repo</td><td class="py-2"><span class="text-red-700">still real, worse</span> — the bare <span class="font-mono text-xs">sudo ./setup-linux.sh</span> that the README leads with dies at <span class="font-mono text-xs">parse_args</span>, while <span class="font-mono text-xs">probe_payload</span> and <span class="font-mono text-xs">resolve_payload_url</span> both describe a working default</td></tr>
+            <tr><td class="py-2"><span class="font-mono text-xs">probe_distro</span> sources its input</td><td class="py-2"><span class="text-red-700">still real</span> — card 5</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="space-y-3">
+        <h2 class="font-serif text-2xl">Also noted, not carded</h2>
+        <ul class="text-sm text-slate-700 space-y-1 list-disc list-inside">
+          <li>The Plan record's kind vocabulary has no owner: <span class="font-mono text-xs">plan</span> validates the format, and the only enumeration of kinds is a regex in <span class="font-mono text-xs">tests/run.sh:110</span> — add a kind and <span class="font-mono text-xs">assert_checks_before_actions</span> silently stops covering it. File content is not a record at all, which is why sddm's config is planned but never asserted.</li>
+          <li><span class="font-mono text-xs">ADAPTER_SURFACE_PACKAGES</span> is contract-checked and never read by the Flow; <span class="font-mono text-xs">MOK_PACKAGE</span> is read by the Flow and owned by nobody. The seam leaks both ways.</li>
+          <li>The adapter is concatenated <em>before</em> the Flow, so its top-level assignments run before <span class="font-mono text-xs">set -euo pipefail</span>.</li>
+          <li><span class="font-mono text-xs">install_first</span> reports failure as a bare <span class="font-mono text-xs">return 1</span>; its two callers answer differently (swallow, and warn-then-die three lines later).</li>
+          <li><span class="font-mono text-xs">install_browser_kiosk</span> and <span class="font-mono text-xs">detect_distro</span> are pass-throughs; <span class="font-mono text-xs">judge_kiosk_user</span> is the only judge that reads a mode instead of the store; <span class="font-mono text-xs">run</span>'s <span class="font-mono text-xs">--</span> guard has zero call sites.</li>
+          <li>Two load-bearing rules live in comments — <em>never invent a session name</em> and <em>one writer per Fact</em> — with no ADR to protect them from the next review re-suggesting the opposite.</li>
+        </ul>
+      </section>
+
+    </main>
+  </body>
+</html>
