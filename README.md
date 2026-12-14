@@ -54,7 +54,7 @@ Options (exactly one of `--appimage` / `--kiosk-url` is required):
 - `--skip-mok` – do not enroll the Secure Boot key (Secure Boot must then be off)
 - `--skip-autologin` – install kernel and payload only, no kiosk session
 - `--skip-firewall` – do not open the companion web app port (TCP 8420)
-- `--dry-run`, `-n` – print the plan without modifying the system; does not require root. Each action is one tab-separated record (`plan`, then `exec` or `write`, then the argv or path, or `check` then `ok`/`warn`/`fail`, the fact and a detail), with written file contents indented underneath. `--plan-fail <word>` makes a dry run fail any planned step whose argv contains that word, so the branch a real run would take after a failure is planned and can be asserted. The `check` records are the preflight findings and always come first. CI asserts against these records, not against log prose.
+- `--dry-run`, `-n` – print the plan without modifying the system; does not require root. Each action is one tab-separated record (`plan`, then `exec` or `write`, then the argv or path, or `check` then `ok`/`warn`/`fail`, the fact and a detail), with written file contents indented underneath. `--plan-fail <word>` makes a dry run fail any planned step whose argv — or, for a write, whose destination path — contains that word, so the branch a real run would take after a failure is planned and can be asserted. The `check` records are the preflight findings and always come first. CI asserts against these records, not against log prose.
 - `-h` – help
 
 Run it once on a fresh install, reboot, and the kiosk is live. Preview a run first with:

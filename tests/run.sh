@@ -383,6 +383,32 @@ case_run_policy() {
   assert_contains 'step failed: false' 'a fatal step should name what failed'
 }
 
+case_write_crosses_the_seam() {
+  # A write is a side effect like any other: --plan-fail reaches it by its
+  # destination, the failure is recorded as a Plan record, and the fatal policy
+  # stops the run through the seam instead of a raw redirect error naming a line
+  # in the generated file.
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail /usr/local/bin/openskylight-kiosk
+  if [ "$rc" -ne 0 ]; then pass; else fail 'a fatal write failure did not stop the dry run'; fi
+  assert_planned "fail${TAB}/usr/local/bin/openskylight-kiosk" 'the failing write was not recorded'
+  assert_not_planned "write${TAB}/usr/local/bin/openskylight-kiosk" 'the plan claimed a write that failed'
+}
+
+case_write_failure_mode() {
+  # The error mode is the seam's, so it names the script and the step; a warn
+  # write carries on, which is what a policy word at the call buys.
+  capture bash -c '
+    source setup-linux.sh
+    DRY_RUN=0
+    ( write_file /nonexistent-dir/x <<<content ) 2>&1 | sed "s/^/fatal: /" || true
+    write_file warn /nonexistent-dir/x <<<content
+    printf "warn=%s\n" "$?"
+  '
+  assert_contains "fatal: [" 'a failed write did not carry the script prefix'
+  assert_contains "ERROR: step failed: write /nonexistent-dir/x" 'a failed write was not named by the seam'
+  assert_contains "warn=0" 'a warn write did not carry on'
+}
+
 case_plan_can_fail_a_step() {
   # Without --plan-fail a dry run plans the port's first choice and nothing else.
   capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage

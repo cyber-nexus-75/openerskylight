@@ -312,8 +312,8 @@ plan() {
 }
 
 # A side effect, and what happens when it fails. Every step crosses this seam,
-# so the failure rule is one word at the call rather than a `|| log` at each of
-# forty of them:
+# either as argv (here) or as content on stdin (step_write below), so the failure
+# rule is one word at the call rather than a `|| log` at each of fifty of them:
 #   fatal     the run stops (the default: the bring-up cannot do without it)
 #   warn      log it and carry on (nice-to-have, e.g. camera firmware)
 #   fallback  report the failure to the caller, which has an alternative
@@ -399,27 +399,56 @@ install_first() {
   return 1
 }
 
-# Write stdin to a file, or just print the content in dry-run mode.
-write_file() {
-  local dest="$1"
+# Writing a file is a side effect, so it crosses the same seam `run` is: the
+# policy word, the Plan record, the --plan-fail word and the error prefix are one
+# vocabulary for both shapes, and the content arrives on stdin. Inlining either
+# branch at the seven writes would re-derive the dry-run case, the content indent
+# and the failure policy at each of them.
+step_write() {
+  local verb="$1" policy=fatal dest rc=0
+  shift
+  case "${1:-}" in
+    fatal|warn|fallback)
+      policy="$1"
+      shift
+      ;;
+  esac
+  dest="${1:-}"
+  [ -n "$dest" ] || die "a write step needs a destination path"
   if [ "$DRY_RUN" -eq 1 ]; then
-    plan write "$dest"
+    if plan_fails "$dest"; then
+      plan fail "$dest"
+      if [ "$policy" = "warn" ]; then
+        log "  warning: $verb $dest would fail (continuing)"
+        return 0
+      fi
+      return 1
+    fi
+    plan "$verb" "$dest"
     sed 's/^/    /'
-  else
-    cat > "$dest"
+    return 0
   fi
+  if [ "$verb" = "append" ]; then
+    cat >> "$dest" || rc=$?
+  else
+    cat > "$dest" || rc=$?
+  fi
+  [ "$rc" -eq 0 ] && return 0
+  case "$policy" in
+    warn)
+      log "warning: $verb $dest failed (continuing)"
+      return 0
+      ;;
+    fatal) die "step failed: $verb $dest" ;;
+    *) return 1 ;;
+  esac
 }
 
+# Write stdin to a file, or just print the content in dry-run mode.
+write_file() { step_write write "$@"; }
+
 # Append stdin to a file, or just print the content in dry-run mode.
-append_file() {
-  local dest="$1"
-  if [ "$DRY_RUN" -eq 1 ]; then
-    plan append "$dest"
-    sed 's/^/    /'
-  else
-    cat >> "$dest"
-  fi
-}
+append_file() { step_write append "$@"; }
 
 # One verdict per row of the check table, in the same order: "<status><TAB>
 # <detail>". A judge only reads facts, so the decision for a check can be
@@ -875,7 +904,7 @@ Options:
   --skip-autologin        Do not configure the display manager autologin or the autostart entry
   --skip-firewall         Do not open the companion web app port (TCP 8420)
   --dry-run, -n           Print the plan (one tab-separated record per action) without modifying the system
-  --plan-fail <word>      In a dry run, fail any planned step whose argv contains <word> (repeatable; also OSL_PLAN_FAIL)
+  --plan-fail <word>      In a dry run, fail any planned step whose argv or write destination contains <word> (repeatable; also OSL_PLAN_FAIL)
   -h, --help              Show this help
 EOF
 }
