@@ -20,11 +20,11 @@ side-effect seam, the Probe layer, and the suite. All six candidates from
 | 1 | The Kiosk session has no module | Strong | **landed** (`vibe/kiosk-session`) |
 | 2 | The display manager is a name, not a decision | Strong | **landed** (`vibe/kiosk-session`) |
 | 3 | The plan invents values the run would not produce | Strong | **landed** (`vibe/kiosk-session`) |
-| 4 | Seven side effects live outside the side-effect seam | Strong | open |
-| 5 | `. /etc/os-release` is machine text in the Flow's namespace | Strong | open |
-| 6 | The sign-off is the only report that reads nothing | Strong | open |
-| 7 | The check got a table; the step it gates did not | Worth exploring | open |
-| 8 | Two Probes have a fixture seam; ten do not | Worth exploring | open |
+| 4 | Seven side effects live outside the side-effect seam | Strong | **landed** |
+| 5 | `. /etc/os-release` is machine text in the Flow's namespace | Strong | **landed** |
+| 6 | The sign-off is the only report that reads nothing | Strong | **landed** |
+| 7 | The check got a table; the step it gates did not | Worth exploring | **landed** |
+| 8 | Two Probes have a fixture seam; ten do not | Worth exploring | **landed** |
 
 ## Landed in this branch
 
@@ -106,7 +106,20 @@ one-writer rule the Fact store claims.
 resolves the browser at start time, and `resolve_payload_url` is gone. The plan
 no longer contains a record the check above it contradicts.
 
-## Still open
+## Landed after this page
+
+All five landed on one branch, one commit each, each verified by the suite and by
+a dry-run diff of both ports: **4** as `step_write`, the same seam `run` is, for
+the shape that carries content on stdin; **5** as `os_release_value`, which reads
+the file's content and never sources it, with CI now guarding that; **7** as
+`STEP_ORDER` and its rows, with `require_step_table` proving them before preflight;
+**6** as one run record behind `summary`, which is why the MOK skip line prints
+under `--skip-kernel`; and **8** as `machine`, with `machine_real` and
+`machine_fixture` answering the same questions and the suite assembling a fixture
+machine under `tests/fixtures/machine`. The HTML deck above is the report as it
+stood on the day and is not regenerated here.
+
+## As found
 
 ### 4 — Seven side effects live outside the side-effect seam
 
