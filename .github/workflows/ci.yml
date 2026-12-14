@@ -225,3 +225,22 @@ jobs:
           rm -rf "$tmp"
           [ "$rc" -ne 0 ] || { echo 'FAIL: a display manager with no writer was accepted'; exit 1; }
           grep -qF -- "gdm3" <<<"$out" || { echo 'FAIL: the guard did not name the display manager'; exit 1; }
+      - name: the fact store answers by name, and refuses a fact it never found
+        run: |
+          set -euo pipefail
+          out="$(bash -c '
+            set -euo pipefail
+            source setup-linux.sh
+            printf "absent=[%s]\n" "$(fact never_probed)"
+            record_fact x11_session "xfce session"
+            printf "read=[%s]\n" "$(fact x11_session)"
+            printf "refused=[%s]\n" "$( ( require_fact never_probed ) 2>&1 || true )"
+          ' 2>&1)"
+          echo "$out"
+          grep -qF 'absent=[]' <<<"$out" || { echo 'FAIL: an undiscovered fact must read empty'; exit 1; }
+          grep -qF 'read=[xfce session]' <<<"$out" || { echo 'FAIL: a recorded fact must read back, spaces included'; exit 1; }
+          grep -qF 'refused=[' <<<"$out" || { echo 'FAIL: require_fact did not run'; exit 1; }
+          grep -qF 'never_probed' <<<"$out" || { echo 'FAIL: require_fact did not name the missing fact'; exit 1; }
+          if grep -qE "^plan|Preflight:" <<<"$out"; then
+            echo 'FAIL: sourcing the script ran it'; exit 1
+          fi

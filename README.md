@@ -87,13 +87,15 @@ The kiosk uses LightDM autologin (physical access = session access) and, unless 
 ./build.sh
 ```
 
-- `src/flow.sh` – the platform-neutral flow: argument policy, the probes and the facts they answer, preflight and its check records, plan, payload, browser and FUSE runtime install, kiosk session, display-manager autologin, firewall, systemd unit.
+- `src/flow.sh` – the platform-neutral flow: argument policy, the probes, the fact store they record into (`record_fact` / `fact` / `require_fact`), preflight and its check records, plan, payload, browser and FUSE runtime install, kiosk session, display-manager autologin, firewall, systemd unit.
 - `src/adapter-debian.sh`, `src/adapter-arch.sh` – the port half of the seam, in two halves. Declarations say what varies, and the flow's probes read them: `ADAPTER_SUPPORTED_IDS`, `ADAPTER_DERIVATIVE_TOKENS`, `ADAPTER_PACKAGE_MANAGER`, `ADAPTER_SURFACE_REPO_URL`, `ADAPTER_SURFACE_PACKAGES`, `ADAPTER_BROWSER_PACKAGES`, `ADAPTER_APPIMAGE_RUNTIME_PACKAGES`, `ADAPTER_AUTOLOGIN_MANAGERS`. Procedures say what the port does differently and cannot be declared: `adapter_add_surface_repo`, `adapter_install_surface_kernel`, `adapter_install_package`, `adapter_mok_notice`. The Arch port adds `adapter_refresh_bootloader`, which only its own kernel step calls. `require_adapter_contract` checks the twelve members before the first side effect, so a port whose adapter drifted stops there instead of half-installing.
 - `setup-linux.sh`, `setup-cachyos.sh` – single-file scripts, so a device can be provisioned from one file. CI fails if they drift from `src/`.
 - `tests/fixtures/` – fake `os-release` files (CachyOS, Fedora), an `xsessions/` directory holding one session and an empty one, a stub `pacman` and a stub `gdm3`, so both X11-session paths, the unconfigurable-display-manager message, the Arch port's dry-run and the unknown-distro warning run on any CI runner.
 - `GLOSSARY.md` – the vocabulary: port, flow, adapter seam, probe, fact, check record, plan record, payload, kiosk session.
 
-`OS_RELEASE_FILE` overrides the file the distro probe reads; it exists so the Arch path is testable off Arch.
+A fact has exactly one writer and is read by name, so no step depends on the order of `main` — the payload URL the check record reports is the one `install_appimage` downloads. Options are inputs and stay plain globals; the store holds only what a run discovers.
+
+The published script can be sourced without being run (`source setup-linux.sh`), which is how CI exercises the store and the plan's pure parts. `OS_RELEASE_FILE` overrides the file the distro probe reads; it exists so the Arch path is testable off Arch.
 
 `XSESSIONS_DIR` does the same for the X11 session probe (`/usr/share/xsessions`). A machine with no X11 session is a preflight failure, so a real run stops before changing anything; a dry run reports the finding and plans no autologin entry, rather than naming a session the machine does not have.
 
