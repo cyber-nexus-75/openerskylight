@@ -161,6 +161,22 @@ case_token_stays_in_the_file() {
   assert_lacks "check${TAB}ok${TAB}kiosk-url${TAB}http://127.0.0.1:8420/api/login" 'the kiosk check replayed the login URL' 
 }
 
+case_os_release_is_data_not_code() {
+  # A release file is machine text. Read as data, a line that would run as shell
+  # is a string that matches no distro and the run reports what it found; sourced,
+  # it would execute before the first check record.
+  local marker=/tmp/osl-os-release-executed executed=0
+  rm -f "$marker"
+  capture env OS_RELEASE_FILE=tests/fixtures/os-release-hostile bash setup-linux.sh -n \
+    --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin --skip-firewall
+  [ -e "$marker" ] && executed=1
+  rm -f "$marker"
+  assert_ok 'a malformed release file stopped the run'
+  if [ "$executed" -eq 0 ]; then pass; else fail 'the release file was executed, not read'; fi
+  assert_check distro warn "Hostile Fixture"
+  assert_lacks "command not found" 'a malformed release line leaked a shell error'
+}
+
 case_unknown_distro_warns() {
   # The distro is not the blocker: the toolchain checks are.
   capture env OS_RELEASE_FILE=tests/fixtures/os-release-fedora bash setup-linux.sh -n \

@@ -36,6 +36,12 @@ jobs:
             echo 'FAIL: eval reintroduced in the side-effect seam (pass argv to run)'
             exit 1
           fi
+      - name: machine text is read, never sourced
+        run: |
+          if grep -rnE '(^|[[:space:]])(\.|source)[[:space:]]+[^[:space:]]*os.release' setup-linux.sh setup-cachyos.sh src/; then
+            echo 'FAIL: a release file is sourced; parse it with os_release_value'
+            exit 1
+          fi
       - name: shellcheck availability sanity
         run: shellcheck --version
 

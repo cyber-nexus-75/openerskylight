@@ -663,18 +663,46 @@ free_mb() {
 
 # The five facts below are read from the machine the same way on every port;
 # only the datum the adapter declares differs, so the discovery lives here.
+# A distribution's release file is machine text, and the flow's rule is that a
+# seam takes argv and never a string to execute — so this reads the assignments
+# it needs instead of sourcing the file. A line that is not KEY=value matches
+# nothing, so a malformed file is a distro the run reports rather than a line it
+# runs, and a fixture can express a computed ID without the run computing it.
+# An absent key reads empty, the way fact does, so `set -e` is not a trap for a
+# file that simply omits one.
+os_release_value() {
+  local file="$1" key="$2" line
+  [ -r "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "$key="*) : ;;
+      *) continue ;;
+    esac
+    line="${line#*=}"
+    # One layer of matching quotes, the way the shell's own reader would.
+    case "$line" in
+      \"*\") line="${line#\"}" ; line="${line%\"}" ;;
+      \'*\') line="${line#\'}" ; line="${line%\'}" ;;
+    esac
+    printf '%s' "$line"
+    return 0
+  done < "$file"
+  return 0
+}
+
 probe_distro() {
-  local os_release="${OS_RELEASE_FILE:-/etc/os-release}" token
+  local os_release="${OS_RELEASE_FILE:-/etc/os-release}" token id id_like
   local name="unknown" support="unsupported"
   if [ -r "$os_release" ]; then
-    # shellcheck source=/dev/null
-    . "$os_release"
-    name="${PRETTY_NAME:-${ID:-unknown}}"
+    id="$(os_release_value "$os_release" ID)"
+    id_like="$(os_release_value "$os_release" ID_LIKE)"
+    name="$(os_release_value "$os_release" PRETTY_NAME)"
+    [ -n "$name" ] || name="${id:-unknown}"
     case " ${ADAPTER_SUPPORTED_IDS:-} " in
-      *" ${ID:-} "*) support="supported" ;;
+      *" $id "*) support="supported" ;;
       *)
         for token in ${ADAPTER_DERIVATIVE_TOKENS:-}; do
-          case " ${ID_LIKE:-} " in
+          case " $id_like " in
             *" $token "*) support="derivative"; break ;;
           esac
         done
