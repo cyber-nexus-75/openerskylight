@@ -178,3 +178,13 @@ jobs:
               echo "FAIL: $port invented a session name"; exit 1
             fi
           done
+      - name: a display manager the port cannot configure is reported, not hidden
+        run: |
+          set -euo pipefail
+          tab=$'\t'
+          out="$(PATH="$PWD/tests/fixtures/dm-bin:$PATH" bash setup-linux.sh -n --kiosk-url http://127.0.0.1:8420/ 2>&1)"
+          echo "$out"
+          grep -qF -- "plan${tab}check${tab}warn${tab}display-manager${tab}gdm3 found; this port configures lightdm" <<<"$out" \
+            || { echo 'FAIL: the Debian port did not report the gdm3 it cannot configure'; exit 1; }
+          grep -qF -- "plan${tab}write${tab}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" <<<"$out" \
+            || { echo 'FAIL: the Debian port did not plan the display manager it configures'; exit 1; }

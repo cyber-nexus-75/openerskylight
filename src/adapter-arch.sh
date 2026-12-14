@@ -1,76 +1,29 @@
 #!/usr/bin/env bash
 # OpenSkyLight Linux kiosk bring-up for Microsoft Surface devices on CachyOS/Arch.
 #
-# Arch-family adapter: pacman + the linux-surface pacman repo, the firmware
-# Secure Boot efivar for enrollment, fuse2 for the AppImage, chromium for the
-# web kiosk, SDDM (or LightDM) for autologin.
+# Arch-family port: pacman + the linux-surface pacman repo, the MOK package for
+# Secure Boot enrollment, fuse2 for the AppImage, chromium for the web kiosk,
+# SDDM (or LightDM) for autologin.
 #
 # Targets: CachyOS / Arch Linux, x86_64, X11.
 
+# What varies between distributions: datum, read by the probes in the flow.
+ADAPTER_SUPPORTED_IDS="cachyos arch"
+ADAPTER_DERIVATIVE_TOKENS="arch archlinux"
+ADAPTER_PACKAGE_MANAGER="pacman"
+ADAPTER_SURFACE_REPO_URL="https://pkg.surfacelinux.com/arch/"
+ADAPTER_SURFACE_PACKAGES=(linux-surface linux-surface-headers iptsd intel-microcode linux-firmware-marvell)
+ADAPTER_BROWSER_PACKAGES=(chromium)
+ADAPTER_APPIMAGE_RUNTIME_PACKAGES=(fuse2)
+# SDDM first: it is what a CachyOS install brings, and the probe prefers it.
+ADAPTER_AUTOLOGIN_MANAGERS="sddm lightdm"
+
+# Key material, paths and package names this port needs for itself.
 PACMAN_CONF="/etc/pacman.conf"
 SURFACE_KEY_ID="56C464BAAC421453"
 SURFACE_KEY_TMP="/tmp/linux-surface-key.asc"
 SURFACE_REPO_BLOCK="[linux-surface]
 Server = https://pkg.surfacelinux.com/arch/"
-# linux-firmware-marvell: WiFi firmware for Surface Pro 4/5/6, Book 1/2, Laptop 1/2.
-SURFACE_PACKAGES=(linux-surface linux-surface-headers iptsd intel-microcode linux-firmware-marvell)
-# Display managers this port can configure autologin for.
-ADAPTER_AUTOLOGIN_MANAGERS="sddm lightdm"
-
-adapter_probe_distro() {
-  local os_release="${OS_RELEASE_FILE:-/etc/os-release}"
-  PROBE_DISTRO_NAME="unknown"
-  PROBE_DISTRO_SUPPORT="unsupported"
-  [ -r "$os_release" ] || return 0
-  # shellcheck source=/dev/null
-  . "$os_release"
-  PROBE_DISTRO_NAME="${PRETTY_NAME:-${ID:-unknown}}"
-  case "${ID:-}" in
-    cachyos|arch) PROBE_DISTRO_SUPPORT="supported" ;;
-    *)
-      case " ${ID_LIKE:-} " in
-        *" arch "*|*" archlinux "*) PROBE_DISTRO_SUPPORT="derivative" ;;
-      esac
-      ;;
-  esac
-}
-
-adapter_probe_package_manager() {
-  if command -v pacman >/dev/null 2>&1; then
-    PROBE_PACKAGE_MANAGER="pacman"
-  else
-    PROBE_PACKAGE_MANAGER=""
-  fi
-}
-
-adapter_probe_x11_session() {
-  local dir="${XSESSIONS_DIR:-/usr/share/xsessions}" first=""
-  PROBE_X11_SESSION=""
-  if [ -d "$dir" ]; then
-    first="$(find "$dir" -maxdepth 1 -name '*.desktop' -printf '%f\n' 2>/dev/null | sort | head -n1)" || first=""
-  fi
-  if [ -n "$first" ]; then
-    PROBE_X11_SESSION="${first%.desktop}"
-  fi
-}
-
-adapter_probe_display_manager() {
-  PROBE_DISPLAY_MANAGER=""
-  if command -v sddm >/dev/null 2>&1; then
-    PROBE_DISPLAY_MANAGER="sddm"
-  elif command -v lightdm >/dev/null 2>&1; then
-    PROBE_DISPLAY_MANAGER="lightdm"
-  fi
-}
-
-adapter_probe_surface_repo() {
-  local host="https://pkg.surfacelinux.com/arch/"
-  PROBE_SURFACE_REPO="unreachable"
-  [ -n "$PROBE_CURL" ] || return 0
-  if http_reachable "$host"; then
-    PROBE_SURFACE_REPO="reachable"
-  fi
-}
 
 adapter_add_surface_repo() {
   log "Adding the linux-surface pacman repository"
@@ -93,7 +46,7 @@ EOF
 adapter_install_surface_kernel() {
   log "Syncing and upgrading the system, then installing linux-surface kernel and iptsd"
   run pacman -Syu --noconfirm
-  run pacman -S --needed --noconfirm "${SURFACE_PACKAGES[@]}"
+  run pacman -S --needed --noconfirm "${ADAPTER_SURFACE_PACKAGES[@]}"
   log "Camera firmware (best effort; Intel camera models):"
   run pacman -S --needed --noconfirm linux-firmware-intel \
     || log "warning: linux-firmware-intel not available; camera firmware skipped"
@@ -131,55 +84,4 @@ adapter_mok_notice() {
   log "IMPORTANT: at the next reboot, the blue MOK Manager asks you to enroll the linux-surface key."
   log "Use the one-time enrollment instructions (and password) the package printed during install."
   log "If you missed them: reinstall the package (pacman -S $MOK_PACKAGE) and reboot to trigger it again."
-}
-
-adapter_install_appimage_runtime() {
-  adapter_install_package fuse2 \
-    || log "warning: fuse2 not installable; the AppImage may need --appimage-extract-and-run"
-}
-
-adapter_install_browser() {
-  adapter_install_package chromium \
-    || die "could not install chromium"
-  if [ "$DRY_RUN" -eq 1 ]; then
-    CHROMIUM_BIN="/usr/bin/chromium"
-  else
-    CHROMIUM_BIN="$(command -v chromium)"
-    [ -n "$CHROMIUM_BIN" ] || die "chromium binary not found after install"
-  fi
-  log "Chromium at $CHROMIUM_BIN"
-}
-
-adapter_configure_autologin() {
-  local user="$1" session="$2" conf_dir
-  # The session was probed once; the flow never calls this with an empty one,
-  # because a kiosk autologin into a session that does not exist never starts.
-  log "Autologin session: $session"
-
-  case "$PROBE_DISPLAY_MANAGER" in
-    lightdm)
-      log "Configuring LightDM autologin"
-      conf_dir="/etc/lightdm/lightdm.conf.d"
-      run mkdir -p "$conf_dir"
-      write_file "$conf_dir/70-openskylight-kiosk.conf" <<EOF
-[Seat:*]
-autologin-user=$user
-autologin-user-timeout=0
-autologin-session=$session
-EOF
-      ;;
-    sddm|"")
-      if [ -z "$PROBE_DISPLAY_MANAGER" ] && [ "$DRY_RUN" -eq 0 ]; then
-        die "neither SDDM nor LightDM found; install sddm for autologin"
-      fi
-      log "Configuring SDDM autologin"
-      conf_dir="/etc/sddm.conf.d"
-      run mkdir -p "$conf_dir"
-      write_file "$conf_dir/70-openskylight-kiosk.conf" <<EOF
-[Autologin]
-User=$user
-Session=$session
-EOF
-      ;;
-  esac
 }

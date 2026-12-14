@@ -87,10 +87,11 @@ The kiosk uses LightDM autologin (physical access = session access) and, unless 
 ./build.sh
 ```
 
-- `src/flow.sh` – the platform-neutral flow: argument policy, preflight and its check records, plan, payload, kiosk session, firewall, systemd unit.
-- `src/adapter-debian.sh`, `src/adapter-arch.sh` – the port half of the seam, in two halves. Probes answer facts and change nothing: `adapter_probe_distro`, `adapter_probe_package_manager`, `adapter_probe_x11_session`, `adapter_probe_display_manager`, `adapter_probe_surface_repo`. Actions perform the bring-up: `adapter_add_surface_repo`, `adapter_install_surface_kernel`, `adapter_install_package`, `adapter_mok_notice`, `adapter_install_appimage_runtime`, `adapter_install_browser`, `adapter_configure_autologin`. The Arch port adds `adapter_refresh_bootloader`. Each adapter also declares `ADAPTER_AUTOLOGIN_MANAGERS`, the display managers its port can configure autologin for.
+- `src/flow.sh` – the platform-neutral flow: argument policy, the probes and the facts they answer, preflight and its check records, plan, payload, browser and FUSE runtime install, kiosk session, display-manager autologin, firewall, systemd unit.
+- `src/adapter-debian.sh`, `src/adapter-arch.sh` – the port half of the seam, in two halves. Declarations say what varies, and the flow's probes read them: `ADAPTER_SUPPORTED_IDS`, `ADAPTER_DERIVATIVE_TOKENS`, `ADAPTER_PACKAGE_MANAGER`, `ADAPTER_SURFACE_REPO_URL`, `ADAPTER_SURFACE_PACKAGES`, `ADAPTER_BROWSER_PACKAGES`, `ADAPTER_APPIMAGE_RUNTIME_PACKAGES`, `ADAPTER_AUTOLOGIN_MANAGERS`. Procedures say what the port does differently and cannot be declared: `adapter_add_surface_repo`, `adapter_install_surface_kernel`, `adapter_install_package`, `adapter_mok_notice`. The Arch port adds `adapter_refresh_bootloader`, which only its own kernel step calls.
 - `setup-linux.sh`, `setup-cachyos.sh` – single-file scripts, so a device can be provisioned from one file. CI fails if they drift from `src/`.
-- `tests/fixtures/` – fake `os-release` files (CachyOS, Fedora) and a stub `pacman`, so the Arch port's dry-run and the unknown-distro warning path run on any CI runner.
+- `tests/fixtures/` – fake `os-release` files (CachyOS, Fedora), an `xsessions/` directory holding one session and an empty one, a stub `pacman` and a stub `gdm3`, so both X11-session paths, the unconfigurable-display-manager message, the Arch port's dry-run and the unknown-distro warning run on any CI runner.
+- `GLOSSARY.md` – the vocabulary: port, flow, adapter seam, probe, fact, check record, plan record, payload, kiosk session.
 
 `OS_RELEASE_FILE` overrides the file the distro probe reads; it exists so the Arch path is testable off Arch.
 
@@ -100,7 +101,7 @@ A distro the port does not recognise is a warning, not a stop: the package-manag
 
 ## Status
 
-CI runs shellcheck, `bash -n` on every script, a guard against `eval` in the side-effect seam, a check that the published scripts match `src/`, and `--dry-run` smoke tests for both ports that assert the plan records on every push (the dry-run needs no root and touches nothing). The preflight is asserted too: every `check` record must precede the first action record, an unrecognised distro must warn rather than stop, and no `fail` record may reach a dry-run. The scripts have not yet been run on hardware outside dry-run mode. First validation target: Surface Pro 5, Debian 13 (trixie), X11, Secure Boot on. Treat the first real run as the test run.
+CI runs shellcheck, `bash -n` on every script, a guard against `eval` in the side-effect seam, a check that the published scripts match `src/`, and `--dry-run` smoke tests for both ports that assert the plan records on every push (the dry-run needs no root and touches nothing). The preflight is asserted too: every `check` record must precede the first action record, an unrecognised distro must warn rather than stop, and no `fail` record may reach a dry-run. A machine with no X11 session plans no autologin entry and never has a session name invented for it, and a display manager the port cannot configure is reported as found rather than hidden behind "none found". The scripts have not yet been run on hardware outside dry-run mode. First validation target: Surface Pro 5, Debian 13 (trixie), X11, Secure Boot on. Treat the first real run as the test run.
 
 ## Roadmap
 

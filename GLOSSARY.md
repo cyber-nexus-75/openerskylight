@@ -1,0 +1,52 @@
+# OpenerSkyLight bring-up
+
+The vocabulary of running the OpenSkyLight app as a wall kiosk on a Microsoft
+Surface device under Linux: what a port is, what the flow knows, and what a run
+reports before it changes anything.
+
+## Language
+
+**Port**:
+One distribution family the repo can bring up, published as a single script:
+Debian/Ubuntu as `setup-linux.sh`, CachyOS/Arch as `setup-cachyos.sh`.
+_Avoid_: Distro, target, variant
+
+**Flow**:
+Everything a **Port** does the same way: argument policy, probing, the plan, the
+kiosk session and the firewall. Platform-neutral by definition.
+_Avoid_: Core, shared code, library
+
+**Adapter seam**:
+The split between the **Flow** and one **Port**. A **Port** declares what varies
+and performs the steps that cannot be declared; the **Flow** does the rest.
+_Avoid_: Boundary, interface layer, backend
+
+**Probe**:
+A read-only look at the machine that answers one **Fact** and changes nothing.
+_Avoid_: Check, detection, discovery
+
+**Fact**:
+What a **Probe** answers — the distro, the package manager, the X11 session, the
+display manager, the payload, the disk, the firewall, the kiosk user.
+_Avoid_: Result, finding, value
+
+**Check record**:
+The plan's report of one **Fact** as `ok`, `warn` or `fail`. A `fail` stops the
+run before the first side effect.
+_Avoid_: Error, diagnostic, warning
+
+**Plan record**:
+The plan's report of one side effect — `exec` with its argv, or `write` / `append`
+with its path. CI asserts on these, never on log prose.
+_Avoid_: Dry run output, transcript
+
+**Payload**:
+What the kiosk displays: an OpenSkyLight **AppImage**, or a server-hosted web app
+opened in a browser kiosk.
+_Avoid_: App, target, content
+
+**Kiosk session**:
+The autologin session the display manager starts for the kiosk user, and the
+process it supervises. Exists only where an X11 session and a display manager
+are present.
+_Avoid_: Desktop, GUI, seat
