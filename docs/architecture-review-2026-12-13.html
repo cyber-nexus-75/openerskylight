@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Architecture review for openerskylight</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+    </script>
+    <style>
+      .seam { stroke-dasharray: 5 5; }
+      .deep { background: linear-gradient(135deg, #0f172a, #1e293b); }
+      .hatch {
+        background-image: repeating-linear-gradient(45deg, #e7e5e4 0 6px, #f5f5f4 6px 12px);
+      }
+      .die { background-image: repeating-linear-gradient(135deg, #fee2e2 0 6px, #fef2f2 6px 12px); }
+      .card-shadow { box-shadow: 0 1px 2px rgba(15,23,42,.06), 0 8px 24px -12px rgba(15,23,42,.18); }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans antialiased">
+    <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+
+      <header class="space-y-4">
+        <p class="text-xs uppercase tracking-[0.2em] text-slate-500">Architecture review</p>
+        <h1 class="font-serif text-4xl leading-tight">openerskylight<span class="text-slate-400">/</span>debian + arch ports</h1>
+        <p class="text-sm text-slate-600 max-w-2xl">
+          Domain terms come from <span class="font-mono text-xs">README.md</span> (port, flow, adapter seam,
+          preflight, check record, plan record, payload, kiosk session). Architecture terms come from
+          <span class="font-mono text-xs">codebase-design</span>. Reviews of 2026-12-07 and 2026-12-10 sit in
+          <span class="font-mono text-xs">docs/</span>; what they already fixed is not raised again.
+        </p>
+        <div class="flex flex-wrap gap-x-6 gap-y-2 text-xs text-slate-600 pt-2 border-t border-stone-200">
+          <span class="flex items-center gap-2"><span class="inline-block w-6 h-3 border-2 border-slate-800"></span> module</span>
+          <span class="flex items-center gap-2"><svg width="28" height="6"><line x1="0" y1="3" x2="28" y2="3" stroke="#475569" stroke-width="2" class="seam"/></svg> seam</span>
+          <span class="flex items-center gap-2"><svg width="28" height="8"><line x1="0" y1="4" x2="22" y2="4" stroke="#dc2626" stroke-width="2"/><path d="M22 1 L28 4 L22 7 Z" fill="#dc2626"/></svg> leakage</span>
+          <span class="flex items-center gap-2"><span class="inline-block w-6 h-3 deep"></span> deep module</span>
+          <span class="ml-auto text-slate-400">2026-12-13 · HEAD bb984ab</span>
+        </div>
+      </header>
+
+      <section id="candidates" class="space-y-10">
+
+        <!-- ============================ C1 ============================ -->
+        <article id="c1" class="card-shadow rounded-xl bg-white border border-stone-200 p-7 space-y-5">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Strong</span>
+            <span class="text-[11px] uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 text-slate-600">ports &amp; adapters</span>
+            <span class="text-xs text-slate-400 ml-auto">1 of 6</span>
+          </div>
+          <h2 class="font-serif text-2xl">Declare the adapter interface as a checked contract</h2>
+          <p class="font-mono text-xs text-slate-500">build.sh · src/flow.sh:6-19 · src/adapter-debian.sh · src/adapter-arch.sh · .github/workflows/ci.yml</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-stone-200 bg-white p-4">
+              <p class="text-[11px] uppercase tracking-wider text-slate-500 mb-3">Before — resolved at point of use</p>
+              <div class="space-y-1.5">
+                <div class="flex items-center gap-2 text-[11px] uppercase tracking-wider text-slate-600">
+                  <span class="w-20">preflight</span><span class="flex-1 h-6 border border-slate-300 bg-slate-50 rounded-sm"></span>
+                </div>
+                <div class="flex items-center gap-2 text-[11px] uppercase tracking-wider text-slate-600">
+                  <span class="w-20">repo</span><span class="flex-1 h-6 border border-slate-300 bg-slate-50 rounded-sm"></span>
+                </div>
+                <div class="flex items-center gap-2 text-[11px] uppercase tracking-wider text-slate-600">
+                  <span class="w-20">kernel</span><span class="flex-1 h-6 border border-slate-300 bg-slate-50 rounded-sm"></span>
+                </div>
+                <div class="flex items-center gap-2 text-[11px] uppercase tracking-wider text-slate-600">
+                  <span class="w-20">payload</span><span class="flex-1 h-6 border border-slate-300 bg-slate-50 rounded-sm"></span>
+                </div>
+                <div class="flex items-center gap-2 text-[11px] uppercase tracking-wider text-slate-600">
+                  <span class="w-20">kiosk</span>
+                  <span class="flex-1 h-6 rounded-sm die border border-red-300 flex items-center justify-center text-[10px] text-red-700 font-mono">command not found · exit 127</span>
+                </div>
+              </div>
+              <p class="text-[11px] text-slate-500 mt-3">32 plan records, then the seam fails — after the kernel and payload are installed.</p>
+            </div>
+
+            <div class="rounded-lg border border-stone-200 bg-white p-4">
+              <p class="text-[11px] uppercase tracking-wider text-slate-500 mb-3">After — resolved before the run starts</p>
+              <div class="space-y-1.5">
+                <div class="flex items-center gap-2 text-[11px] uppercase tracking-wider text-slate-600">
+                  <span class="w-20">build</span>
+                  <span class="flex-1 h-6 rounded-sm border border-red-300 die flex items-center justify-center text-[10px] text-red-700 font-mono">contract mismatch · exit 1</span>
+                </div>
+                <div class="flex items-center justify-center text-slate-300 py-0.5">↓</div>
+                <div class="flex items-center gap-2 text-[11px] uppercase tracking-wider text-slate-600">
+                  <span class="w-20">run</span>
+                  <span class="flex-1 h-6 rounded-sm deep flex items-center justify-center text-[10px] text-emerald-300 font-mono">guard passes · 12/12 defined</span>
+                </div>
+                <div class="flex items-center gap-2 text-[11px] uppercase tracking-wider text-slate-600">
+                  <span class="w-20">preflight → kiosk</span><span class="flex-1 h-6 border border-slate-300 bg-slate-50 rounded-sm"></span>
+                </div>
+                <div class="flex items-center gap-2 text-[11px] uppercase tracking-wider text-slate-600">
+                  <span class="w-20">CI</span><span class="flex-1 h-6 border border-emerald-300 bg-emerald-50 rounded-sm flex items-center justify-center text-[10px] text-emerald-700 font-mono">adapter name set asserted</span>
+                </div>
+              </div>
+              <p class="text-[11px] text-slate-500 mt-3">The same drift now costs one second and no side effects.</p>
+            </div>
+          </div>
+
+          <div class="space-y-2 text-sm">
+            <p><span class="font-semibold text-slate-500 text-xs uppercase tracking-wider mr-2">Problem</span>The seam's interface is twelve function names and two globals held by convention and pasted together by <span class="font-mono text-xs">build.sh</span>, so a drifted adapter is discovered at point of use — after the kernel, the payload and the kiosk unit are already installed.</p>
+            <p><span class="font-semibold text-slate-500 text-xs uppercase tracking-wider mr-2">Solution</span>One contract artifact lists each member, its half, and what it must set or read; <span class="font-mono text-xs">build.sh</span> fails on set mismatch, the published script guards with <span class="font-mono text-xs">command -v</span> before preflight, and CI asserts the adapter name set.</p>
+          </div>
+
+          <div class="rounded-lg bg-stone-50 border border-stone-200 p-4 font-mono text-[11px] text-slate-600 leading-relaxed">
+            renaming <span class="text-slate-900">adapter_configure_autologin</span> and rebuilding passes <span class="text-slate-900">bash -n</span> and shellcheck at
+            <span class="text-slate-900">severity=error</span> — no name resolution. <span class="text-slate-900">adapter_refresh_bootloader</span> (arch only, called only from
+            arch) makes a real mismatch indistinguishable from a known exception.
+          </div>
+
+          <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700">
+            <li>· locality: drift fails at build, not mid-bring-up</li>
+            <li>· leverage: a third port learns the interface from one file</li>
+            <li>· the reverse half (<span class="font-mono text-xs">run</span>, <span class="font-mono text-xs">write_file</span>, <span class="font-mono text-xs">DRY_RUN</span>) stops being folklore</li>
+            <li>· interface becomes checkable without root</li>
+          </ul>
+        </article>
+
+        <!-- ============================ C2 ============================ -->
+        <article id="c2" class="card-shadow rounded-xl bg-white border border-stone-200 p-7 space-y-5">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Strong</span>
+            <span class="text-[11px] uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 text-slate-600">ports &amp; adapters</span>
+            <span class="text-xs text-slate-400 ml-auto">2 of 6</span>
+          </div>
+          <h2 class="font-serif text-2xl">Move the platform-neutral probes onto the neutral side of the seam</h2>
+          <p class="font-mono text-xs text-slate-500">src/flow.sh:315-341 · src/adapter-debian.sh:46-55, 126-137 · src/adapter-arch.sh:46-55, 153-192 · README.md:8</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-stone-200 bg-white p-4">
+              <p class="text-[11px] uppercase tracking-wider text-slate-500 mb-3">Before — one body, two adapters</p>
+              <div class="grid grid-cols-[1fr_auto_1fr] gap-x-2 items-start text-[10px] uppercase tracking-wider">
+                <div class="text-slate-500 text-center pb-1">debian adapter</div>
+                <div></div>
+                <div class="text-slate-500 text-center pb-1">arch adapter</div>
+
+                <div class="space-y-1">
+                  <div class="border border-slate-300 rounded-sm px-2 py-1.5 hatch">probe_x11_session</div>
+                  <div class="border border-slate-300 rounded-sm px-2 py-1.5 hatch">probe_distro</div>
+                  <div class="border border-slate-300 rounded-sm px-2 py-1.5 hatch">probe_package_manager</div>
+                  <div class="border border-slate-300 rounded-sm px-2 py-1.5 hatch">probe_surface_repo</div>
+                  <div class="border border-slate-800 rounded-sm px-2 py-1.5 bg-slate-800 text-slate-100">configure_autologin · 12 lines</div>
+                </div>
+                <div class="flex flex-col items-center pt-2">
+                  <svg width="34" height="150"><line x1="0" y1="6" x2="30" y2="6" stroke="#dc2626" stroke-width="2"/><line x1="0" y1="6" x2="0" y2="130" stroke="#dc2626" stroke-width="2"/><line x1="0" y1="34" x2="30" y2="34" stroke="#dc2626" stroke-width="2"/><line x1="0" y1="62" x2="30" y2="62" stroke="#dc2626" stroke-width="2"/><line x1="0" y1="90" x2="30" y2="90" stroke="#dc2626" stroke-width="2"/></svg>
+                  <span class="text-[9px] text-red-600 normal-case tracking-normal">identical logic</span>
+                </div>
+                <div class="space-y-1">
+                  <div class="border border-slate-300 rounded-sm px-2 py-1.5 hatch">probe_x11_session</div>
+                  <div class="border border-slate-300 rounded-sm px-2 py-1.5 hatch">probe_distro</div>
+                  <div class="border border-slate-300 rounded-sm px-2 py-1.5 hatch">probe_package_manager</div>
+                  <div class="border border-slate-300 rounded-sm px-2 py-1.5 hatch">probe_surface_repo</div>
+                  <div class="border border-slate-800 rounded-sm px-2 py-1.5 bg-slate-800 text-slate-100">configure_autologin · 40 lines</div>
+                </div>
+              </div>
+              <p class="text-[11px] text-slate-500 mt-3">Bodies match at 1.00, 0.95, 0.91, 0.95 — while the one name that really differs carries 12 lines here and 40 there.</p>
+            </div>
+
+            <div class="rounded-lg border border-stone-200 bg-white p-4">
+              <p class="text-[11px] uppercase tracking-wider text-slate-500 mb-3">After — algorithm up, datum down</p>
+              <div class="space-y-2">
+                <div class="rounded-sm deep px-3 py-3">
+                  <p class="text-[10px] uppercase tracking-wider text-slate-300 mb-1.5">flow owns the probe algorithm</p>
+                  <p class="font-mono text-[10px] text-emerald-300 leading-relaxed">first .desktop · command -v · http_reachable<br>one host invariant: no X11 session is fatal</p>
+                </div>
+                <svg width="100%" height="18"><line x1="50%" y1="0" x2="50%" y2="18" stroke="#475569" stroke-width="2" class="seam"/></svg>
+                <div class="grid grid-cols-2 gap-2">
+                  <div class="border border-slate-300 rounded-sm px-2 py-1.5 text-[10px] uppercase tracking-wider">
+                    <p class="text-slate-500 mb-1">debian</p>
+                    <p class="font-mono normal-case tracking-normal text-[10px] text-slate-700">IDs: debian ubuntu</p>
+                    <p class="font-mono normal-case tracking-normal text-[10px] text-slate-700">apt-get · mirror · lightdm</p>
+                  </div>
+                  <div class="border border-slate-300 rounded-sm px-2 py-1.5 text-[10px] uppercase tracking-wider">
+                    <p class="text-slate-500 mb-1">arch</p>
+                    <p class="font-mono normal-case tracking-normal text-[10px] text-slate-700">IDs: cachyos arch</p>
+                    <p class="font-mono normal-case tracking-normal text-[10px] text-slate-700">pacman · mirror · sddm</p>
+                  </div>
+                </div>
+              </div>
+              <p class="text-[11px] text-slate-500 mt-3">12 members become about 7, and every one of them varies between the two ports.</p>
+            </div>
+          </div>
+
+          <div class="space-y-2 text-sm">
+            <p><span class="font-semibold text-slate-500 text-xs uppercase tracking-wider mr-2">Problem</span>Four of five probes are platform-neutral bodies parked on the adapter side, so the same discovery logic ships twice, and the one name whose implementations should diverge does so by accident rather than design.</p>
+            <p><span class="font-semibold text-slate-500 text-xs uppercase tracking-wider mr-2">Solution</span>The flow owns the probe algorithm and the adapter supplies only the datum that varies — accepted IDs, package-manager name, mirror URL, browser packages, one autologin writer — with a single host invariant for a missing X11 session.</p>
+          </div>
+
+          <div class="rounded-lg bg-amber-50 border border-amber-200 p-4 text-[12px] text-amber-900">
+            <span class="font-semibold">Same flags, different preview.</span> With no <span class="font-mono">/usr/share/xsessions</span> present, the dry run of the
+            Debian port plans <span class="font-mono">autologin-session=lightdm-xsession</span> — a session name that exists on no machine — while the Arch port plans
+            <span class="font-mono">plasma-x11</span>. A <em>real</em> run refuses on both ports at preflight, so neither name reaches a disk: the plan is the
+            fiction, and CI asserts it. <span class="font-mono">README.md:8</span> promises both ports behave the same. The prior review's
+            "one autologin host invariant" item is still open.
+          </div>
+
+          <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700">
+            <li>· adapter interface shrinks 12 → ~7 members</li>
+            <li>· the shared fix lands once, not once per port</li>
+            <li>· locality: the next port is a table, not a copy</li>
+            <li>· the preview stops inventing a session name</li>
+          </ul>
+        </article>
+
+        <!-- ============================ C3 ============================ -->
+        <article id="c3" class="card-shadow rounded-xl bg-white border border-stone-200 p-7 space-y-5">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Strong</span>
+            <span class="text-[11px] uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 text-slate-600">local-substitutable</span>
+            <span class="text-xs text-slate-400 ml-auto">3 of 6</span>
+          </div>
+          <h2 class="font-serif text-2xl">Facts cross the seam as return values, not globals</h2>
+          <p class="font-mono text-xs text-slate-500">src/flow.sh:23-66, 253-300, 596-601, 694, 741-745 · src/adapter-debian.sh:111-124 · src/adapter-arch.sh:141-151</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-stone-200 bg-white p-4">
+              <p class="text-[11px] uppercase tracking-wider text-slate-500 mb-2">Before — one global, three writers, one silent read</p>
+              <pre class="mermaid">
+flowchart LR
+  P[parse_args] --> A[APPIMAGE_URL]
+  R[resolve_appimage_url] --> A
+  PP[probe_payload] --> PU[PROBE_PAYLOAD_URL]
+  PU --> R
+  A --> D[download at 635]
+  A --> C[reported at 407]
+  AB[adapter_install_browser] --> CB[CHROMIUM_BIN]
+  CB --> L[launcher at 694]
+  classDef leak stroke:#dc2626,stroke-width:2px,fill:#fef2f2;
+  classDef g fill:#0f172a,color:#e2e8f0,stroke:#0f172a;
+  class A,PU,CB g
+  class D,C,L leak
+              </pre>
+              <p class="text-[11px] text-slate-500 mt-1">Two values that must agree, three writers, and one read that expands to nothing.</p>
+            </div>
+
+            <div class="rounded-lg border border-stone-200 bg-white p-4">
+              <p class="text-[11px] uppercase tracking-wider text-slate-500 mb-2">After — a probe returns its fact</p>
+              <pre class="mermaid">
+flowchart LR
+  PB[probe_browser_bin] -->|prints| V[value]
+  V -->|captured into local| K[configure_kiosk]
+  PL[probe_payload] -->|one URL| K
+  K --> REC[record renders it]
+  classDef deep fill:#0f172a,color:#a7f3d0,stroke:#0f172a;
+  class K,REC deep
+              </pre>
+              <p class="text-[11px] text-slate-500 mt-1">An empty value is empty at the interface, where a check can see it.</p>
+            </div>
+          </div>
+
+          <div class="space-y-2 text-sm">
+            <p><span class="font-semibold text-slate-500 text-xs uppercase tracking-wider mr-2">Problem</span>Thirty-nine globals are the module's only channel: every probe assigns instead of returning, and <span class="font-mono text-xs">CHROMIUM_BIN</span> is written by an adapter and read by the flow with nothing failing when it is empty.</p>
+            <p><span class="font-semibold text-slate-500 text-xs uppercase tracking-wider mr-2">Solution</span>A probe prints its fact, preflight captures it into a local, one record function renders it; the payload URL stops being two variables held in sync by call order.</p>
+          </div>
+
+          <div class="rounded-lg bg-stone-50 border border-stone-200 p-4 font-mono text-[11px] text-slate-600 leading-relaxed">
+            delete the assignment in <span class="text-slate-900">adapter_install_browser</span> and the launcher becomes
+            <span class="text-red-700">exec&nbsp;&nbsp;--kiosk --noerrdialogs …</span> — no error, no changed record, CI still green, because the
+            smoke test greps the write <span class="text-slate-900">path</span> and never the launcher body.
+          </div>
+
+          <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700">
+            <li>· one assertion per probe, no end-to-end run</li>
+            <li>· the silent empty expansion dies</li>
+            <li>· interface becomes the test surface</li>
+            <li>· reported payload equals downloaded payload</li>
+          </ul>
+        </article>
+
+        <!-- ============================ C4 ============================ -->
+        <article id="c4" class="card-shadow rounded-xl bg-white border border-stone-200 p-7 space-y-5">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-100 text-amber-800">Worth exploring</span>
+            <span class="text-[11px] uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 text-slate-600">in-process</span>
+            <span class="text-xs text-slate-400 ml-auto">4 of 6</span>
+          </div>
+          <h2 class="font-serif text-2xl">One fact table: name, dry-run policy, remedy</h2>
+          <p class="font-mono text-xs text-slate-500">src/flow.sh:126-180 (target_shape_fact, check_remedy) · src/flow.sh:315-448 (preflight) · .github/workflows/ci.yml</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-stone-200 bg-white p-4">
+              <p class="text-[11px] uppercase tracking-wider text-slate-500 mb-3">Before — one fact, four homes</p>
+              <div class="flex items-center gap-3">
+                <span class="font-mono text-[11px] px-2 py-1 rounded bg-slate-900 text-slate-100">disk-payload</span>
+                <svg width="90" height="128" class="shrink-0">
+                  <line x1="0" y1="14" x2="86" y2="14" stroke="#94a3b8" stroke-width="1.5"/>
+                  <line x1="0" y1="46" x2="86" y2="46" stroke="#94a3b8" stroke-width="1.5"/>
+                  <line x1="0" y1="78" x2="86" y2="78" stroke="#94a3b8" stroke-width="1.5"/>
+                  <line x1="0" y1="110" x2="86" y2="110" stroke="#94a3b8" stroke-width="1.5"/>
+                  <line x1="0" y1="14" x2="0" y2="110" stroke="#94a3b8" stroke-width="1.5"/>
+                  <path d="M86 11 L94 14 L86 17 Z" fill="#94a3b8"/>
+                  <path d="M86 43 L94 46 L86 49 Z" fill="#94a3b8"/>
+                  <path d="M86 75 L94 78 L86 81 Z" fill="#94a3b8"/>
+                  <path d="M86 107 L94 110 L86 113 Z" fill="#94a3b8"/>
+                </svg>
+                <div class="space-y-1 text-[10px] uppercase tracking-wider text-slate-600 leading-tight">
+                  <div class="border border-slate-300 rounded-sm px-2 py-1">probe assigns PROBE_*</div>
+                  <div class="border border-slate-300 rounded-sm px-2 py-1">check call site</div>
+                  <div class="border border-slate-300 rounded-sm px-2 py-1">target_shape_fact case</div>
+                  <div class="border border-slate-300 rounded-sm px-2 py-1 die">check_remedy case · may be absent</div>
+                </div>
+              </div>
+              <p class="text-[11px] text-slate-500 mt-3">13 facts · 35 check call sites in a 134-line preflight · 6 policy arms · 12 remedy arms.</p>
+            </div>
+
+            <div class="rounded-lg border border-stone-200 bg-white p-4">
+              <p class="text-[11px] uppercase tracking-wider text-slate-500 mb-3">After — one row, looped in order</p>
+              <div class="rounded-sm border border-slate-300 overflow-hidden">
+                <div class="grid grid-cols-[1.2fr_0.9fr_1.6fr] text-[10px] uppercase tracking-wider bg-slate-800 text-slate-200">
+                  <div class="px-2 py-1.5">fact</div><div class="px-2 py-1.5">dry-run</div><div class="px-2 py-1.5">remedy</div>
+                </div>
+                <div class="grid grid-cols-[1.2fr_0.9fr_1.6fr] font-mono text-[10px] border-t border-slate-200"><div class="px-2 py-1.5">package-manager</div><div class="px-2 py-1.5 text-red-700">fatal</div><div class="px-2 py-1.5 text-slate-600">install apt-get</div></div>
+                <div class="grid grid-cols-[1.2fr_0.9fr_1.6fr] font-mono text-[10px] border-t border-slate-200 bg-stone-50"><div class="px-2 py-1.5">x11-session</div><div class="px-2 py-1.5 text-amber-700">warn</div><div class="px-2 py-1.5 text-slate-600">install an X11 session</div></div>
+                <div class="grid grid-cols-[1.2fr_0.9fr_1.6fr] font-mono text-[10px] border-t border-slate-200"><div class="px-2 py-1.5">disk-payload</div><div class="px-2 py-1.5 text-amber-700">warn</div><div class="px-2 py-1.5 text-slate-600">free 1024 MB</div></div>
+                <div class="grid grid-cols-[1.2fr_0.9fr_1.6fr] font-mono text-[10px] border-t border-slate-200 bg-stone-50"><div class="px-2 py-1.5">firewall</div><div class="px-2 py-1.5 text-slate-400">n/a</div><div class="px-2 py-1.5 text-slate-600">install ufw or firewalld</div></div>
+              </div>
+              <p class="text-[11px] text-slate-500 mt-3">A new fact is one row. The order CI asserts becomes the order of the table.</p>
+            </div>
+          </div>
+
+          <div class="space-y-2 text-sm">
+            <p><span class="font-semibold text-slate-500 text-xs uppercase tracking-wider mr-2">Problem</span>Each preflight fact is named in four places — its probe, its check call site, the dry-run policy case and the remedy case — with nothing tying them together, so a fact that loses its remedy degrades silently to "see the README".</p>
+            <p><span class="font-semibold text-slate-500 text-xs uppercase tracking-wider mr-2">Solution</span>One record per fact — name, dry-run policy, remedy — declared in order; preflight loops over the table and renders.</p>
+          </div>
+
+          <div class="rounded-lg bg-stone-50 border border-stone-200 p-4 font-mono text-[11px] text-slate-600 leading-relaxed">
+            <span class="text-slate-900">secure-boot</span> is already a fact with no remedy arm, and <span class="text-slate-900">disk-payload</span> policy lives three screens away from
+            <span class="text-slate-900">disk-payload</span> remedy. CI names facts as strings in ten assertions — a fifth copy.
+          </div>
+
+          <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700">
+            <li>· a new fact is one line, four sites become one</li>
+            <li>· check order becomes visible</li>
+            <li>· locality: policy and remedy sit together</li>
+            <li>· preflight shrinks; the 35 call sites collapse</li>
+          </ul>
+        </article>
+
+        <!-- ============================ C5 ============================ -->
+        <article id="c5" class="card-shadow rounded-xl bg-white border border-stone-200 p-7 space-y-5">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Strong</span>
+            <span class="text-[11px] uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 text-slate-600">local-substitutable</span>
+            <span class="text-xs text-slate-400 ml-auto">5 of 6</span>
+          </div>
+          <h2 class="font-serif text-2xl">Give the test suite a module: <span class="font-mono text-lg">tests/run.sh</span></h2>
+          <p class="font-mono text-xs text-slate-500">.github/workflows/ci.yml (155 lines, 39 assertions) · tests/fixtures/</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-stone-200 bg-white p-4">
+              <p class="text-[11px] uppercase tracking-wider text-slate-500 mb-3">Before — the suite is the YAML file</p>
+              <div class="space-y-1">
+                <div class="border border-slate-300 rounded-sm px-2 py-1.5 text-[10px] uppercase tracking-wider flex justify-between"><span>lint job</span><span class="font-mono normal-case tracking-normal text-slate-500">expect() ×1</span></div>
+                <div class="border border-slate-300 rounded-sm px-2 py-1.5 text-[10px] uppercase tracking-wider flex justify-between"><span>smoke · browser kiosk</span><span class="font-mono normal-case tracking-normal text-slate-500">expect() ×1</span></div>
+                <div class="border border-slate-300 rounded-sm px-2 py-1.5 text-[10px] uppercase tracking-wider flex justify-between"><span>smoke · check ordering</span><span class="font-mono normal-case tracking-normal text-slate-500">expect/refute ×1</span></div>
+                <div class="border border-slate-300 rounded-sm px-2 py-1.5 text-[10px] uppercase tracking-wider flex justify-between"><span>smoke · appimage</span><span class="font-mono normal-case tracking-normal text-slate-500">expect() ×1</span></div>
+                <div class="border border-slate-300 rounded-sm px-2 py-1.5 text-[10px] uppercase tracking-wider flex justify-between"><span>smoke · arch port</span><span class="font-mono normal-case tracking-normal text-slate-500">expect() ×1</span></div>
+              </div>
+              <p class="text-[11px] text-slate-500 mt-3">Five copies of the helper, no local runner, and the only interface a test can cross is the whole CLI under <span class="font-mono">--dry-run</span>.</p>
+            </div>
+
+            <div class="rounded-lg border border-stone-200 bg-white p-4">
+              <p class="text-[11px] uppercase tracking-wider text-slate-500 mb-3">After — one harness, one call from CI</p>
+              <div class="rounded-sm deep px-3 py-3">
+                <p class="text-[10px] uppercase tracking-wider text-slate-300 mb-1.5">tests/run.sh</p>
+                <p class="font-mono text-[10px] text-emerald-300 leading-relaxed">probe contract · probes return facts<br>parse_args rejections · url_origin<br>plan records · end-to-end dry run</p>
+              </div>
+              <svg width="100%" height="16"><line x1="50%" y1="0" x2="50%" y2="16" stroke="#475569" stroke-width="2" class="seam"/></svg>
+              <div class="grid grid-cols-2 gap-2 text-[10px]">
+                <div class="border border-slate-300 rounded-sm px-2 py-1.5">
+                  <p class="uppercase tracking-wider text-slate-500 mb-1">fixtures</p>
+                  <p class="font-mono normal-case tracking-normal text-slate-700">curl · df · id · pacman</p>
+                </div>
+                <div class="border border-slate-300 rounded-sm px-2 py-1.5">
+                  <p class="uppercase tracking-wider text-slate-500 mb-1">ci.yml</p>
+                  <p class="font-mono normal-case tracking-normal text-slate-700">bash tests/run.sh</p>
+                </div>
+              </div>
+              <p class="text-[11px] text-slate-500 mt-3">The same suite runs on a laptop, in a container, and in CI.</p>
+            </div>
+          </div>
+
+          <div class="space-y-2 text-sm">
+            <p><span class="font-semibold text-slate-500 text-xs uppercase tracking-wider mr-2">Problem</span>Every assertion is inline bash inside the workflow: 39 assertions, five copies of the helper, no way to run the suite locally, and the only interface tests can cross is the whole CLI.</p>
+            <p><span class="font-semibold text-slate-500 text-xs uppercase tracking-wider mr-2">Solution</span>A sourceable harness with fixtures for <span class="font-mono text-xs">curl</span>, <span class="font-mono text-xs">df</span> and <span class="font-mono text-xs">id</span>, asserting probes and validators directly, while CI keeps one thin end-to-end layer and calls the harness.</p>
+          </div>
+
+          <div class="rounded-lg bg-stone-50 border border-stone-200 p-4 text-[11px] text-slate-600 leading-relaxed">
+            <span class="font-mono text-slate-900">Coverage is missing exactly where the seam leaks:</span> the unit-vs-autostart fallback, the
+            <span class="font-mono">chromium-browser</span> and <span class="font-mono">libfuse2t64</span> fallbacks, the <span class="font-mono">paru</span> arm, argument
+            rejection, and any assertion that the adapter name set matches. <span class="font-mono text-slate-900">ci.yml:67</span> also depends on
+            <span class="font-mono">write_file</span>'s four-space indent.
+          </div>
+
+          <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700">
+            <li>· leverage: one harness, N assertions</li>
+            <li>· failures name the module, not a YAML step</li>
+            <li>· the seam's leaks become testable</li>
+            <li>· CI file shrinks to a call</li>
+          </ul>
+        </article>
+
+        <!-- ============================ C6 ============================ -->
+        <article id="c6" class="card-shadow rounded-xl bg-white border border-stone-200 p-7 space-y-5">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-100 text-amber-800">Worth exploring</span>
+            <span class="text-[11px] uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 text-slate-600">ports &amp; adapters</span>
+            <span class="text-xs text-slate-400 ml-auto">6 of 6</span>
+          </div>
+          <h2 class="font-serif text-2xl">Let a dry run fail a step, so fallbacks are plannable</h2>
+          <p class="font-mono text-xs text-slate-500">src/flow.sh:89-124 (plan, run, write_file) · src/flow.sh:700-721 (unit vs autostart) · src/adapter-debian.sh:103-116 · src/adapter-arch.sh:101-107</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-stone-200 bg-white p-4">
+              <p class="text-[11px] uppercase tracking-wider text-slate-500 mb-2">Before — dry run can only succeed</p>
+              <pre class="mermaid">
+flowchart TB
+  S[run / write_file] -->|dry run returns 0| OK[success path]
+  S -.->|never taken| F1[libfuse2t64]
+  S -.->|never taken| F2[chromium-browser]
+  S -.->|never taken| F3[XDG autostart]
+  S -.->|never taken| F4[paru AUR]
+  classDef dead fill:#e7e5e4,color:#78716c,stroke:#a8a29e,stroke-dasharray:4 3;
+  classDef live fill:#0f172a,color:#a7f3d0,stroke:#0f172a;
+  class F1,F2,F3,F4 dead
+  class S,OK live
+              </pre>
+              <p class="text-[11px] text-slate-500 mt-1">Four fallbacks that no plan can reach and no test can assert.</p>
+            </div>
+
+            <div class="rounded-lg border border-stone-200 bg-white p-4">
+              <p class="text-[11px] uppercase tracking-wider text-slate-500 mb-2">After — an outcome the plan can cross</p>
+              <pre class="mermaid">
+flowchart TB
+  S[step with declared policy] -->|fatal| A[abort before side effects]
+  S -->|warn| B[record and continue]
+  S -->|fallback| C[plan the alternative]
+  C --> D[assert in tests]
+  classDef live fill:#0f172a,color:#a7f3d0,stroke:#0f172a;
+  class S,C,D live
+              </pre>
+              <p class="text-[11px] text-slate-500 mt-1">A fixture marks one step as failing; the fallback appears in the plan.</p>
+            </div>
+          </div>
+
+          <div class="space-y-2 text-sm">
+            <p><span class="font-semibold text-slate-500 text-xs uppercase tracking-wider mr-2">Problem</span>In <span class="font-mono text-xs">--dry-run</span> every step succeeds, so all four fallbacks are structurally unreachable by the plan, and a real run's failure policy varies by call site: 19 side-effect call sites, 14 guarded, the rest bare under <span class="font-mono text-xs">set -e</span>.</p>
+            <p><span class="font-semibold text-slate-500 text-xs uppercase tracking-wider mr-2">Solution</span>A step declares its outcome in one vocabulary — fatal, warn, fallback — and a dry run can be told that a named step fails, so the alternative branch is planned and asserted.</p>
+          </div>
+
+          <div class="rounded-lg bg-stone-50 border border-stone-200 p-4 font-mono text-[11px] text-slate-600 leading-relaxed">
+            <span class="text-slate-900">install_kiosk_unit</span> cannot return non-zero in dry run, so the XDG autostart arm is never planned; in a real run
+            <span class="text-slate-900">run loginctl enable-linger</span> (flow.sh:674) aborts the bring-up after the unit was already written.
+          </div>
+
+          <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700">
+            <li>· fallbacks appear in the plan</li>
+            <li>· failure policy becomes one declaration</li>
+            <li>· untested branches drop from four to one</li>
+            <li>· locality: the policy stops living in <span class="font-mono text-xs">|| log</span></li>
+          </ul>
+        </article>
+      </section>
+
+      <!-- ============================ TOP ============================ -->
+      <section id="top-recommendation">
+        <div class="rounded-xl deep p-8 text-slate-100 space-y-3">
+          <p class="text-[11px] uppercase tracking-[0.2em] text-slate-400">Top recommendation</p>
+          <h2 class="font-serif text-2xl text-white">
+            <a href="#c2" class="underline decoration-emerald-400 decoration-2 underline-offset-4">Move the platform-neutral probes onto the neutral side of the seam</a>
+          </h2>
+          <p class="text-sm text-slate-300 max-w-3xl">
+            It is the only candidate that fixes a defect as well as a shape: the two ports preview different kiosk sessions for the
+            same machine, and one previews a name that exists on no machine, while a real run refuses on both. Doing it first also
+            shrinks the adapter interface that candidates 1, 3 and 6 all key on — declare the contract (1) against the smaller, honest
+            set, not the current twelve.
+          </p>
+        </div>
+      </section>
+
+    </main>
+  </body>
+</html>
