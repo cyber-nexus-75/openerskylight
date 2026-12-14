@@ -17,16 +17,16 @@ side-effect seam, the Probe layer, and the suite. All six candidates from
 
 | # | Candidate | Strength | State |
 |---|---|---|---|
-| 1 | The Kiosk session has no module | Strong | **exploring** |
-| 2 | The display manager is a name, not a decision | Strong | **exploring** |
-| 3 | The plan invents values the run would not produce | Strong | **exploring** |
+| 1 | The Kiosk session has no module | Strong | **landed** (`vibe/kiosk-session`) |
+| 2 | The display manager is a name, not a decision | Strong | **landed** (`vibe/kiosk-session`) |
+| 3 | The plan invents values the run would not produce | Strong | **landed** (`vibe/kiosk-session`) |
 | 4 | Seven side effects live outside the side-effect seam | Strong | open |
 | 5 | `. /etc/os-release` is machine text in the Flow's namespace | Strong | open |
 | 6 | The sign-off is the only report that reads nothing | Strong | open |
 | 7 | The check got a table; the step it gates did not | Worth exploring | open |
 | 8 | Two Probes have a fixture seam; ten do not | Worth exploring | open |
 
-## Under exploration
+## Landed in this branch
 
 ### 2 — The display manager is a name, not a decision
 
@@ -47,6 +47,13 @@ the writers as a table keyed by manager, and answers which entry to write or
 that this machine runs one the Flow cannot drive. It is also the first slice of
 candidate 1: the Kiosk session needs one display-manager decision as an input.
 
+**Landed** `probe_display_manager` reads the `display-manager.service` symlink
+(a masked manager is not one) and records the installed managers beside it;
+`judge_display_manager` asks the writer functions, so a manager this flow can
+write is never refused. `ADAPTER_AUTOLOGIN_MANAGERS` is gone — the contract is
+eleven members — and with it five membership tests and the invented-manager
+branch.
+
 ### 1 — The Kiosk session has no module
 
 **Files** `src/flow.sh` (`configure_kiosk`, `install_kiosk_unit`,
@@ -64,6 +71,13 @@ default.
 **Direction** One module: given the kiosk user, the session name, the display
 manager and the payload argv, it emits the launcher, the supervisor and the
 autologin entry, and owns the launcher path and the X environment.
+
+**Landed** `src/kiosk.sh`, concatenated last by `build.sh`, with
+`install_kiosk_session` as its interface. The unit names `DISPLAY=:0` and
+`XAUTHORITY`; the enable step uses `systemctl --user --machine=<user>@.host`, so
+no uid is invented and no `XDG_RUNTIME_DIR` is built by hand; `chown <user>:`
+leaves the group to the target. `build.sh` now appends the entry point, since
+the last module has to be defined before `main` runs.
 
 ### 3 — The plan invents values the run would not produce
 
@@ -86,6 +100,11 @@ decides for itself and two decide oppositely.
 
 **Direction** Extend the dry-run policy from verdicts to values, and hold the
 one-writer rule the Fact store claims.
+
+**Landed** A step with no value is skipped by name (`skip install_appimage: no
+.AppImage asset resolved`), `payload_url` has one writer again, the launcher
+resolves the browser at start time, and `resolve_payload_url` is gone. The plan
+no longer contains a record the check above it contradicts.
 
 ## Still open
 
@@ -199,9 +218,11 @@ assembles in one place.
 - `install_browser_kiosk` and `detect_distro` are pass-throughs;
   `judge_kiosk_user` is the only judge that reads a mode instead of the store;
   `run`'s `--` guard has zero call sites.
-- Two load-bearing rules live in comments — *never invent a session name* and
-  *one writer per Fact* — with no ADR to protect them from a later review
-  re-suggesting the opposite.
+- Two load-bearing rules lived in comments — *never invent a session name* and
+  *one writer per Fact* — and are now recorded as
+  [ADR-0001](adr/0001-display-manager-is-the-active-one.md) and
+  [ADR-0002](adr/0002-a-plan-never-invents-a-value.md), so a later review does not
+  re-suggest the opposite.
 
 ## Notes for the next pass
 

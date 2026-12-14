@@ -4,7 +4,8 @@
 # must fail the same way, so this is not the generator's business.
 set -euo pipefail
 
-# Shared bring-up flow, concatenated after a port adapter by build.sh.
+# Shared bring-up flow, concatenated after a port adapter and before the kiosk
+# session by build.sh, which also appends the entry point at the end.
 #
 # The flow probes the machine, plans, and performs the bring-up. The adapter is
 # what differs between distributions, in two halves.
@@ -18,7 +19,6 @@ set -euo pipefail
 #   ADAPTER_SURFACE_PACKAGES           packages that make up the Surface kernel step
 #   ADAPTER_BROWSER_PACKAGES           browser packages, in order of preference
 #   ADAPTER_APPIMAGE_RUNTIME_PACKAGES  FUSE 2 runtime packages, in order of preference
-#   ADAPTER_AUTOLOGIN_MANAGERS         display managers this port can configure autologin for
 #   ADAPTER_INSTALL_COMMAND            argv that installs packages named after it
 #
 # Procedures: what a port does differently, and cannot be declared.
@@ -31,7 +31,7 @@ set -euo pipefail
 # The adapter interface as data. require_adapter_contract checks every name here
 # is defined before the first side effect, so keep it in step with the two
 # halves listed above and with the adapters in src/.
-ADAPTER_CONTRACT_DECLARATIONS="ADAPTER_SUPPORTED_IDS ADAPTER_DERIVATIVE_TOKENS ADAPTER_PACKAGE_MANAGER ADAPTER_SURFACE_REPO_URL ADAPTER_SURFACE_PACKAGES ADAPTER_BROWSER_PACKAGES ADAPTER_APPIMAGE_RUNTIME_PACKAGES ADAPTER_AUTOLOGIN_MANAGERS ADAPTER_INSTALL_COMMAND"
+ADAPTER_CONTRACT_DECLARATIONS="ADAPTER_SUPPORTED_IDS ADAPTER_DERIVATIVE_TOKENS ADAPTER_PACKAGE_MANAGER ADAPTER_SURFACE_REPO_URL ADAPTER_SURFACE_PACKAGES ADAPTER_BROWSER_PACKAGES ADAPTER_APPIMAGE_RUNTIME_PACKAGES ADAPTER_INSTALL_COMMAND"
 ADAPTER_CONTRACT_FUNCTIONS="adapter_add_surface_repo adapter_install_surface_kernel adapter_mok_notice"
 
 # BASH_SOURCE[0] is this file even when it is sourced, so the prefix names the
@@ -48,10 +48,6 @@ COMPANION_PORT=8420
 # it is Wayland-first, and its binary's presence does not imply an X11 session
 # this kiosk can autologin into.
 KNOWN_DISPLAY_MANAGERS="sddm lightdm gdm3 xdm lxdm"
-# Display managers write_autologin has a writer for. require_adapter_contract
-# checks a port's ADAPTER_AUTOLOGIN_MANAGERS against this, so a port cannot
-# declare a display manager the flow has no entry for.
-AUTOLOGIN_WRITERS="lightdm sddm"
 APPIMAGE_URL=""
 APPIMAGE_REPO=""
 KIOSK_URL=""
@@ -127,7 +123,7 @@ declare -A CHECK_REMEDY=(
   [package-manager]="install apt-get (Debian port) or pacman (Arch port), or run the port that matches this machine"
   [curl]="install curl (apt-get install curl, or pacman -S curl) and rerun"
   [x11-session]="install an X11 session, e.g. xfce4-session, and rerun"
-  [display-manager]="install one of: ${ADAPTER_AUTOLOGIN_MANAGERS:-lightdm}"
+  [display-manager]="switch to a display manager the check record lists, or configure autologin for this one by hand"
   [surface-repo]="the linux-surface mirror did not answer; check the network and rerun"
   [disk-boot]="/boot needs at least $DISK_BOOT_MIN_MB MB free for the surface kernel"
   [disk-payload]="free at least $DISK_PAYLOAD_MIN_MB MB for the AppImage"
@@ -194,7 +190,7 @@ die() { printf '[%s] ERROR: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 1; }
 # the kernel and the payload are installed; a missing declaration is worse,
 # because the probe answers a wrong fact and the plan lies instead of stopping.
 require_adapter_contract() {
-  local missing="" name dm
+  local missing="" name
   for name in $ADAPTER_CONTRACT_FUNCTIONS; do
     declare -F "$name" >/dev/null 2>&1 || missing="$missing $name"
   done
@@ -208,12 +204,6 @@ require_adapter_contract() {
   # words in it would plan a step that installs nothing.
   [ -n "${ADAPTER_INSTALL_COMMAND[*]:-}" ] \
     || die "ADAPTER_INSTALL_COMMAND is empty; this port declares no way to install a package"
-  for dm in ${ADAPTER_AUTOLOGIN_MANAGERS:-}; do
-    case " $AUTOLOGIN_WRITERS " in
-      *" $dm "*) : ;;
-      *) die "ADAPTER_AUTOLOGIN_MANAGERS names '$dm', which the flow has no writer for (writers: ${AUTOLOGIN_WRITERS})" ;;
-    esac
-  done
 }
 
 # Security: APPIMAGE_URL/KIOSK_URL/APPIMAGE_REPO/KIOSK_USER are interpolated
@@ -393,16 +383,22 @@ judge_x11_session() {
 }
 
 judge_display_manager() {
-  local dm
+  local dm installed
   dm="$(fact display_manager)"
+  installed="$(fact display_managers_installed)"
   if [ -z "$dm" ]; then
-    printf 'fail\tno display manager found'
+    if [ -n "$installed" ]; then
+      printf 'warn\tno display manager active; installed: %s' "$installed"
+    else
+      printf 'fail\tno display manager found'
+    fi
     return 0
   fi
-  case " ${ADAPTER_AUTOLOGIN_MANAGERS:-} " in
-    *" $dm "*) printf 'ok\t%s' "$dm" ;;
-    *) printf 'fail\t%s found; this port configures %s' "$dm" "${ADAPTER_AUTOLOGIN_MANAGERS:-none}" ;;
-  esac
+  if autologin_writer_exists "$dm"; then
+    printf 'ok\t%s (active)' "$dm"
+  else
+    printf 'fail\t%s is active; this flow writes autologin for %s' "$dm" "$(autologin_writers)"
+  fi
 }
 
 judge_surface_repo() {
@@ -605,17 +601,31 @@ probe_x11_session() {
   record_fact x11_session "$session"
 }
 
-# A display manager this port can configure wins over one it merely found, so a
-# Debian machine running both LightDM and SDDM is not reported as unconfigurable.
+# The display manager that will start the session is the one systemd points
+# display-manager.service at, which is the same symlink on every port. The
+# installed managers are reported beside it: a machine with a manager installed
+# but not active cannot be autologged into, and saying so beats picking one and
+# writing a file nothing reads. DISPLAY_MANAGER_DIR overrides the directory the
+# way OS_RELEASE_FILE and XSESSIONS_DIR do, so a test can supply the shape.
 probe_display_manager() {
-  local dm found=""
-  for dm in ${ADAPTER_AUTOLOGIN_MANAGERS:-} $KNOWN_DISPLAY_MANAGERS; do
+  local dir="${DISPLAY_MANAGER_DIR:-/etc/systemd/system}"
+  local active="" installed="" dm
+  if [ -L "$dir/display-manager.service" ] || [ -e "$dir/display-manager.service" ]; then
+    active="$(readlink "$dir/display-manager.service" 2>/dev/null || true)"
+    case "$active" in
+      # A manager masked with `systemctl mask` points at /dev/null: nothing will
+      # start the session, so it is not an active manager either.
+      /dev/null) active="" ;;
+      *) active="${active##*/}" ; active="${active%.service}" ;;
+    esac
+  fi
+  for dm in $KNOWN_DISPLAY_MANAGERS; do
     if command -v "$dm" >/dev/null 2>&1; then
-      found="$dm"
-      break
+      installed="${installed:+$installed }$dm"
     fi
   done
-  record_fact display_manager "$found"
+  record_fact display_manager "$active"
+  record_fact display_managers_installed "$installed"
 }
 
 probe_surface_repo() {
@@ -659,9 +669,9 @@ probe_disk() {
   record_fact disk_payload_mb "$(free_mb "$dir")"
 }
 
-# One release lookup, reused by resolve_payload_url, so the API is queried once
-# per run rather than once per step. The URL recorded here is the one the
-# download uses: no second variable holds it.
+# One release lookup, asked once per run rather than once per step. The URL
+# recorded here is the one the download uses, and no step writes it again: a
+# plan that cannot resolve an asset says so instead of inventing one.
 probe_payload() {
   local repo url
   record_fact payload skipped
@@ -911,27 +921,6 @@ enroll_mok() {
   esac
 }
 
-# The download target is the payload_url fact and nothing else, so what the
-# payload check record reported is what install_appimage fetches.
-resolve_payload_url() {
-  local url
-  url="$(fact payload_url)"
-  if [ -n "$APPIMAGE_URL" ]; then
-    log "Using explicit AppImage URL"
-    return 0
-  fi
-  if [ -n "$url" ]; then
-    log "Latest AppImage: $url"
-    return 0
-  fi
-  if [ "$DRY_RUN" -eq 1 ]; then
-    record_fact payload_url "https://dry-run.invalid/openskylight.AppImage"
-    log "Dry-run: no release asset resolved; planning against a placeholder URL"
-    return 0
-  fi
-  die "no .AppImage asset found in the latest release of ${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}; build one or pass --appimage"
-}
-
 configure_firewall() {
   case "$(fact firewall)" in
     ufw)
@@ -960,9 +949,25 @@ install_appimage_runtime() {
   return 0
 }
 
+# The download target is the payload_url fact and nothing else, so what the
+# payload check record reported is what this step fetches. A run that resolved
+# no asset has nothing to fetch: it says so by name, and plans no download,
+# rather than inventing a URL the check record never reported.
 install_appimage() {
   local url
-  url="$(require_fact payload_url)"
+  url="$(fact payload_url)"
+  if [ -z "$url" ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      log "skip install_appimage: no .AppImage asset resolved (pass --appimage, or publish a release)"
+      return 0
+    fi
+    die "no .AppImage asset found in the latest release of ${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}; build one or pass --appimage"
+  fi
+  if [ -n "$APPIMAGE_URL" ]; then
+    log "Using explicit AppImage URL"
+  else
+    log "Latest AppImage: $url"
+  fi
   log "Installing AppImage to $INSTALL_DIR"
   install_appimage_runtime
   run mkdir -p "$INSTALL_DIR"
@@ -970,23 +975,21 @@ install_appimage() {
   run chmod 755 "$INSTALL_DIR/openskylight.AppImage"
 }
 
-# Ordered preference again, and the discovery of the binary is the same on both
-# ports (only the package names differ), so it happens once here.
+# Ordered preference again, and the install is the same shape on both ports
+# (only the package names differ), so it happens once here. The binary path is
+# not recorded: the launcher resolves it when the kiosk starts, on the machine
+# that has it, so nothing here guesses one.
 install_browser() {
-  if install_first browser_package "${ADAPTER_BROWSER_PACKAGES[@]}"; then
-    log "Browser package: $(fact browser_package)"
-  else
-    log "warning: no browser package installed from: ${ADAPTER_BROWSER_PACKAGES[*]}"
+  install_first browser_package "${ADAPTER_BROWSER_PACKAGES[@]}" \
+    || die "no browser package installed from: ${ADAPTER_BROWSER_PACKAGES[*]}"
+  log "Browser package: $(fact browser_package)"
+  # A dry run installs nothing, so this belongs to a real run: it stops the run
+  # now rather than leaving a kiosk that restarts forever.
+  if [ "$DRY_RUN" -eq 0 ] \
+    && ! command -v chromium >/dev/null 2>&1 \
+    && ! command -v chromium-browser >/dev/null 2>&1; then
+    die "no chromium binary after install; the web kiosk needs one"
   fi
-  local binary
-  if [ "$DRY_RUN" -eq 1 ]; then
-    binary="/usr/bin/chromium"
-  else
-    binary="$(command -v chromium || command -v chromium-browser || true)"
-    [ -n "$binary" ] || die "no chromium binary after install; the web kiosk needs one"
-  fi
-  record_fact chromium_bin "$binary"
-  log "Chromium at $binary"
 }
 
 # Server mode: the app runs on another machine (npm run start:server there);
@@ -999,144 +1002,6 @@ install_browser_kiosk() {
   install_browser
 }
 
-# Install a systemd user unit that supervises the kiosk process with
-# Restart=always, so a crashed display comes back on its own.
-# Returns non-zero if the user manager is unavailable, so the caller can
-# fall back to the XDG autostart entry.
-install_kiosk_unit() {
-  local unit_dir="/home/$KIOSK_USER/.config/systemd/user"
-  local kiosk_group uid
-  kiosk_group="$(id -gn "$KIOSK_USER" 2>/dev/null || echo "$KIOSK_USER")"
-  uid="$(id -u "$KIOSK_USER" 2>/dev/null || echo 1000)"
-  run mkdir -p "$unit_dir"
-  write_file "$unit_dir/openskylight-kiosk.service" <<EOF
-[Unit]
-Description=OpenSkyLight Kiosk
-After=graphical-session.target
-
-[Service]
-Type=simple
-ExecStart=/usr/local/bin/openskylight-kiosk
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=default.target
-EOF
-  run chown -R "$KIOSK_USER:$kiosk_group" "/home/$KIOSK_USER/.config"
-  # Only these two decide whether the unit will ever start, so only these two
-  # are fallback: anything else failing is this step failing. A unit left behind
-  # after a failed enable would be a second supervisor beside the autostart
-  # entry, so it goes with the failure.
-  if ! run fallback loginctl enable-linger "$KIOSK_USER" \
-    || ! run fallback runuser -u "$KIOSK_USER" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" systemctl --user enable openskylight-kiosk.service; then
-    run rm -f "$unit_dir/openskylight-kiosk.service"
-    return 1
-  fi
-}
-
-# The display manager configuration files are the same file content on every
-# port, so they live here; which display managers a port can configure is the
-# adapter's ADAPTER_AUTOLOGIN_MANAGERS.
-write_autologin() {
-  local dm="$1" user="$2" session="$3"
-  case "$dm" in
-    lightdm)
-      log "Configuring LightDM autologin"
-      log "Autologin session: $session"
-      run mkdir -p /etc/lightdm/lightdm.conf.d
-      write_file /etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf <<EOF
-[Seat:*]
-autologin-user=$user
-autologin-user-timeout=0
-autologin-session=$session
-EOF
-      ;;
-    sddm)
-      log "Configuring SDDM autologin"
-      log "Autologin session: $session"
-      run mkdir -p /etc/sddm.conf.d
-      write_file /etc/sddm.conf.d/70-openskylight-kiosk.conf <<EOF
-[Autologin]
-User=$user
-Session=$session
-EOF
-      ;;
-    *)
-      die "this port configures no autologin for '$dm'; install one of: ${ADAPTER_AUTOLOGIN_MANAGERS:-lightdm}"
-      ;;
-  esac
-}
-
-# Which display manager the entry is for: the probed one when this port can
-# configure it, otherwise the port's first preference. The preflight has already
-# reported a display manager this port cannot configure, and a real run stops
-# there, so the fallback exists only to keep a dry run's plan showing the shape
-# the port would install.
-kiosk_display_manager() {
-  local dm
-  dm="$(fact display_manager)"
-  case " ${ADAPTER_AUTOLOGIN_MANAGERS:-} " in
-    *" $dm "*) printf '%s' "$dm" ;;
-    *) printf '%s' "${ADAPTER_AUTOLOGIN_MANAGERS%% *}" ;;
-  esac
-}
-
-configure_kiosk() {
-  if ! id "$KIOSK_USER" >/dev/null 2>&1; then
-    log "Creating kiosk user '$KIOSK_USER'"
-    run useradd -m -s /bin/bash "$KIOSK_USER"
-    run warn usermod -aG video,audio,input "$KIOSK_USER"
-  fi
-
-  local exec_line
-  if payload_mode_is browser; then
-    # If the server has OSL_SERVER_TOKEN set, point at the login URL once:
-    # it sets the session cookie and redirects to the app.
-    exec_line="$(require_fact chromium_bin) --kiosk --noerrdialogs --disable-infobars --disable-session-crashed-bubble --touch-events=enabled --autoplay-policy=no-user-gesture-required $KIOSK_URL"
-  else
-    exec_line="$INSTALL_DIR/openskylight.AppImage --kiosk"
-  fi
-
-  log "Writing kiosk launcher /usr/local/bin/openskylight-kiosk"
-  write_file /usr/local/bin/openskylight-kiosk <<EOF
-#!/bin/sh
-exec $exec_line
-EOF
-  run chmod 755 /usr/local/bin/openskylight-kiosk
-
-  if install_kiosk_unit; then
-    log "Kiosk supervised by systemd user unit openskylight-kiosk.service (Restart=always)"
-  else
-    log "Systemd user unit could not be enabled; falling back to XDG autostart for '$KIOSK_USER'"
-    local autostart_dir="/home/$KIOSK_USER/.config/autostart"
-    run mkdir -p "$autostart_dir"
-    write_file "$autostart_dir/openskylight.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=OpenSkyLight Kiosk
-Exec=/usr/local/bin/openskylight-kiosk
-EOF
-    local kiosk_group
-    kiosk_group="$(id -gn "$KIOSK_USER" 2>/dev/null || echo "$KIOSK_USER")"
-    run chown -R "$KIOSK_USER:$kiosk_group" "/home/$KIOSK_USER/.config"
-  fi
-
-  # The preflight refuses a real run that has no X11 session, so the session is
-  # known here except in a dry-run on a machine that is not the target. Never
-  # invent a session name: a plan that names one the machine does not have is a
-  # plan that misdescribes the run.
-  local session
-  session="$(fact x11_session)"
-  if [ -z "$session" ]; then
-    log "No X11 session found; not planning a display-manager autologin entry"
-  else
-    write_autologin "$(kiosk_display_manager)" "$KIOSK_USER" "$session"
-  fi
-
-  run groupadd -f autologin
-  run warn usermod -aG autologin "$KIOSK_USER"
-}
 
 main() {
   parse_args "$@"
@@ -1159,11 +1024,10 @@ main() {
   if step_enabled browser; then
     install_browser_kiosk
   else
-    resolve_payload_url
     install_appimage
   fi
   if step_enabled autologin; then
-    configure_kiosk
+    install_kiosk_session
   else
     log "Skipping autologin and autostart (--skip-autologin)"
   fi
@@ -1176,8 +1040,3 @@ main() {
   log "After reboot, verify the kernel with: uname -r   (output must contain 'surface')"
 }
 
-# Sourcing this script (which CI does to exercise the fact store and the plan)
-# must not run it.
-if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-  main "$@"
-fi
