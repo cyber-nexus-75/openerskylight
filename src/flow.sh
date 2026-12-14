@@ -29,7 +29,9 @@
 ADAPTER_CONTRACT_DECLARATIONS="ADAPTER_SUPPORTED_IDS ADAPTER_DERIVATIVE_TOKENS ADAPTER_PACKAGE_MANAGER ADAPTER_SURFACE_REPO_URL ADAPTER_SURFACE_PACKAGES ADAPTER_BROWSER_PACKAGES ADAPTER_APPIMAGE_RUNTIME_PACKAGES ADAPTER_AUTOLOGIN_MANAGERS"
 ADAPTER_CONTRACT_FUNCTIONS="adapter_add_surface_repo adapter_install_surface_kernel adapter_install_package adapter_mok_notice"
 
-SCRIPT_NAME="$(basename "$0")"
+# BASH_SOURCE[0] is this file even when it is sourced, so the prefix names the
+# script rather than the shell that sourced it.
+SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
 SURFACE_KEY_URL="https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc"
 MOK_PACKAGE="linux-surface-secureboot-mok"
 INSTALL_DIR="/opt/openskylight"
@@ -48,28 +50,28 @@ AUTOLOGIN_WRITERS="lightdm sddm"
 APPIMAGE_URL=""
 APPIMAGE_REPO=""
 KIOSK_URL=""
-CHROMIUM_BIN=""
 KIOSK_USER="$DEFAULT_KIOSK_USER"
 
-# Facts the probes fill in during preflight. The steps below read them instead
-# of rediscovering the machine, so a fact is gathered once and answered the
-# same way everywhere.
-PROBE_DISTRO_NAME=""
-PROBE_DISTRO_SUPPORT="unsupported"
-PROBE_PACKAGE_MANAGER=""
-PROBE_X11_SESSION=""
-PROBE_DISPLAY_MANAGER=""
-PROBE_SURFACE_REPO="unreachable"
-PROBE_CURL=""
-PROBE_SECURE_BOOT="unknown"
-PROBE_DISK_BOOT_MB=""
-PROBE_DISK_PAYLOAD_MB=""
-PROBE_PAYLOAD="skipped"
-PROBE_PAYLOAD_URL=""
-PROBE_KIOSK_URL="skipped"
-PROBE_KIOSK_URL_ORIGIN=""
-PROBE_FIREWALL="none"
-PROBE_KIOSK_USER="missing"
+# Facts discovered during the run, in one channel. A probe or an install records
+# a fact, and every reader asks for it by name, so each fact has exactly one
+# writer and no reader depends on the order of main. Options are inputs and stay
+# plain globals above; what lives here is what the run finds out.
+declare -A FACTS=()
+
+record_fact() { FACTS["$1"]="$2"; }
+
+# Empty for a fact the run has not discovered, so `set -u` stays quiet and a
+# caller can ask before deciding.
+fact() { printf '%s' "${FACTS[$1]:-}"; }
+
+# A fact the next step cannot proceed without: die by name rather than expand to
+# nothing and build a broken command line out of it.
+require_fact() {
+  local value
+  value="$(fact "$1")"
+  [ -n "$value" ] || die "the run never discovered the '$1' fact this step needs"
+  printf '%s' "$value"
+}
 
 CHECK_WARNINGS=0
 CHECK_FAILURES=0
@@ -253,92 +255,92 @@ free_mb() {
 # only the datum the adapter declares differs, so the discovery lives here.
 probe_distro() {
   local os_release="${OS_RELEASE_FILE:-/etc/os-release}" token
-  PROBE_DISTRO_NAME="unknown"
-  PROBE_DISTRO_SUPPORT="unsupported"
-  [ -r "$os_release" ] || return 0
-  # shellcheck source=/dev/null
-  . "$os_release"
-  PROBE_DISTRO_NAME="${PRETTY_NAME:-${ID:-unknown}}"
-  case " ${ADAPTER_SUPPORTED_IDS:-} " in
-    *" ${ID:-} "*) PROBE_DISTRO_SUPPORT="supported"; return 0 ;;
-  esac
-  for token in ${ADAPTER_DERIVATIVE_TOKENS:-}; do
-    case " ${ID_LIKE:-} " in
-      *" $token "*) PROBE_DISTRO_SUPPORT="derivative"; return 0 ;;
+  local name="unknown" support="unsupported"
+  if [ -r "$os_release" ]; then
+    # shellcheck source=/dev/null
+    . "$os_release"
+    name="${PRETTY_NAME:-${ID:-unknown}}"
+    case " ${ADAPTER_SUPPORTED_IDS:-} " in
+      *" ${ID:-} "*) support="supported" ;;
+      *)
+        for token in ${ADAPTER_DERIVATIVE_TOKENS:-}; do
+          case " ${ID_LIKE:-} " in
+            *" $token "*) support="derivative"; break ;;
+          esac
+        done
+        ;;
     esac
-  done
-  return 0
+  fi
+  record_fact distro_name "$name"
+  record_fact distro_support "$support"
 }
 
 probe_package_manager() {
-  PROBE_PACKAGE_MANAGER=""
-  [ -n "${ADAPTER_PACKAGE_MANAGER:-}" ] || return 0
-  if command -v "$ADAPTER_PACKAGE_MANAGER" >/dev/null 2>&1; then
-    PROBE_PACKAGE_MANAGER="$ADAPTER_PACKAGE_MANAGER"
+  local found=""
+  if [ -n "${ADAPTER_PACKAGE_MANAGER:-}" ] \
+    && command -v "$ADAPTER_PACKAGE_MANAGER" >/dev/null 2>&1; then
+    found="$ADAPTER_PACKAGE_MANAGER"
   fi
+  record_fact package_manager "$found"
 }
 
 # First .desktop session in the directory, alphabetically, as autologin needs a
 # session name and not a path. XSESSIONS_DIR overrides the directory the way
 # OS_RELEASE_FILE overrides /etc/os-release, so a test can supply the shape.
 probe_x11_session() {
-  local dir="${XSESSIONS_DIR:-/usr/share/xsessions}" entry first
-  PROBE_X11_SESSION=""
-  [ -d "$dir" ] || return 0
-  for entry in "$dir"/*.desktop; do
-    [ -e "$entry" ] || continue
-    first="$(basename "$entry")"
-    PROBE_X11_SESSION="${first%.desktop}"
-    break
-  done
-  return 0
+  local dir="${XSESSIONS_DIR:-/usr/share/xsessions}" entry session=""
+  if [ -d "$dir" ]; then
+    for entry in "$dir"/*.desktop; do
+      [ -e "$entry" ] || continue
+      session="$(basename "$entry")"
+      session="${session%.desktop}"
+      break
+    done
+  fi
+  record_fact x11_session "$session"
 }
 
 # A display manager this port can configure wins over one it merely found, so a
 # Debian machine running both LightDM and SDDM is not reported as unconfigurable.
 probe_display_manager() {
-  local dm
-  PROBE_DISPLAY_MANAGER=""
+  local dm found=""
   for dm in ${ADAPTER_AUTOLOGIN_MANAGERS:-} $KNOWN_DISPLAY_MANAGERS; do
     if command -v "$dm" >/dev/null 2>&1; then
-      PROBE_DISPLAY_MANAGER="$dm"
-      return 0
+      found="$dm"
+      break
     fi
   done
-  return 0
+  record_fact display_manager "$found"
 }
 
 probe_surface_repo() {
-  PROBE_SURFACE_REPO="unreachable"
-  [ -n "${ADAPTER_SURFACE_REPO_URL:-}" ] || return 0
-  [ -n "$PROBE_CURL" ] || return 0
-  if http_reachable "$ADAPTER_SURFACE_REPO_URL"; then
-    PROBE_SURFACE_REPO="reachable"
+  local state="unreachable"
+  if [ -n "${ADAPTER_SURFACE_REPO_URL:-}" ] && [ -n "$(fact curl)" ] \
+    && http_reachable "$ADAPTER_SURFACE_REPO_URL"; then
+    state="reachable"
   fi
+  record_fact surface_repo "$state"
 }
 
 probe_curl() {
-  PROBE_CURL="$(command -v curl 2>/dev/null || true)"
+  record_fact curl "$(command -v curl 2>/dev/null || true)"
 }
 
 # Secure Boot state lives in the same efivars on every distro, so this probe is
 # platform-neutral and needs no extra package to answer.
 probe_secure_boot() {
-  local f value
+  local f value state="unknown"
   for f in /sys/firmware/efi/efivars/SecureBoot-*; do
     [ -e "$f" ] || continue
-    if ! value="$(od -An -tu1 -j4 -N1 "$f" 2>/dev/null | tr -d '[:space:]')"; then
-      PROBE_SECURE_BOOT="unknown"
-      return 0
+    if value="$(od -An -tu1 -j4 -N1 "$f" 2>/dev/null | tr -d '[:space:]')"; then
+      case "$value" in
+        1) state="enabled" ;;
+        0) state="disabled" ;;
+      esac
     fi
-    case "$value" in
-      1) PROBE_SECURE_BOOT="enabled" ;;
-      0) PROBE_SECURE_BOOT="disabled" ;;
-      *) PROBE_SECURE_BOOT="unknown" ;;
-    esac
-    return 0
+    break
   done
-  PROBE_SECURE_BOOT="unknown"
+  record_fact secure_boot "$state"
 }
 
 probe_disk() {
@@ -347,80 +349,92 @@ probe_disk() {
     dir="$(dirname "$dir")"
   done
   if [ -d /boot ]; then
-    PROBE_DISK_BOOT_MB="$(free_mb /boot)"
+    record_fact disk_boot_mb "$(free_mb /boot)"
   fi
-  PROBE_DISK_PAYLOAD_MB="$(free_mb "$dir")"
+  record_fact disk_payload_mb "$(free_mb "$dir")"
 }
 
-# One release lookup, reused by resolve_appimage_url, so the API is queried
-# once per run rather than once per step.
+# One release lookup, reused by resolve_payload_url, so the API is queried once
+# per run rather than once per step. The URL recorded here is the one the
+# download uses: no second variable holds it.
 probe_payload() {
-  PROBE_PAYLOAD="skipped"
-  PROBE_PAYLOAD_URL=""
+  local repo url
+  record_fact payload skipped
+  record_fact payload_url ""
   # Browser mode runs no AppImage, so a missing release must never block it.
   if [ -n "$KIOSK_URL" ]; then
     return 0
   fi
   if [ -n "$APPIMAGE_URL" ]; then
-    PROBE_PAYLOAD="ready"
-    PROBE_PAYLOAD_URL="$APPIMAGE_URL"
+    record_fact payload ready
+    record_fact payload_url "$APPIMAGE_URL"
     return 0
   fi
-  if [ -z "$PROBE_CURL" ]; then
-    PROBE_PAYLOAD="unknown"
+  if [ -z "$(fact curl)" ]; then
+    record_fact payload unknown
     return 0
   fi
-  local repo="${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}" url
+  repo="${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}"
   log "Checking $GITHUB_API/repos/$repo/releases/latest for a .AppImage asset"
   url="$(curl -q -fsSL --max-time 15 "$GITHUB_API/repos/$repo/releases/latest" \
     | grep -oE '"browser_download_url":\s*"[^"]+\.AppImage"' \
     | head -n1 \
     | sed -E 's/.*"(https:[^"]+)"$/\1/')" || true
   if [ -n "$url" ]; then
-    PROBE_PAYLOAD="ready"
-    PROBE_PAYLOAD_URL="$url"
+    record_fact payload ready
+    record_fact payload_url "$url"
   else
-    PROBE_PAYLOAD="unresolved"
+    record_fact payload unresolved
   fi
 }
 
 probe_kiosk_url() {
-  PROBE_KIOSK_URL="skipped"
-  PROBE_KIOSK_URL_ORIGIN=""
-  [ -n "$KIOSK_URL" ] || return 0
-  [ -n "$PROBE_CURL" ] || { PROBE_KIOSK_URL="unknown"; return 0; }
-  PROBE_KIOSK_URL_ORIGIN="$(url_origin "$KIOSK_URL")" || PROBE_KIOSK_URL_ORIGIN=""
-  if [ -z "$PROBE_KIOSK_URL_ORIGIN" ]; then
-    PROBE_KIOSK_URL="unknown"
-    return 0
+  local origin state="skipped"
+  record_fact kiosk_url_origin ""
+  if [ -n "$KIOSK_URL" ]; then
+    if [ -z "$(fact curl)" ]; then
+      state="unknown"
+    else
+      origin="$(url_origin "$KIOSK_URL")" || origin=""
+      if [ -z "$origin" ]; then
+        state="unknown"
+      else
+        record_fact kiosk_url_origin "$origin"
+        if http_reachable "$origin"; then
+          state="reachable"
+        else
+          state="unreachable"
+        fi
+      fi
+    fi
   fi
-  if http_reachable "$PROBE_KIOSK_URL_ORIGIN"; then
-    PROBE_KIOSK_URL="reachable"
-  else
-    PROBE_KIOSK_URL="unreachable"
-  fi
+  record_fact kiosk_url "$state"
 }
 
 probe_firewall() {
-  PROBE_FIREWALL="none"
+  local state="none"
   if command -v ufw >/dev/null 2>&1; then
-    PROBE_FIREWALL="ufw"
+    state="ufw"
   elif command -v firewall-cmd >/dev/null 2>&1; then
-    PROBE_FIREWALL="firewalld"
+    state="firewalld"
   fi
+  record_fact firewall "$state"
 }
 
 probe_kiosk_user() {
+  local state="missing"
   if id "$KIOSK_USER" >/dev/null 2>&1; then
-    PROBE_KIOSK_USER="exists"
-  else
-    PROBE_KIOSK_USER="missing"
+    state="exists"
   fi
+  record_fact kiosk_user "$state"
 }
 
 # Every fact is gathered here, before the first side effect, so a run reports
 # all of its problems at once instead of one per attempt.
 preflight() {
+  local distro_name distro_support package_manager curl_bin x11_session display_manager
+  local surface_repo secure_boot disk_boot_mb disk_payload_mb payload payload_url
+  local kiosk_state kiosk_origin firewall kiosk_user failed
   log "Preflight: checking this machine before changing anything"
   probe_curl
   probe_distro
@@ -437,39 +451,56 @@ preflight() {
   probe_firewall
   probe_kiosk_user
 
-  case "$PROBE_DISTRO_SUPPORT" in
-    supported) check distro ok "$PROBE_DISTRO_NAME" ;;
-    derivative) check distro warn "$PROBE_DISTRO_NAME (derivative; this port assumes its tooling)" ;;
-    *) check distro warn "$PROBE_DISTRO_NAME (unrecognised; the toolchain checks below are the blocker)" ;;
+  distro_name="$(fact distro_name)"
+  distro_support="$(fact distro_support)"
+  package_manager="$(fact package_manager)"
+  curl_bin="$(fact curl)"
+  x11_session="$(fact x11_session)"
+  display_manager="$(fact display_manager)"
+  surface_repo="$(fact surface_repo)"
+  secure_boot="$(fact secure_boot)"
+  disk_boot_mb="$(fact disk_boot_mb)"
+  disk_payload_mb="$(fact disk_payload_mb)"
+  payload="$(fact payload)"
+  payload_url="$(fact payload_url)"
+  kiosk_state="$(fact kiosk_url)"
+  kiosk_origin="$(fact kiosk_url_origin)"
+  firewall="$(fact firewall)"
+  kiosk_user="$(fact kiosk_user)"
+
+  case "$distro_support" in
+    supported) check distro ok "$distro_name" ;;
+    derivative) check distro warn "$distro_name (derivative; this port assumes its tooling)" ;;
+    *) check distro warn "$distro_name (unrecognised; the toolchain checks below are the blocker)" ;;
   esac
 
-  if [ -n "$PROBE_PACKAGE_MANAGER" ]; then
-    check package-manager ok "$PROBE_PACKAGE_MANAGER"
+  if [ -n "$package_manager" ]; then
+    check package-manager ok "$package_manager"
   else
     check package-manager fail "no package manager found"
   fi
 
-  if [ -n "$PROBE_CURL" ]; then
-    check curl ok "$PROBE_CURL"
+  if [ -n "$curl_bin" ]; then
+    check curl ok "$curl_bin"
   else
     check curl fail "curl not found; the surface key and the payload are fetched with it"
   fi
 
   if [ "$WITH_AUTOLOGIN" -eq 1 ]; then
-    if [ -n "$PROBE_X11_SESSION" ]; then
-      check x11-session ok "$PROBE_X11_SESSION"
+    if [ -n "$x11_session" ]; then
+      check x11-session ok "$x11_session"
     else
-      check x11-session fail "no X11 session in /usr/share/xsessions"
+      check x11-session fail "no X11 session in ${XSESSIONS_DIR:-/usr/share/xsessions}"
     fi
-    if [ -z "$PROBE_DISPLAY_MANAGER" ]; then
+    if [ -z "$display_manager" ]; then
       check display-manager fail "no display manager found"
     else
       case " ${ADAPTER_AUTOLOGIN_MANAGERS:-} " in
-        *" $PROBE_DISPLAY_MANAGER "*)
-          check display-manager ok "$PROBE_DISPLAY_MANAGER"
+        *" $display_manager "*)
+          check display-manager ok "$display_manager"
           ;;
         *)
-          check display-manager fail "${PROBE_DISPLAY_MANAGER} found; this port configures ${ADAPTER_AUTOLOGIN_MANAGERS:-none}"
+          check display-manager fail "$display_manager found; this port configures ${ADAPTER_AUTOLOGIN_MANAGERS:-none}"
           ;;
       esac
     fi
@@ -478,40 +509,40 @@ preflight() {
   if [ "$WITH_KERNEL" -eq 0 ]; then
     log "Kernel installation skipped; not checking the linux-surface mirror"
   else
-    case "$PROBE_SURFACE_REPO" in
+    case "$surface_repo" in
       reachable) check surface-repo ok "mirror answered" ;;
       *) check surface-repo warn "the linux-surface mirror did not answer" ;;
     esac
   fi
 
-  case "$PROBE_SECURE_BOOT" in
+  case "$secure_boot" in
     enabled) check secure-boot ok "enabled" ;;
     disabled) check secure-boot ok "disabled" ;;
     *) check secure-boot warn "unreadable (no efivars); verify after reboot" ;;
   esac
 
   if [ "$WITH_KERNEL" -eq 1 ]; then
-    if [ -z "$PROBE_DISK_BOOT_MB" ]; then
+    if [ -z "$disk_boot_mb" ]; then
       check disk-boot warn "could not measure free space on /boot"
-    elif [ "$PROBE_DISK_BOOT_MB" -ge "$DISK_BOOT_MIN_MB" ]; then
-      check disk-boot ok "${PROBE_DISK_BOOT_MB} MB free"
+    elif [ "$disk_boot_mb" -ge "$DISK_BOOT_MIN_MB" ]; then
+      check disk-boot ok "${disk_boot_mb} MB free"
     else
-      check disk-boot fail "${PROBE_DISK_BOOT_MB} MB free, need ${DISK_BOOT_MIN_MB} MB"
+      check disk-boot fail "${disk_boot_mb} MB free, need ${DISK_BOOT_MIN_MB} MB"
     fi
   fi
   if [ -z "$KIOSK_URL" ]; then
-    if [ -z "$PROBE_DISK_PAYLOAD_MB" ]; then
+    if [ -z "$disk_payload_mb" ]; then
       check disk-payload warn "could not measure free space for the payload"
-    elif [ "$PROBE_DISK_PAYLOAD_MB" -ge "$DISK_PAYLOAD_MIN_MB" ]; then
-      check disk-payload ok "${PROBE_DISK_PAYLOAD_MB} MB free"
+    elif [ "$disk_payload_mb" -ge "$DISK_PAYLOAD_MIN_MB" ]; then
+      check disk-payload ok "${disk_payload_mb} MB free"
     else
-      check disk-payload fail "${PROBE_DISK_PAYLOAD_MB} MB free, need ${DISK_PAYLOAD_MIN_MB} MB"
+      check disk-payload fail "${disk_payload_mb} MB free, need ${DISK_PAYLOAD_MIN_MB} MB"
     fi
   fi
 
   if [ -z "$KIOSK_URL" ]; then
-    case "$PROBE_PAYLOAD" in
-      ready) check payload ok "$PROBE_PAYLOAD_URL" ;;
+    case "$payload" in
+      ready) check payload ok "$payload_url" ;;
       unresolved)
         check payload fail "no .AppImage asset in the latest release of ${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}"
         ;;
@@ -521,25 +552,25 @@ preflight() {
   fi
 
   if [ -n "$KIOSK_URL" ]; then
-    case "$PROBE_KIOSK_URL" in
-      reachable) check kiosk-url ok "${PROBE_KIOSK_URL_ORIGIN:-the server} answered" ;;
+    case "$kiosk_state" in
+      reachable) check kiosk-url ok "${kiosk_origin:-the server} answered" ;;
       unknown) check kiosk-url warn "not checked (could not derive a probe endpoint)" ;;
-      *) check kiosk-url warn "${PROBE_KIOSK_URL_ORIGIN:-the server} did not answer" ;;
+      *) check kiosk-url warn "${kiosk_origin:-the server} did not answer" ;;
     esac
   fi
 
   if [ "$WITH_FIREWALL" -eq 0 ]; then
     log "Firewall configuration skipped; not checking for ufw or firewalld"
-  elif [ "$PROBE_FIREWALL" = "none" ]; then
+  elif [ "$firewall" = "none" ]; then
     check firewall warn "no ufw or firewalld; nothing to open for TCP $COMPANION_PORT"
   else
-    check firewall ok "$PROBE_FIREWALL"
+    check firewall ok "$firewall"
   fi
 
   if [ "$WITH_AUTOLOGIN" -eq 0 ]; then
     check kiosk-user ok "$KIOSK_USER (not used with --skip-autologin)"
   else
-    case "$PROBE_KIOSK_USER" in
+    case "$kiosk_user" in
       exists) check kiosk-user ok "$KIOSK_USER (existing account)" ;;
       *) check kiosk-user ok "$KIOSK_USER (will be created)" ;;
     esac
@@ -547,9 +578,8 @@ preflight() {
 
   log "Preflight: ${CHECK_WARNINGS} warning(s), ${CHECK_FAILURES} failure(s)"
   if [ "$CHECK_FAILURES" -gt 0 ]; then
-    local fact
-    for fact in $CHECK_FAILED_FACTS; do
-      log "  fix $fact: $(check_remedy "$fact")"
+    for failed in $CHECK_FAILED_FACTS; do
+      log "  fix $failed: $(check_remedy "$failed")"
     done
     die "$CHECK_FAILURES preflight failure(s); fix them and rerun"
   fi
@@ -670,7 +700,7 @@ require_root() {
 }
 
 detect_distro() {
-  log "Detected $PROBE_DISTRO_NAME"
+  log "Detected $(fact distro_name)"
 }
 
 enroll_mok() {
@@ -678,7 +708,7 @@ enroll_mok() {
     log "Skipping Secure Boot key enrollment (--skip-mok)"
     return
   fi
-  case "$PROBE_SECURE_BOOT" in
+  case "$(fact secure_boot)" in
     enabled)
       log "Secure Boot is enabled; enrolling the linux-surface signing key"
       adapter_install_package "$MOK_PACKAGE" \
@@ -695,20 +725,23 @@ enroll_mok() {
   esac
 }
 
-resolve_appimage_url() {
+# The download target is the payload_url fact and nothing else, so what the
+# payload check record reported is what install_appimage fetches.
+resolve_payload_url() {
+  local url
+  url="$(fact payload_url)"
   if [ -n "$APPIMAGE_URL" ]; then
     log "Using explicit AppImage URL"
-    return
+    return 0
   fi
-  if [ -n "$PROBE_PAYLOAD_URL" ]; then
-    APPIMAGE_URL="$PROBE_PAYLOAD_URL"
-    log "Latest AppImage: $APPIMAGE_URL"
-    return
+  if [ -n "$url" ]; then
+    log "Latest AppImage: $url"
+    return 0
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
-    APPIMAGE_URL="https://dry-run.invalid/openskylight.AppImage"
+    record_fact payload_url "https://dry-run.invalid/openskylight.AppImage"
     log "Dry-run: no release asset resolved; planning against a placeholder URL"
-    return
+    return 0
   fi
   die "no .AppImage asset found in the latest release of ${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}; build one or pass --appimage"
 }
@@ -718,7 +751,7 @@ configure_firewall() {
     log "Skipping firewall configuration (--skip-firewall)"
     return
   fi
-  case "$PROBE_FIREWALL" in
+  case "$(fact firewall)" in
     ufw)
       log "Allowing companion web app on TCP $COMPANION_PORT (ufw)"
       run ufw allow "$COMPANION_PORT/tcp" comment "OpenSkyLight companion" \
@@ -750,10 +783,12 @@ install_appimage_runtime() {
 }
 
 install_appimage() {
+  local url
+  url="$(require_fact payload_url)"
   log "Installing AppImage to $INSTALL_DIR"
   install_appimage_runtime
   run mkdir -p "$INSTALL_DIR"
-  run curl -fsSL "$APPIMAGE_URL" -o "$INSTALL_DIR/openskylight.AppImage"
+  run curl -fsSL "$url" -o "$INSTALL_DIR/openskylight.AppImage"
   run chmod 755 "$INSTALL_DIR/openskylight.AppImage"
 }
 
@@ -766,13 +801,15 @@ install_browser() {
       break
     fi
   done
+  local binary
   if [ "$DRY_RUN" -eq 1 ]; then
-    CHROMIUM_BIN="/usr/bin/chromium"
+    binary="/usr/bin/chromium"
   else
-    CHROMIUM_BIN="$(command -v chromium || command -v chromium-browser || true)"
-    [ -n "$CHROMIUM_BIN" ] || die "no chromium binary after install; the web kiosk needs one"
+    binary="$(command -v chromium || command -v chromium-browser || true)"
+    [ -n "$binary" ] || die "no chromium binary after install; the web kiosk needs one"
   fi
-  log "Chromium at $CHROMIUM_BIN"
+  record_fact chromium_bin "$binary"
+  log "Chromium at $binary"
 }
 
 # Server mode: the app runs on another machine (npm run start:server there);
@@ -853,7 +890,8 @@ EOF
 # there, so the fallback exists only to keep a dry run's plan showing the shape
 # the port would install.
 kiosk_display_manager() {
-  local dm="${PROBE_DISPLAY_MANAGER:-}"
+  local dm
+  dm="$(fact display_manager)"
   case " ${ADAPTER_AUTOLOGIN_MANAGERS:-} " in
     *" $dm "*) printf '%s' "$dm" ;;
     *) printf '%s' "${ADAPTER_AUTOLOGIN_MANAGERS%% *}" ;;
@@ -876,7 +914,7 @@ configure_kiosk() {
   if [ -n "$KIOSK_URL" ]; then
     # If the server has OSL_SERVER_TOKEN set, point at the login URL once:
     # it sets the session cookie and redirects to the app.
-    exec_line="$CHROMIUM_BIN --kiosk --noerrdialogs --disable-infobars --disable-session-crashed-bubble --touch-events=enabled --autoplay-policy=no-user-gesture-required $KIOSK_URL"
+    exec_line="$(require_fact chromium_bin) --kiosk --noerrdialogs --disable-infobars --disable-session-crashed-bubble --touch-events=enabled --autoplay-policy=no-user-gesture-required $KIOSK_URL"
   else
     exec_line="$INSTALL_DIR/openskylight.AppImage --kiosk"
   fi
@@ -909,10 +947,12 @@ EOF
   # known here except in a dry-run on a machine that is not the target. Never
   # invent a session name: a plan that names one the machine does not have is a
   # plan that misdescribes the run.
-  if [ -z "$PROBE_X11_SESSION" ]; then
+  local session
+  session="$(fact x11_session)"
+  if [ -z "$session" ]; then
     log "No X11 session found; not planning a display-manager autologin entry"
   else
-    write_autologin "$(kiosk_display_manager)" "$KIOSK_USER" "$PROBE_X11_SESSION"
+    write_autologin "$(kiosk_display_manager)" "$KIOSK_USER" "$session"
   fi
 
   run groupadd -f autologin
@@ -935,7 +975,7 @@ main() {
   if [ -n "$KIOSK_URL" ]; then
     install_browser_kiosk
   else
-    resolve_appimage_url
+    resolve_payload_url
     install_appimage
   fi
   configure_kiosk
@@ -944,4 +984,8 @@ main() {
   log "After reboot, verify the kernel with: uname -r   (output must contain 'surface')"
 }
 
-main "$@"
+# Sourcing this script (which CI does to exercise the fact store and the plan)
+# must not run it.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+fi

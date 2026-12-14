@@ -26,8 +26,11 @@ A read-only look at the machine that answers one **Fact** and changes nothing.
 _Avoid_: Check, detection, discovery
 
 **Fact**:
-What a **Probe** answers — the distro, the package manager, the X11 session, the
-display manager, the payload, the disk, the firewall, the kiosk user.
+A value the run discovers and records once: what a **Probe** answers (the distro,
+the package manager, the X11 session, the display manager, the payload, the disk,
+the firewall, the kiosk user), or what an install turns up (the browser binary).
+Every reader asks for a **Fact** by name, so no reader depends on the order of the
+run.
 _Avoid_: Result, finding, value
 
 **Check record**:
