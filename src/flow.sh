@@ -720,7 +720,15 @@ EOF
     run chown -R "$KIOSK_USER:$kiosk_group" "/home/$KIOSK_USER/.config"
   fi
 
-  adapter_configure_autologin "$KIOSK_USER"
+  # The preflight refuses a real run that has no X11 session, so the session is
+  # known here except in a dry-run on a machine that is not the target. Never
+  # invent a session name: a plan that names one the machine does not have is a
+  # plan that misdescribes the run.
+  if [ -z "$PROBE_X11_SESSION" ]; then
+    log "No X11 session found; not planning a display-manager autologin entry"
+  else
+    adapter_configure_autologin "$KIOSK_USER" "$PROBE_X11_SESSION"
+  fi
 
   run groupadd -f autologin
   run usermod -aG autologin "$KIOSK_USER" || log "warning: could not add '$KIOSK_USER' to the autologin group"

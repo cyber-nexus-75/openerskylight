@@ -44,10 +44,10 @@ adapter_probe_package_manager() {
 }
 
 adapter_probe_x11_session() {
-  local first=""
+  local dir="${XSESSIONS_DIR:-/usr/share/xsessions}" first=""
   PROBE_X11_SESSION=""
-  if [ -d /usr/share/xsessions ]; then
-    first="$(find /usr/share/xsessions -maxdepth 1 -name '*.desktop' -printf '%f\n' 2>/dev/null | sort | head -n1)" || first=""
+  if [ -d "$dir" ]; then
+    first="$(find "$dir" -maxdepth 1 -name '*.desktop' -printf '%f\n' 2>/dev/null | sort | head -n1)" || first=""
   fi
   if [ -n "$first" ]; then
     PROBE_X11_SESSION="${first%.desktop}"
@@ -124,7 +124,7 @@ adapter_install_browser() {
 }
 
 adapter_configure_autologin() {
-  local user="$1" session="${PROBE_X11_SESSION:-lightdm-xsession}"
+  local user="$1" session="$2"
   log "Configuring LightDM autologin"
   log "Autologin session: $session"
   run mkdir -p /etc/lightdm/lightdm.conf.d

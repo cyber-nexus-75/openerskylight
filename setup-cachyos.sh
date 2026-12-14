@@ -47,10 +47,10 @@ adapter_probe_package_manager() {
 }
 
 adapter_probe_x11_session() {
-  local first=""
+  local dir="${XSESSIONS_DIR:-/usr/share/xsessions}" first=""
   PROBE_X11_SESSION=""
-  if [ -d /usr/share/xsessions ]; then
-    first="$(find /usr/share/xsessions -maxdepth 1 -name '*.desktop' -printf '%f\n' 2>/dev/null | sort | head -n1)" || first=""
+  if [ -d "$dir" ]; then
+    first="$(find "$dir" -maxdepth 1 -name '*.desktop' -printf '%f\n' 2>/dev/null | sort | head -n1)" || first=""
   fi
   if [ -n "$first" ]; then
     PROBE_X11_SESSION="${first%.desktop}"
@@ -154,16 +154,9 @@ adapter_install_browser() {
 }
 
 adapter_configure_autologin() {
-  local user="$1" session="$PROBE_X11_SESSION" conf_dir
-  # The kiosk runs an X11 session; the probe already read /usr/share/xsessions.
-  if [ -z "$session" ]; then
-    if [ "$DRY_RUN" -eq 1 ]; then
-      session="plasma-x11"
-      log "warning: no X11 session found; dry-run assumes $session"
-    else
-      die "no X11 session found in /usr/share/xsessions; install one (e.g. plasma-x11-session or xfce4) — the kiosk targets X11, not Wayland"
-    fi
-  fi
+  local user="$1" session="$2" conf_dir
+  # The session was probed once; the flow never calls this with an empty one,
+  # because a kiosk autologin into a session that does not exist never starts.
   log "Autologin session: $session"
 
   case "$PROBE_DISPLAY_MANAGER" in
@@ -915,7 +908,15 @@ EOF
     run chown -R "$KIOSK_USER:$kiosk_group" "/home/$KIOSK_USER/.config"
   fi
 
-  adapter_configure_autologin "$KIOSK_USER"
+  # The preflight refuses a real run that has no X11 session, so the session is
+  # known here except in a dry-run on a machine that is not the target. Never
+  # invent a session name: a plan that names one the machine does not have is a
+  # plan that misdescribes the run.
+  if [ -z "$PROBE_X11_SESSION" ]; then
+    log "No X11 session found; not planning a display-manager autologin entry"
+  else
+    adapter_configure_autologin "$KIOSK_USER" "$PROBE_X11_SESSION"
+  fi
 
   run groupadd -f autologin
   run usermod -aG autologin "$KIOSK_USER" || log "warning: could not add '$KIOSK_USER' to the autologin group"

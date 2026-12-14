@@ -94,6 +94,8 @@ The kiosk uses LightDM autologin (physical access = session access) and, unless 
 
 `OS_RELEASE_FILE` overrides the file the distro probe reads; it exists so the Arch path is testable off Arch.
 
+`XSESSIONS_DIR` does the same for the X11 session probe (`/usr/share/xsessions`). A machine with no X11 session is a preflight failure, so a real run stops before changing anything; a dry run reports the finding and plans no autologin entry, rather than naming a session the machine does not have.
+
 A distro the port does not recognise is a warning, not a stop: the package-manager probe is the real blocker, so Debian and Ubuntu derivatives proceed with a note.
 
 ## Status
