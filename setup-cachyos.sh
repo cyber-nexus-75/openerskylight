@@ -221,13 +221,28 @@ declare -A CHECK_REMEDY=(
 
 check_remedy() { printf '%s' "${CHECK_REMEDY[$1]:-see the README}"; }
 
-# Whether a step runs in this mode. This is the only place a mode flag is read.
+# What the kiosk shows: an OpenSkyLight AppImage, or a server-hosted web app in
+# a browser. The two are exclusive, so the mode is one answer, not a pair of
+# globals each step re-tests.
+payload_mode() {
+  if [ -n "$KIOSK_URL" ]; then
+    printf 'browser'
+  else
+    printf 'appimage'
+  fi
+}
+
+payload_mode_is() { [ "$(payload_mode)" = "$1" ]; }
+
+# Whether a step runs in this mode. The steps are the ones main performs, and a
+# gate is read here and nowhere else, so preflight and main cannot disagree
+# about whether something will happen.
 step_enabled() {
   case "$1" in
     kernel) [ "$WITH_KERNEL" -eq 1 ] ;;
     mok) [ "$WITH_KERNEL" -eq 1 ] && [ "$WITH_MOK" -eq 1 ] ;;
-    payload) [ -z "$KIOSK_URL" ] ;;
-    browser) [ -n "$KIOSK_URL" ] ;;
+    payload) payload_mode_is appimage ;;
+    browser) payload_mode_is browser ;;
     autologin) [ "$WITH_AUTOLOGIN" -eq 1 ] ;;
     firewall) [ "$WITH_FIREWALL" -eq 1 ] ;;
     *) die "unknown step '$1'" ;;
@@ -652,7 +667,7 @@ probe_payload() {
   record_fact payload skipped
   record_fact payload_url ""
   # Browser mode runs no AppImage, so a missing release must never block it.
-  if [ -n "$KIOSK_URL" ]; then
+  if payload_mode_is browser; then
     return 0
   fi
   if [ -n "$APPIMAGE_URL" ]; then
@@ -681,7 +696,7 @@ probe_payload() {
 probe_kiosk_url() {
   local origin state="skipped"
   record_fact kiosk_url_origin ""
-  if [ -n "$KIOSK_URL" ]; then
+  if payload_mode_is browser; then
     if [ -z "$(fact curl)" ]; then
       state="unknown"
     else
@@ -873,10 +888,6 @@ detect_distro() {
 }
 
 enroll_mok() {
-  if [ "$WITH_MOK" -eq 0 ]; then
-    log "Skipping Secure Boot key enrollment (--skip-mok)"
-    return
-  fi
   case "$(fact secure_boot)" in
     enabled)
       log "Secure Boot is enabled; enrolling the linux-surface signing key"
@@ -916,10 +927,6 @@ resolve_payload_url() {
 }
 
 configure_firewall() {
-  if [ "$WITH_FIREWALL" -eq 0 ]; then
-    log "Skipping firewall configuration (--skip-firewall)"
-    return
-  fi
   case "$(fact firewall)" in
     ufw)
       log "Allowing companion web app on TCP $COMPANION_PORT (ufw)"
@@ -1068,11 +1075,6 @@ kiosk_display_manager() {
 }
 
 configure_kiosk() {
-  if [ "$WITH_AUTOLOGIN" -eq 0 ]; then
-    log "Skipping autologin and autostart (--skip-autologin)"
-    return
-  fi
-
   if ! id "$KIOSK_USER" >/dev/null 2>&1; then
     log "Creating kiosk user '$KIOSK_USER'"
     run useradd -m -s /bin/bash "$KIOSK_USER"
@@ -1080,7 +1082,7 @@ configure_kiosk() {
   fi
 
   local exec_line
-  if [ -n "$KIOSK_URL" ]; then
+  if payload_mode_is browser; then
     # If the server has OSL_SERVER_TOKEN set, point at the login URL once:
     # it sets the session cookie and redirects to the app.
     exec_line="$(require_fact chromium_bin) --kiosk --noerrdialogs --disable-infobars --disable-session-crashed-bubble --touch-events=enabled --autoplay-policy=no-user-gesture-required $KIOSK_URL"
@@ -1135,21 +1137,33 @@ main() {
   preflight
   require_root
   detect_distro
-  if [ "$WITH_KERNEL" -eq 1 ]; then
+  if step_enabled kernel; then
     adapter_add_surface_repo
     adapter_install_surface_kernel
-    enroll_mok
+    if step_enabled mok; then
+      enroll_mok
+    else
+      log "Skipping Secure Boot key enrollment (--skip-mok)"
+    fi
   else
     log "Skipping kernel installation (--skip-kernel)"
   fi
-  if [ -n "$KIOSK_URL" ]; then
+  if step_enabled browser; then
     install_browser_kiosk
   else
     resolve_payload_url
     install_appimage
   fi
-  configure_kiosk
-  configure_firewall
+  if step_enabled autologin; then
+    configure_kiosk
+  else
+    log "Skipping autologin and autostart (--skip-autologin)"
+  fi
+  if step_enabled firewall; then
+    configure_firewall
+  else
+    log "Skipping firewall configuration (--skip-firewall)"
+  fi
   log "Done. Reboot to activate the surface kernel and start the kiosk."
   log "After reboot, verify the kernel with: uname -r   (output must contain 'surface')"
 }
