@@ -15,13 +15,14 @@ domain, `codebase-design` for **module**, **interface**, **seam**, **depth**,
 | 1 | Declare the adapter interface as a checked contract | Strong | **#19** |
 | 2 | Move the platform-neutral probes onto the neutral side of the seam | Strong | **#18** |
 | 3 | Facts cross the seam as return values, not globals | Strong | **#20** |
-| 4 | One fact table: name, dry-run policy, remedy | Worth exploring | open |
-| 5 | Give the test suite a module: `tests/run.sh` | Strong | open |
-| 6 | Let a dry run fail a step, so fallbacks are plannable | Worth exploring | open |
+| 4 | One fact table: name, dry-run policy, remedy | Worth exploring | **#22** |
+| 5 | Give the test suite a module: `tests/run.sh` | Strong | **#22** |
+| 6 | Let a dry run fail a step, so fallbacks are plannable | Worth exploring | **#22** |
 
-#18, #19 and #20 are stacked; each PR's body carries its own before/after.
+#18, #19 and #20 are stacked; #22 sits on top of #20 with candidates 4, 5 and 6.
+Each PR's body carries its own before/after.
 
-## Still open
+## Landed in #22
 
 ### 4 — One fact table: name, dry-run policy, remedy
 
@@ -39,7 +40,14 @@ order, with `preflight` looping over it. A new fact becomes one line, and the
 order CI asserts becomes the order of the table. #20 makes this cheap: the facts
 are already a named store.
 
-**Blocks** Nothing. **Blocked by** #20 (landed shape), in practice.
+**Landed** As a check table: `CHECK_LABELS` drives `preflight`, with `CHECK_NEEDS`,
+`CHECK_DRY` and `CHECK_REMEDY` beside it and `judge_<label>` supplying the verdict
+as a pure reader of the fact store. `preflight` went from 153 lines to 15 and
+`check` no longer takes a verdict from its caller. Two departures from the
+direction above: the row is a *check*, not a *fact* (a check record can read two
+facts — `distro_name` and `distro_support`), and only the checks a judge can fail
+carry a remedy, because `secure-boot`, `firewall` and `kiosk-user` report `ok` or
+`warn` and a remedy for them would be text nothing can print.
 
 ### 5 — Give the test suite a module: `tests/run.sh`
 
@@ -50,10 +58,11 @@ of the `expect()` helper and no way to run the suite locally. Coverage is missin
 exactly where a seam leaks: the `adapter_install_package` fallbacks, the `paru`
 arm, and the arguments `parse_args` rejects.
 
-**Direction** A sourceable harness with fixtures for `curl`, `df` and `id`, so
-probes and validators are asserted directly; CI keeps one thin end-to-end layer
-and calls the harness. #20 makes the script sourceable, which is the precondition
-this candidate was waiting for.
+**Landed** `tests/run.sh`: 20 cases, 101 assertions, `bash tests/run.sh [case]`,
+exit status is the verdict. Assertions read plan records rather than prose, and
+`ci.yml` went from 246 lines to 49. Fixtures for `curl`, `df` and `id` were not
+needed: `--plan-fail` puts a failure inside the plan, which is where the branches
+were unreachable, and the fact store plus the judges are exercised by sourcing.
 
 ### 6 — Let a dry run fail a step, so fallbacks are plannable
 
@@ -66,9 +75,18 @@ this candidate was waiting for.
 policy varies by call site: 19 side-effect call sites, some guarded with `|| log`,
 the rest bare under `set -e`.
 
-**Direction** A step declares its outcome in one vocabulary — fatal, warn,
-fallback — and a dry run can be told a named step fails, so the alternative
-branch is planned and asserted. Untested branches drop from four to one.
+**Landed** `run [fatal|warn|fallback]` and `--plan-fail <word>` (or
+`OSL_PLAN_FAIL`), with `set -euo pipefail` moved out of `build.sh` into
+`src/flow.sh` so the module's failure semantics are its own. `install_first`
+tries a declared list in full and `ADAPTER_INSTALL_COMMAND` turned package
+installation from a procedure into a declaration, which keeps the policy on the
+neutral side of the seam.
+
+This candidate was carrying two bugs: the preference lists were expanded as
+`${ARR:-}`, so the Debian port planned `libfuse2` and never `libfuse2t64` on the
+release that renamed it, and `install_kiosk_unit` — called as an `if` condition —
+swallowed failures and reported its last command's status, so a half-installed
+unit claimed systemd supervision. Both are fixed and asserted.
 
 ## Notes for the next pass
 
@@ -81,3 +99,59 @@ branch is planned and asserted. Untested branches drop from four to one.
 - Plan output is the review surface: any candidate that changes a **plan record**
   should be verified by diffing dry-run output on both ports across the flag
   matrix, not by reading the code.
+
+## Still open, from the second pass (same day)
+
+The review was run again against the tip of the stack, after #18–#20 landed.
+Its rendered report is
+[architecture-review-2026-12-13-second-pass.html](architecture-review-2026-12-13-second-pass.html).
+Six new candidates came out of it; the first four are #22. Two remain.
+
+### 7 — One module for the kiosk session
+
+**Files** `src/flow.sh` (`configure_kiosk`, `install_kiosk_unit`,
+`write_autologin`, `kiosk_display_manager`, `KNOWN_DISPLAY_MANAGERS`,
+`AUTOLOGIN_WRITERS`).
+
+**Problem** The launcher, its supervision, the autologin entry and the
+display-manager choice are spread over four functions and three string constants,
+and the invariants that matter — the login token stays inside the written file,
+no name is invented, exactly one supervisor — are enforced by CI greps rather
+than by the module. The plan still invents a display manager (`:894`) in the same
+breath as refusing to invent a session (`:946`), and CI pins the invention. The
+unit has no `DISPLAY` or `XAUTHORITY`, so `Restart=always` can retry a process
+that can never open X.
+
+**Direction** One module owning the writer table, the launcher content, the
+supervision outcome as an explicit result, and the no-invention rule for both
+names.
+
+### 8 — A contract that checks satisfaction, not presence
+
+**Files** `src/flow.sh` (`require_adapter_contract`), both adapters, `build.sh`.
+
+**Problem** `declare -p` passes for an empty declaration and for a scalar where
+an array was meant: an empty `ADAPTER_AUTOLOGIN_MANAGERS` passes the guard, plans
+34 records and prints "Done" with no autologin entry. The contract is
+one-directional — adapters read `SURFACE_KEY_URL`, `MOK_PACKAGE` and the flow's
+`log`/`run`/`write_file` with nothing declared — `adapter_refresh_bootloader` is
+in no list, and `ADAPTER_SURFACE_REPO_URL` is read only by the probe, while the
+step that adds the repo hardcodes its own copy of the URL.
+
+**Direction** Give each contract entry a shape, declare what the flow lends an
+adapter, and move the neutral key fetch (two copies, one constant) into the flow.
+
+### Also found, not candidates
+
+- `disk-boot` and `disk-payload` measure the same filesystem when `/boot` lives
+  in `/`; the `/boot` gate is really a root gate.
+- `require_root` runs after the probes, so an unprivileged `--dry-run` answers
+  with a different PATH than the real run.
+- Three probes read the `curl` fact, so their order is an unstated invariant: out
+  of order they degrade to "unknown" instead of failing.
+- `probe_distro` sources the file it is handed, so a fixture is executed code.
+- `--dry-run` makes up to three outbound requests, so a plan depends on the
+  network and can block ~25 s air-gapped.
+- The sign-off always says "Reboot to activate the surface kernel and start the
+  kiosk", including under `--skip-kernel --skip-autologin`.
+- `usage` advertises a default repo that `parse_args` makes unreachable.
