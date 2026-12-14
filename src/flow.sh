@@ -74,6 +74,78 @@ require_fact() {
   printf '%s' "$value"
 }
 
+# ── The machine ─────────────────────────────────────────────────────────
+# Everything the run learns about the machine goes through the questions below,
+# and one of two adapters answers them: the real machine, or a fixture machine
+# assembled from a directory. A Probe asks a question instead of running
+# command -v, df or id itself, so the same Probe can be exercised on a laptop, on
+# the Surface and in CI without a second code path, and "which machine is this"
+# is one answer rather than six overrides.
+#
+# Questions that produce a value read empty when there is nothing to answer, so a
+# caller never trips `set -e` on a machine that simply lacks the file:
+#   read <path>              the file's contents
+#   list <dir> <glob>        matching entries, one per line
+#   link <path>              what the symlink points at
+#   byte <path> <offset>     that byte as a decimal number
+#   command <name>           where the command resolves to
+#   free-mb <path>           megabytes free on that filesystem
+#   fetch <url>              the response body
+# Questions that are a yes or no return a status instead:
+#   exists <path>            the path is there
+#   user <name>              the account exists
+#   reachable <url>          the host answered
+#
+# MACHINE_ROOT points the run at a fixture machine instead; the suite is its only
+# caller.
+MACHINE_ADAPTER="${MACHINE_ADAPTER:-${MACHINE_ROOT:+fixture}}"
+MACHINE_ADAPTER="${MACHINE_ADAPTER:-real}"
+
+machine() { "machine_$MACHINE_ADAPTER" "$@"; }
+
+machine_real() {
+  local question="$1" path
+  shift
+  case "$question" in
+    read) cat "$1" 2>/dev/null || true ;;
+    exists) [ -e "$1" ] ;;
+    list) for path in "$1"/$2; do [ -e "$path" ] && basename "$path"; done; return 0 ;;
+    link) [ -L "$1" ] && readlink "$1" || true ;;
+    byte) od -An -tu1 -j"$2" -N1 "$1" 2>/dev/null | tr -d '[:space:]' || true ;;
+    command) command -v "$1" 2>/dev/null || true ;;
+    free-mb) df -Pm "$1" 2>/dev/null | awk 'NR==2 {print $4}' || true ;;
+    user) id "$1" >/dev/null 2>&1 ;;
+    fetch) curl -q -fsSL --max-time 15 "$1" 2>/dev/null || true ;;
+    reachable) http_reachable "$1" ;;
+    *) die "unknown machine question '$question'" ;;
+  esac
+}
+
+# The fixture machine: the same questions answered from one directory, so the
+# suite assembles a machine in one place. Files sit at their real paths under
+# MACHINE_ROOT, except the three questions a tree cannot express — which command
+# exists (bin/), what the filesystem reports (df) and which hosts answer
+# (network) — and a fetched URL's body (http/, named after the URL).
+machine_fixture() {
+  local question="$1" root="${MACHINE_ROOT:-}" path
+  shift
+  [ -n "$root" ] || die "a fixture machine needs MACHINE_ROOT: the directory to read the machine from"
+  root="${root%/}"
+  case "$question" in
+    read) cat "$root$1" 2>/dev/null || true ;;
+    exists) [ -e "$root$1" ] ;;
+    list) for path in "$root$1"/$2; do [ -e "$path" ] && basename "$path"; done; return 0 ;;
+    link) [ -L "$root$1" ] && readlink "$root$1" || true ;;
+    byte) od -An -tu1 -j"$2" -N1 "$root$1" 2>/dev/null | tr -d '[:space:]' || true ;;
+    command) [ -x "$root/bin/$1" ] && printf '%s' "$1" || true ;;
+    free-mb) awk -v want="$1" '$1 == want {print $2}' "$root/df" 2>/dev/null || true ;;
+    user) [ -e "$root/users/$1" ] ;;
+    fetch) cat "$root/http/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')" 2>/dev/null || true ;;
+    reachable) awk -v want="$1" '$1 == want {found = 1} END {exit !found}' "$root/network" 2>/dev/null ;;
+    *) die "unknown machine question '$question'" ;;
+  esac
+}
+
 CHECK_WARNINGS=0
 CHECK_FAILURES=0
 CHECK_FAILED_FACTS=""
@@ -543,7 +615,7 @@ judge_x11_session() {
   if [ -n "$session" ]; then
     printf 'ok\t%s' "$session"
   else
-    printf 'fail\tno X11 session in %s' "${XSESSIONS_DIR:-/usr/share/xsessions}"
+    printf 'fail\tno X11 session in /usr/share/xsessions'
   fi
 }
 
@@ -713,12 +785,9 @@ url_origin() {
   printf '%s%s/' "$scheme" "$rest"
 }
 
-free_mb() {
-  df -Pm "$1" 2>/dev/null | awk 'NR==2 {print $4}'
-}
-
-# The five facts below are read from the machine the same way on every port;
-# only the datum the adapter declares differs, so the discovery lives here.
+# The facts below are read from the machine the same way on every port; only the
+# datum the adapter declares differs, so the discovery lives here, and each Probe
+# asks the machine a question instead of reading the machine itself.
 # A distribution's release file is machine text, and the flow's rule is that a
 # seam takes argv and never a string to execute — so this reads the assignments
 # it needs instead of sourcing the file. A line that is not KEY=value matches
@@ -727,8 +796,7 @@ free_mb() {
 # An absent key reads empty, the way fact does, so `set -e` is not a trap for a
 # file that simply omits one.
 os_release_value() {
-  local file="$1" key="$2" line
-  [ -r "$file" ] || return 0
+  local release="$1" key="$2" line
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       "$key="*) : ;;
@@ -742,17 +810,18 @@ os_release_value() {
     esac
     printf '%s' "$line"
     return 0
-  done < "$file"
+  done <<< "$release"
   return 0
 }
 
 probe_distro() {
-  local os_release="${OS_RELEASE_FILE:-/etc/os-release}" token id id_like
+  local os_release="/etc/os-release" token id id_like release
   local name="unknown" support="unsupported"
-  if [ -r "$os_release" ]; then
-    id="$(os_release_value "$os_release" ID)"
-    id_like="$(os_release_value "$os_release" ID_LIKE)"
-    name="$(os_release_value "$os_release" PRETTY_NAME)"
+  release="$(machine read "$os_release")"
+  if [ -n "$release" ]; then
+    id="$(os_release_value "$release" ID)"
+    id_like="$(os_release_value "$release" ID_LIKE)"
+    name="$(os_release_value "$release" PRETTY_NAME)"
     [ -n "$name" ] || name="${id:-unknown}"
     case " ${ADAPTER_SUPPORTED_IDS:-} " in
       *" $id "*) support="supported" ;;
@@ -771,26 +840,24 @@ probe_distro() {
 
 probe_package_manager() {
   local found=""
+  # The port names the manager; the machine says whether it is installed, and the
+  # fact keeps the name the port declared.
   if [ -n "${ADAPTER_PACKAGE_MANAGER:-}" ] \
-    && command -v "$ADAPTER_PACKAGE_MANAGER" >/dev/null 2>&1; then
+    && [ -n "$(machine command "$ADAPTER_PACKAGE_MANAGER")" ]; then
     found="$ADAPTER_PACKAGE_MANAGER"
   fi
   record_fact package_manager "$found"
 }
 
 # First .desktop session in the directory, alphabetically, as autologin needs a
-# session name and not a path. XSESSIONS_DIR overrides the directory the way
-# OS_RELEASE_FILE overrides /etc/os-release, so a test can supply the shape.
+# session name and not a path. The directory is the machine's, so a fixture
+# machine answers it too.
 probe_x11_session() {
-  local dir="${XSESSIONS_DIR:-/usr/share/xsessions}" entry session=""
-  if [ -d "$dir" ]; then
-    for entry in "$dir"/*.desktop; do
-      [ -e "$entry" ] || continue
-      session="$(basename "$entry")"
-      session="${session%.desktop}"
-      break
-    done
-  fi
+  local entry session=""
+  for entry in $(machine list /usr/share/xsessions '*.desktop'); do
+    session="${entry%.desktop}"
+    break
+  done
   record_fact x11_session "$session"
 }
 
@@ -798,22 +865,18 @@ probe_x11_session() {
 # display-manager.service at, which is the same symlink on every port. The
 # installed managers are reported beside it: a machine with a manager installed
 # but not active cannot be autologged into, and saying so beats picking one and
-# writing a file nothing reads. DISPLAY_MANAGER_DIR overrides the directory the
-# way OS_RELEASE_FILE and XSESSIONS_DIR do, so a test can supply the shape.
+# writing a file nothing reads.
 probe_display_manager() {
-  local dir="${DISPLAY_MANAGER_DIR:-/etc/systemd/system}"
   local active="" installed="" dm
-  if [ -L "$dir/display-manager.service" ] || [ -e "$dir/display-manager.service" ]; then
-    active="$(readlink "$dir/display-manager.service" 2>/dev/null || true)"
-    case "$active" in
-      # A manager masked with `systemctl mask` points at /dev/null: nothing will
-      # start the session, so it is not an active manager either.
-      /dev/null) active="" ;;
-      *) active="${active##*/}" ; active="${active%.service}" ;;
-    esac
-  fi
+  active="$(machine link /etc/systemd/system/display-manager.service)"
+  case "$active" in
+    # A manager masked with `systemctl mask` points at /dev/null: nothing will
+    # start the session, so it is not an active manager either.
+    ""|/dev/null) active="" ;;
+    *) active="${active##*/}" ; active="${active%.service}" ;;
+  esac
   for dm in $KNOWN_DISPLAY_MANAGERS; do
-    if command -v "$dm" >/dev/null 2>&1; then
+    if [ -n "$(machine command "$dm")" ]; then
       installed="${installed:+$installed }$dm"
     fi
   done
@@ -824,28 +887,26 @@ probe_display_manager() {
 probe_surface_repo() {
   local state="unreachable"
   if [ -n "${ADAPTER_SURFACE_REPO_URL:-}" ] && [ -n "$(fact curl)" ] \
-    && http_reachable "$ADAPTER_SURFACE_REPO_URL"; then
+    && machine reachable "$ADAPTER_SURFACE_REPO_URL"; then
     state="reachable"
   fi
   record_fact surface_repo "$state"
 }
 
 probe_curl() {
-  record_fact curl "$(command -v curl 2>/dev/null || true)"
+  record_fact curl "$(machine command curl)"
 }
 
 # Secure Boot state lives in the same efivars on every distro, so this probe is
 # platform-neutral and needs no extra package to answer.
 probe_secure_boot() {
   local f value state="unknown"
-  for f in /sys/firmware/efi/efivars/SecureBoot-*; do
-    [ -e "$f" ] || continue
-    if value="$(od -An -tu1 -j4 -N1 "$f" 2>/dev/null | tr -d '[:space:]')"; then
-      case "$value" in
-        1) state="enabled" ;;
-        0) state="disabled" ;;
-      esac
-    fi
+  for f in $(machine list /sys/firmware/efi/efivars 'SecureBoot-*'); do
+    value="$(machine byte "/sys/firmware/efi/efivars/$f" 4)"
+    case "$value" in
+      1) state="enabled" ;;
+      0) state="disabled" ;;
+    esac
     break
   done
   record_fact secure_boot "$state"
@@ -853,13 +914,13 @@ probe_secure_boot() {
 
 probe_disk() {
   local dir="$INSTALL_DIR"
-  while [ ! -d "$dir" ] && [ "$dir" != "/" ]; do
+  while ! machine exists "$dir" && [ "$dir" != "/" ]; do
     dir="$(dirname "$dir")"
   done
-  if [ -d /boot ]; then
-    record_fact disk_boot_mb "$(free_mb /boot)"
+  if machine exists /boot; then
+    record_fact disk_boot_mb "$(machine free-mb /boot)"
   fi
-  record_fact disk_payload_mb "$(free_mb "$dir")"
+  record_fact disk_payload_mb "$(machine free-mb "$dir")"
 }
 
 # One release lookup, asked once per run rather than once per step. The URL
@@ -884,7 +945,7 @@ probe_payload() {
   fi
   repo="${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}"
   log "Checking $GITHUB_API/repos/$repo/releases/latest for a .AppImage asset"
-  url="$(curl -q -fsSL --max-time 15 "$GITHUB_API/repos/$repo/releases/latest" \
+  url="$(machine fetch "$GITHUB_API/repos/$repo/releases/latest" \
     | grep -oE '"browser_download_url":\s*"[^"]+\.AppImage"' \
     | head -n1 \
     | sed -E 's/.*"(https:[^"]+)"$/\1/')" || true
@@ -908,7 +969,7 @@ probe_kiosk_url() {
         state="unknown"
       else
         record_fact kiosk_url_origin "$origin"
-        if http_reachable "$origin"; then
+        if machine reachable "$origin"; then
           state="reachable"
         else
           state="unreachable"
@@ -921,9 +982,9 @@ probe_kiosk_url() {
 
 probe_firewall() {
   local state="none"
-  if command -v ufw >/dev/null 2>&1; then
+  if [ -n "$(machine command ufw)" ]; then
     state="ufw"
-  elif command -v firewall-cmd >/dev/null 2>&1; then
+  elif [ -n "$(machine command firewall-cmd)" ]; then
     state="firewalld"
   fi
   record_fact firewall "$state"
@@ -931,7 +992,7 @@ probe_firewall() {
 
 probe_kiosk_user() {
   local state="missing"
-  if id "$KIOSK_USER" >/dev/null 2>&1; then
+  if machine user "$KIOSK_USER"; then
     state="exists"
   fi
   record_fact kiosk_user "$state"
@@ -1184,8 +1245,8 @@ install_browser() {
   # A dry run installs nothing, so this belongs to a real run: it stops the run
   # now rather than leaving a kiosk that restarts forever.
   if [ "$DRY_RUN" -eq 0 ] \
-    && ! command -v chromium >/dev/null 2>&1 \
-    && ! command -v chromium-browser >/dev/null 2>&1; then
+    && [ -z "$(machine command chromium)" ] \
+    && [ -z "$(machine command chromium-browser)" ]; then
     die "no chromium binary after install; the web kiosk needs one"
   fi
 }

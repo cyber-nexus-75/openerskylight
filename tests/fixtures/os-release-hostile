@@ -1,7 +1,0 @@
-# A release file shaped like a machine's, with lines that would do something if
-# the flow executed them. Read as data, this is a distro the run reports; sourced,
-# it would touch the marker file the suite asserts against.
-PRETTY_NAME="Hostile Fixture"
-ID=$(touch /tmp/osl-os-release-executed)
-ID_LIKE=`touch /tmp/osl-os-release-executed`
-not an assignment at all

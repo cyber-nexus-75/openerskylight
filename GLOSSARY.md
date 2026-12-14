@@ -21,6 +21,14 @@ The split between the **Flow** and one **Port**. A **Port** declares what varies
 and performs the steps that cannot be declared; the **Flow** does the rest.
 _Avoid_: Boundary, interface layer, backend
 
+**Machine**:
+The host a **Port** brings up, asked through one seam: what a file holds, whether a
+path exists, what a symlink points at, which commands are installed, how much
+space is free, whether an account exists, what a host answers. Two adapters
+answer it: the real machine, and a fixture machine a test assembles from a
+directory. A **Probe** asks the **Machine** and never reads the host itself.
+_Avoid_: Host, system, environment
+
 **Probe**:
 A read-only look at the machine that answers one **Fact** and changes nothing.
 _Avoid_: Check, detection, discovery

@@ -42,6 +42,17 @@ jobs:
             echo 'FAIL: a release file is sourced; parse it with os_release_value'
             exit 1
           fi
+      - name: the machine is read through the machine module
+        # Every look at the host goes through `machine`, so a Probe cannot grow a
+        # private seam. The two commands below belong to machine_real alone.
+        run: |
+          for pattern in 'command -v "' 'df -Pm "'; do
+            n="$(cat src/*.sh | grep -c -- "$pattern" || true)"
+            if [ "$n" -ne 1 ]; then
+              echo "FAIL: '$pattern' appears $n time(s) under src/; only machine_real may ask the machine"
+              exit 1
+            fi
+          done
       - name: shellcheck availability sanity
         run: shellcheck --version
 

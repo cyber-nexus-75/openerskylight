@@ -6,9 +6,9 @@
 #   bash tests/run.sh            # every case
 #   bash tests/run.sh fuse       # only cases whose name contains "fuse"
 #
-# Nothing here needs root, a Surface, or a network: the machine-shape facts come
-# from tests/fixtures through OS_RELEASE_FILE and XSESSIONS_DIR, and a dry run
-# cannot fail a step unless --plan-fail names it.
+# Nothing here needs root, a Surface, or a network: the machine comes from a
+# fixture tree under tests/fixtures/machine, and a dry run cannot fail a step
+# unless --plan-fail names it.
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
@@ -20,21 +20,70 @@ FAILED=0
 out=""
 rc=0
 
-# Run a port and capture its merged output and status. The machine is not the
-# target, so the X session and the active display manager come from
-# tests/fixtures, each port with the manager that machine usually runs; the arch
-# port also needs the package-manager stub on PATH. A case that needs another
-# shape overrides one of these three in its own `capture env`.
+# Run a port against a fixture machine and capture its merged output and status.
+# The machine is assembled in one place: a base tree (Debian 13, lightdm, xfce,
+# apt-get, a host that answers the kiosk URL) that a case rewrites with the few
+# files that make its point, by naming shape functions in MACHINE_SHAPE.
+MACHINE_BASE=tests/fixtures/machine
+MACHINE_SHAPE=""
+
 capture() {
+  local root shape
+  root="$(mktemp -d)"
+  cp -a "$MACHINE_BASE"/. "$root"/
+  for shape in $MACHINE_SHAPE; do
+    "$shape" "$root"
+  done
+  MACHINE_SHAPE=""
   rc=0
-  out="$(env XSESSIONS_DIR=tests/fixtures/xsessions DISPLAY_MANAGER_DIR=tests/fixtures/dm-lightdm "$@" 2>&1)" || rc=$?
+  out="$(env MACHINE_ROOT="$root" "$@" 2>&1)" || rc=$?
+  rm -rf "$root"
 }
 
 capture_linux() { capture bash setup-linux.sh "$@"; }
 capture_arch() {
-  capture env OS_RELEASE_FILE=tests/fixtures/os-release-cachyos "PATH=$PWD/tests/fixtures/bin:$PATH" \
-    DISPLAY_MANAGER_DIR=tests/fixtures/dm-sddm bash setup-cachyos.sh "$@"
+  MACHINE_SHAPE="${MACHINE_SHAPE:+$MACHINE_SHAPE }shape_arch"
+  capture bash setup-cachyos.sh "$@"
 }
+
+# ── machine shapes ──────────────────────────────────────────────────────
+# The machines the cases need, each a rewrite of the base tree. A shape takes the
+# machine's root and changes only what its case is about.
+
+shape_arch() {
+  local root="$1"
+  sed -e 's/^ID=debian$/ID=cachyos/' -e 's/^ID_LIKE=debian$/ID_LIKE=arch/' \
+    -e 's/^PRETTY_NAME=.*/PRETTY_NAME="CachyOS Linux (dry-run fixture)"/' \
+    "$MACHINE_BASE/etc/os-release" > "$root/etc/os-release"
+  ln -sfn /usr/lib/systemd/system/sddm.service "$root/etc/systemd/system/display-manager.service"
+  printf '#!/bin/sh\nexit 0\n' > "$root/bin/pacman"
+  chmod 755 "$root/bin/pacman"
+  : > "$root/etc/pacman.conf"
+}
+
+shape_fedora() {
+  sed -e 's/^ID=debian$/ID=fedora/' -e 's/^ID_LIKE=debian$/ID_LIKE="fedora"/' \
+    -e 's/^PRETTY_NAME=.*/PRETTY_NAME="Fedora Linux 41 (dry-run fixture)"/' \
+    "$MACHINE_BASE/etc/os-release" > "$1/etc/os-release"
+}
+
+shape_hostile() {
+  sed -e 's/^ID=debian$/ID=$(touch \/tmp\/osl-os-release-executed)/' \
+    -e 's/^ID_LIKE=debian$/ID_LIKE="$(touch \/tmp\/osl-os-release-executed)"/' \
+    -e 's/^PRETTY_NAME=.*/PRETTY_NAME="Hostile Fixture"/' \
+    "$MACHINE_BASE/etc/os-release" > "$1/etc/os-release"
+  printf 'not an assignment at all\n' >> "$1/etc/os-release"
+}
+
+shape_gdm3() { ln -sfn /usr/lib/systemd/system/gdm3.service "$1/etc/systemd/system/display-manager.service"; }
+
+shape_sddm() { ln -sfn /usr/lib/systemd/system/sddm.service "$1/etc/systemd/system/display-manager.service"; }
+
+shape_no_dm() { rm -f "$1/etc/systemd/system/display-manager.service"; }
+
+shape_no_x11() { rm -f "$1"/usr/share/xsessions/*.desktop; }
+
+shape_small_boot() { printf '/boot 50\n/ 90000\n' > "$1/df"; }
 
 # Only the records, so a prose change cannot pass or fail an assertion.
 records() { printf '%s\n' "$out" | grep -a "^plan${TAB}"; }
@@ -167,8 +216,8 @@ case_os_release_is_data_not_code() {
   # it would execute before the first check record.
   local marker=/tmp/osl-os-release-executed executed=0
   rm -f "$marker"
-  capture env OS_RELEASE_FILE=tests/fixtures/os-release-hostile bash setup-linux.sh -n \
-    --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin --skip-firewall
+  MACHINE_SHAPE=shape_hostile
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin --skip-firewall
   [ -e "$marker" ] && executed=1
   rm -f "$marker"
   assert_ok 'a malformed release file stopped the run'
@@ -179,8 +228,8 @@ case_os_release_is_data_not_code() {
 
 case_unknown_distro_warns() {
   # The distro is not the blocker: the toolchain checks are.
-  capture env OS_RELEASE_FILE=tests/fixtures/os-release-fedora bash setup-linux.sh -n \
-    --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin --skip-firewall
+  MACHINE_SHAPE=shape_fedora
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin --skip-firewall
   assert_ok
   assert_check distro warn "Fedora Linux 41 (dry-run fixture)"
   assert_check package-manager ok apt-get
@@ -234,13 +283,10 @@ case_dry_run_changes_nothing() {
 case_no_x11_session_plans_no_autologin() {
   local port
   for port in setup-linux.sh setup-cachyos.sh; do
+    MACHINE_SHAPE=shape_no_x11
     case "$port" in
-      setup-cachyos.sh)
-        capture env XSESSIONS_DIR=tests/fixtures/xsessions-empty \
-          OS_RELEASE_FILE=tests/fixtures/os-release-cachyos "PATH=$PWD/tests/fixtures/bin:$PATH" \
-          bash "$port" -n --kiosk-url http://127.0.0.1:8420/
-        ;;
-      *) capture env XSESSIONS_DIR=tests/fixtures/xsessions-empty bash "$port" -n --kiosk-url http://127.0.0.1:8420/ ;;
+      setup-cachyos.sh) capture_arch -n --kiosk-url http://127.0.0.1:8420/ ;;
+      *) capture_linux -n --kiosk-url http://127.0.0.1:8420/ ;;
     esac
     assert_ok "$port should still plan a browser kiosk"
     assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
@@ -257,7 +303,8 @@ case_display_manager_without_writer() {
   # The machine's active manager decides, and a manager this flow has no writer
   # for is reported by name instead of being swapped for one that is not
   # running: the check says so, and no entry is planned.
-  capture env DISPLAY_MANAGER_DIR=tests/fixtures/dm-gdm3 bash setup-linux.sh -n --kiosk-url http://127.0.0.1:8420/
+  MACHINE_SHAPE=shape_gdm3
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/
   assert_ok
   assert_check display-manager warn "gdm3 is active; this flow writes autologin for lightdm sddm"
   assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
@@ -268,7 +315,8 @@ case_display_manager_without_writer() {
 case_sddm_on_the_debian_port() {
   # A display manager is not a port's property: SDDM is what CachyOS ships and
   # it runs on Debian too, so the entry follows the machine, not the port.
-  capture env DISPLAY_MANAGER_DIR=tests/fixtures/dm-sddm bash setup-linux.sh -n --kiosk-url http://127.0.0.1:8420/
+  MACHINE_SHAPE=shape_sddm
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/
   assert_ok
   assert_check display-manager ok "sddm (active)"
   assert_planned "write${TAB}/etc/sddm.conf.d/70-openskylight-kiosk.conf" 'sddm entry not planned'
@@ -280,7 +328,8 @@ case_sddm_on_the_debian_port() {
 case_no_active_display_manager() {
   # Installed but not active is not a manager the kiosk can autologin into, so
   # the plan names what it found and writes nothing.
-  capture env DISPLAY_MANAGER_DIR=tests/fixtures/dm-none bash setup-linux.sh -n --kiosk-url http://127.0.0.1:8420/
+  MACHINE_SHAPE=shape_no_dm
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/
   assert_ok
   assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" 'invented a display manager'
   assert_lacks "Configuring LightDM autologin" 'configured a manager the machine is not running'
