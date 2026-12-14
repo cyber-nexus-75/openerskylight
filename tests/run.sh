@@ -1,0 +1,409 @@
+#!/usr/bin/env bash
+# The suite for the bring-up. One case per behaviour, and each assertion reads a
+# plan record (tab-separated, one per action) rather than a log line, so the
+# prose can be rewritten without breaking a test.
+#
+#   bash tests/run.sh            # every case
+#   bash tests/run.sh fuse       # only cases whose name contains "fuse"
+#
+# Nothing here needs root, a Surface, or a network: the machine-shape facts come
+# from tests/fixtures through OS_RELEASE_FILE and XSESSIONS_DIR, and a dry run
+# cannot fail a step unless --plan-fail names it.
+set -uo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+
+FILTER="${1:-}"
+TAB=$'\t'
+PASSED=0
+FAILED=0
+out=""
+rc=0
+
+# Run a port and capture its merged output and status. The machine is not the
+# target, so the session and the distro shape come from tests/fixtures; the arch
+# port also needs the package-manager stub on PATH.
+capture() {
+  rc=0
+  out="$(env XSESSIONS_DIR=tests/fixtures/xsessions "$@" 2>&1)" || rc=$?
+}
+
+capture_linux() { capture bash setup-linux.sh "$@"; }
+capture_arch() {
+  capture env OS_RELEASE_FILE=tests/fixtures/os-release-cachyos "PATH=$PWD/tests/fixtures/bin:$PATH" \
+    bash setup-cachyos.sh "$@"
+}
+
+# Only the records, so a prose change cannot pass or fail an assertion.
+records() { printf '%s\n' "$out" | grep -a "^plan${TAB}"; }
+
+pass() { PASSED=$((PASSED + 1)); }
+
+fail() {
+  FAILED=$((FAILED + 1))
+  printf '  FAIL  %s\n' "$*"
+}
+
+assert_planned() {
+  local needle="$1" msg="${2:-a record matching [$1]}"
+  if records | grep -qF -- "$needle"; then
+    pass
+  else
+    fail "$msg"
+  fi
+}
+
+assert_not_planned() {
+  local needle="$1" msg="${2:-no record matching [$1]}"
+  if records | grep -qF -- "$needle"; then
+    fail "$msg"
+  else
+    pass
+  fi
+}
+
+# assert_check <label> <status> [detail fragment]
+assert_check() {
+  local label="$1" status="$2" detail="${3:-}"
+  assert_planned "check${TAB}${status}${TAB}${label}${detail:+${TAB}${detail}}" \
+    "check $label is $status${detail:+ ($detail)}"
+}
+
+assert_no_status() {
+  local status="$1" msg="${2:-no $1 check record}"
+  if records | grep -q "${TAB}check${TAB}${status}${TAB}"; then
+    fail "$msg"
+  else
+    pass
+  fi
+}
+
+assert_ok() {
+  local msg="${1:-the run should succeed}"
+  if [ "$rc" -eq 0 ]; then pass; else fail "$msg (rc=$rc)"; fi
+}
+
+assert_died() {
+  local fragment="$1" msg="${2:-the run should refuse}"
+  if [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -qF -- "$fragment"; then
+    pass
+  else
+    fail "$msg (rc=$rc)"
+  fi
+}
+
+assert_contains() {
+  local fragment="$1" msg="${2:-output should mention [$1]}"
+  if printf '%s\n' "$out" | grep -qF -- "$fragment"; then pass; else fail "$msg"; fi
+}
+
+assert_lacks() {
+  local fragment="$1" msg="${2:-output should not mention [$1]}"
+  if printf '%s\n' "$out" | grep -qF -- "$fragment"; then fail "$msg"; else pass; fi
+}
+
+# Nothing may be planned between the last preflight check and the first action:
+# the machine is checked before it is changed.
+assert_checks_before_actions() {
+  local last first
+  last="$(records | grep -n "^plan${TAB}check${TAB}" | tail -n1 | cut -d: -f1)"
+  first="$(records | grep -nE "^plan${TAB}(exec|write|append|fail)${TAB}" | head -n1 | cut -d: -f1)"
+  if [ -z "$last" ] || [ -z "$first" ] || [ "$last" -lt "$first" ]; then
+    pass
+  else
+    fail "an action is planned before the preflight checks finish"
+  fi
+}
+
+# ── cases ───────────────────────────────────────────────────────────────
+
+case_browser_kiosk() {
+  capture_linux --dry-run --kiosk-url http://127.0.0.1:8420/
+  assert_ok
+  assert_planned "exec${TAB}env${TAB}DEBIAN_FRONTEND=noninteractive${TAB}apt-get${TAB}install${TAB}-y${TAB}chromium" \
+    'chromium install not planned'
+  assert_planned "write${TAB}/usr/local/bin/openskylight-kiosk" 'kiosk launcher not planned'
+  assert_planned "exec${TAB}chmod${TAB}755${TAB}/usr/local/bin/openskylight-kiosk" 'launcher not made executable'
+  assert_planned "write${TAB}/home/kiosk/.config/systemd/user/openskylight-kiosk.service" 'systemd unit not planned'
+  assert_contains "Restart=always" 'unit lacks Restart=always'
+  assert_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" 'LightDM conf not planned'
+  assert_contains "autologin-user=kiosk" 'autologin user missing'
+  # a browser kiosk installs no AppImage, so it must not be gated on one
+  assert_not_planned "check${TAB}ok${TAB}payload" 'browser mode checked the payload it never installs'
+  assert_not_planned "check${TAB}warn${TAB}payload" 'browser mode checked the payload it never installs'
+  assert_not_planned "check${TAB}ok${TAB}disk-payload" 'browser mode gated on AppImage disk space'
+  assert_no_status fail 'dry-run reported a fatal fact for a machine that is not the target'
+  assert_checks_before_actions
+}
+
+case_token_stays_in_the_file() {
+  # A token-bearing kiosk URL may only appear inside written file content (the
+  # launcher needs it); never in a check record or a log line.
+  capture_linux -n --kiosk-url 'http://127.0.0.1:8420/api/login?t=SECRET'
+  assert_ok
+  if printf '%s\n' "$out" | grep -v '^    ' | grep -q 'SECRET'; then
+    fail 'the kiosk login token leaked outside written file content'
+  else
+    pass
+  fi
+  assert_planned "kiosk-url${TAB}http://127.0.0.1:8420/" 'the kiosk check did not report the credential-free endpoint'
+  assert_lacks "check${TAB}ok${TAB}kiosk-url${TAB}http://127.0.0.1:8420/api/login" 'the kiosk check replayed the login URL' 
+}
+
+case_unknown_distro_warns() {
+  # The distro is not the blocker: the toolchain checks are.
+  capture env OS_RELEASE_FILE=tests/fixtures/os-release-fedora bash setup-linux.sh -n \
+    --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin --skip-firewall
+  assert_ok
+  assert_check distro warn "Fedora Linux 41 (dry-run fixture)"
+  assert_check package-manager ok apt-get
+  assert_contains "Preflight:" 'preflight summary missing'
+  assert_lacks "ERROR:" 'an unknown distro stopped the run'
+  assert_not_planned "check${TAB}ok${TAB}disk-boot" '--skip-kernel still gated on /boot space'
+}
+
+case_appimage_mode_skips() {
+  capture_linux -n --appimage-repo cyber-nexus-75/OpenSkyLight --skip-mok --skip-firewall --skip-autologin
+  assert_ok
+  assert_planned "exec${TAB}" 'no exec record printed'
+  assert_contains "api.github.com/repos/cyber-nexus-75/OpenSkyLight/releases/latest" 'release resolution not planned'
+  assert_contains "Skipping firewall configuration" '--skip-firewall not honored'
+  assert_contains "Skipping Secure Boot key enrollment" '--skip-mok not honored'
+  assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" '--skip-autologin not honored'
+  assert_not_planned "check${TAB}ok${TAB}kiosk-url" 'appimage mode checked a kiosk URL that was not given'
+}
+
+case_arch_port() {
+  capture_arch --dry-run --kiosk-url http://127.0.0.1:8420/
+  assert_ok
+  assert_planned "append${TAB}/etc/pacman.conf" 'pacman repo not planned'
+  assert_planned "exec${TAB}pacman${TAB}-Syu${TAB}--noconfirm" 'system upgrade not planned'
+  assert_planned "exec${TAB}pacman${TAB}-S${TAB}--needed${TAB}--noconfirm${TAB}linux-surface" 'surface kernel not planned'
+  assert_planned "exec${TAB}pacman${TAB}-S${TAB}--needed${TAB}--noconfirm${TAB}chromium" 'chromium not planned'
+  assert_planned "write${TAB}/etc/sddm.conf.d/70-openskylight-kiosk.conf" 'SDDM conf not planned'
+  assert_planned "write${TAB}/home/kiosk/.config/systemd/user/openskylight-kiosk.service" 'systemd unit not planned'
+  assert_check package-manager ok pacman
+  assert_check distro ok "CachyOS Linux (dry-run fixture)"
+  assert_not_planned "write${TAB}/etc/apt/sources.list.d/linux-surface.list" 'the arch port planned an apt list'
+}
+
+case_dry_run_changes_nothing() {
+  capture_linux --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
+  assert_ok
+  capture_arch --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
+  assert_ok
+  local path
+  for path in /tmp/linux-surface-key.asc /etc/pacman.conf /etc/sddm.conf.d/70-openskylight-kiosk.conf \
+    /etc/apt/sources.list.d/linux-surface.list /usr/local/bin/openskylight-kiosk \
+    /etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf; do
+    if [ -e "$path" ]; then
+      fail "a dry run wrote $path"
+    else
+      pass
+    fi
+  done
+}
+
+case_no_x11_session_plans_no_autologin() {
+  local port
+  for port in setup-linux.sh setup-cachyos.sh; do
+    case "$port" in
+      setup-cachyos.sh)
+        capture env XSESSIONS_DIR=tests/fixtures/xsessions-empty \
+          OS_RELEASE_FILE=tests/fixtures/os-release-cachyos "PATH=$PWD/tests/fixtures/bin:$PATH" \
+          bash "$port" -n --kiosk-url http://127.0.0.1:8420/
+        ;;
+      *) capture env XSESSIONS_DIR=tests/fixtures/xsessions-empty bash "$port" -n --kiosk-url http://127.0.0.1:8420/ ;;
+    esac
+    assert_ok "$port should still plan a browser kiosk"
+    assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
+      "$port planned an autologin conf for a machine with no X11 session"
+    assert_not_planned "write${TAB}/etc/sddm.conf.d/70-openskylight-kiosk.conf" \
+      "$port planned an autologin conf for a machine with no X11 session"
+    assert_check x11-session warn
+    assert_lacks "lightdm-xsession" "$port invented a session name"
+    assert_lacks "plasma-x11" "$port invented a session name"
+  done
+}
+
+case_unconfigurable_display_manager() {
+  # A display manager the port cannot configure is reported, not hidden: the
+  # machine runs gdm3, the Debian port configures LightDM.
+  capture env "PATH=$PWD/tests/fixtures/dm-bin:$PATH" bash setup-linux.sh -n --kiosk-url http://127.0.0.1:8420/
+  assert_ok
+  assert_check display-manager warn "gdm3 found; this port configures lightdm"
+  assert_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
+    'the port did not plan the display manager it configures'
+}
+
+case_incomplete_adapter() {
+  local tmp
+  tmp="$(mktemp -d)"
+  cp -r src build.sh "$tmp"/
+  # Drop one procedure and one declaration from the Debian adapter.
+  sed -i '/^adapter_install_surface_kernel() {/,/^}/d; /^ADAPTER_SUPPORTED_IDS=/d' "$tmp/src/adapter-debian.sh"
+  ( cd "$tmp" && bash build.sh >/dev/null )
+  capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  rm -rf "$tmp"
+  assert_died "adapter_install_surface_kernel" 'an incomplete adapter did not stop the run'
+  assert_contains "ADAPTER_SUPPORTED_IDS" 'the guard did not name the missing declaration'
+  assert_not_planned "check${TAB}" 'the run planned before the adapter guard fired'
+}
+
+case_display_manager_without_writer() {
+  local tmp
+  tmp="$(mktemp -d)"
+  cp -r src build.sh "$tmp"/
+  sed -i 's/^ADAPTER_AUTOLOGIN_MANAGERS="lightdm"$/ADAPTER_AUTOLOGIN_MANAGERS="lightdm gdm3"/' "$tmp/src/adapter-debian.sh"
+  ( cd "$tmp" && bash build.sh >/dev/null )
+  capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  rm -rf "$tmp"
+  assert_died "gdm3" 'a display manager with no writer was accepted'
+}
+
+case_empty_install_command() {
+  # declare -p is satisfied by an empty array, and an install command with no
+  # words would plan a step that installs nothing.
+  local tmp
+  tmp="$(mktemp -d)"
+  cp -r src build.sh "$tmp"/
+  sed -i 's/^ADAPTER_INSTALL_COMMAND=(.*)$/ADAPTER_INSTALL_COMMAND=()/' "$tmp/src/adapter-debian.sh"
+  ( cd "$tmp" && bash build.sh >/dev/null )
+  capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  rm -rf "$tmp"
+  assert_died "ADAPTER_INSTALL_COMMAND" 'an empty install command was accepted'
+}
+
+case_check_table_guard() {
+  # A check with no judge would put a record in the plan that means nothing.
+  local tmp
+  tmp="$(mktemp -d)"
+  cp -r src build.sh "$tmp"/
+  sed -i 's/^judge_curl() {/judge_curl_gone() {/' "$tmp/src/flow.sh"
+  ( cd "$tmp" && bash build.sh >/dev/null )
+  capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  rm -rf "$tmp"
+  assert_died "judge_curl" 'a check with no judge was accepted'
+  assert_not_planned "check${TAB}" 'the run reported checks with a broken check table'
+}
+
+case_fact_store() {
+  capture bash -c '
+    source setup-linux.sh
+    printf "absent=[%s]\n" "$(fact never_probed)"
+    record_fact x11_session "xfce session"
+    printf "read=[%s]\n" "$(fact x11_session)"
+    printf "refused=[%s]\n" "$( ( require_fact never_probed ) 2>&1 || true )"
+  '
+  assert_ok
+  assert_contains 'absent=[]' 'an undiscovered fact must read empty'
+  assert_contains 'read=[xfce session]' 'a recorded fact must read back, spaces included'
+  assert_contains 'refused=[' 'require_fact did not run'
+  assert_contains 'never_probed' 'require_fact did not name the missing fact'
+  assert_lacks 'Preflight:' 'sourcing the script ran it'
+}
+
+case_judge_is_a_pure_reader() {
+  # The verdict for a check is a function of the fact store, so it can be
+  # exercised without a machine and without a plan.
+  capture bash -c '
+    source setup-linux.sh
+    record_fact distro_support supported
+    record_fact distro_name "Debian GNU/Linux 13 (trixie)"
+    printf "distro=[%s]\n" "$(judge_distro)"
+    record_fact distro_support unsupported
+    printf "unknown=[%s]\n" "$(judge_distro)"
+    record_fact disk_boot_mb 50
+    printf "disk=[%s]\n" "$(judge_disk_boot)"
+  '
+  assert_ok
+  assert_contains "distro=[ok${TAB}Debian GNU/Linux 13 (trixie)]" 'a supported distro should be ok'
+  assert_contains "unknown=[warn${TAB}" 'an unrecognised distro should warn'
+  assert_contains "disk=[fail${TAB}50 MB free, need 200 MB]" 'a small /boot should fail'
+}
+
+case_run_policy() {
+  # warn carries on, fallback reports to the caller, fatal stops the run.
+  capture bash -c '
+    source setup-linux.sh
+    DRY_RUN=0
+    run warn false; printf "warn=%s\n" "$?"
+    if run fallback false; then printf "fallback=0\n"; else printf "fallback=1\n"; fi
+    ( run fatal false ) 2>&1 | sed "s/^/fatal: /"
+  '
+  assert_contains 'warn=0' 'a warn step should carry on'
+  assert_contains 'fallback=1' 'a fallback step should report to the caller'
+  assert_contains 'fatal: [' 'a fatal step should stop the run with the script prefix'
+  assert_contains 'step failed: false' 'a fatal step should name what failed'
+}
+
+case_plan_can_fail_a_step() {
+  # Without --plan-fail a dry run plans the port's first choice and nothing else.
+  capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
+  assert_ok
+  assert_planned "install${TAB}-y${TAB}libfuse2" 'the FUSE runtime was not planned'
+  assert_not_planned "install${TAB}-y${TAB}libfuse2t64" 'a step that cannot fail planned its own fallback'
+}
+
+case_fuse_runtime_fallback() {
+  # Debian 13 calls the package libfuse2t64, and the declared list has to be
+  # tried in full: the second element was unreachable while the list was
+  # expanded as a scalar.
+  capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage --plan-fail libfuse2
+  assert_ok
+  assert_planned "fail${TAB}env${TAB}DEBIAN_FRONTEND=noninteractive${TAB}apt-get${TAB}install${TAB}-y${TAB}libfuse2" \
+    'the failing step was not recorded'
+  assert_planned "exec${TAB}env${TAB}DEBIAN_FRONTEND=noninteractive${TAB}apt-get${TAB}install${TAB}-y${TAB}libfuse2t64" \
+    'the declared alternative was never tried'
+}
+
+case_browser_fallback() {
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail chromium
+  assert_ok
+  assert_planned "install${TAB}-y${TAB}chromium-browser" 'the declared browser alternative was never tried'
+  assert_planned "write${TAB}/usr/local/bin/openskylight-kiosk" 'the launcher should still be planned'
+}
+
+case_unit_fallback() {
+  # When the user manager cannot enable the unit, the autostart entry is the
+  # supervisor — and the unit it just wrote goes, so the kiosk cannot start
+  # twice.
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail loginctl
+  assert_ok
+  assert_planned "fail${TAB}loginctl${TAB}enable-linger${TAB}kiosk" 'the failing step was not recorded'
+  assert_planned "exec${TAB}rm${TAB}-f${TAB}/home/kiosk/.config/systemd/user/openskylight-kiosk.service" \
+    'the unit was left behind beside the autostart entry'
+  assert_planned "write${TAB}/home/kiosk/.config/autostart/openskylight.desktop" 'the fallback supervisor was not planned'
+  assert_lacks "Kiosk supervised by systemd user unit" 'the run claimed supervision it does not have'
+}
+
+case_warn_step_carries_on() {
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail usermod
+  assert_ok
+  assert_planned "fail${TAB}usermod${TAB}-aG${TAB}autologin${TAB}kiosk" 'the failing step was not recorded'
+  assert_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
+    'a warn step stopped the run'
+}
+
+# ── runner ──────────────────────────────────────────────────────────────
+
+main() {
+  local name
+  for name in $(compgen -A function | grep '^case_' | sort); do
+    if [ -n "$FILTER" ]; then
+      case "$name" in
+        *"$FILTER"*) : ;;
+        *) continue ;;
+      esac
+    fi
+    out=""
+    rc=0
+    printf '== %s\n' "${name#case_}"
+    "$name"
+  done
+  printf '\n%s passed, %s failed\n' "$PASSED" "$FAILED"
+  [ "$FAILED" -eq 0 ] || exit 1
+  [ "$PASSED" -gt 0 ] || { printf 'no case matched %s\n' "$FILTER" >&2; exit 1; }
+}
+
+main "$@"

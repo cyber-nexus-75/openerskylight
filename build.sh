@@ -9,7 +9,7 @@ emit() {
   {
     printf '#!/usr/bin/env bash\n'
     printf '# Generated from %s and src/flow.sh by build.sh. Edit those files, not this one.\n' "$adapter"
-    printf 'set -euo pipefail\n\n'
+    printf '\n'
     tail -n +2 "$adapter"
     printf '\n'
     tail -n +2 src/flow.sh
