@@ -146,19 +146,116 @@ payload_mode() {
 
 payload_mode_is() { [ "$(payload_mode)" = "$1" ]; }
 
-# Whether a step runs in this mode. The steps are the ones main performs, and a
-# gate is read here and nowhere else, so preflight and main cannot disagree
-# about whether something will happen.
+# ── The step table ──────────────────────────────────────────────────────
+# One row per step of the bring-up, in the order the run performs them: the flag
+# that turns it off, the state that flag clears, the mode that selects it, the
+# step it needs, the line it logs when it does not run, the usage text and the
+# procedure that performs it. Every reader — step_enabled, parse_args, usage,
+# probe_all and main — asks this table, so a new gated step is one row here and
+# the flag's spelling, default, gate, skip line and help text cannot drift apart.
+STEP_ORDER="kernel mok payload browser autologin firewall"
+
+declare -A STEP_FLAG=(
+  [kernel]=--skip-kernel [mok]=--skip-mok [payload]="" [browser]=""
+  [autologin]=--skip-autologin [firewall]=--skip-firewall
+)
+
+# The state the flag clears. Empty for a step the payload mode selects instead.
+declare -A STEP_STATE=(
+  [kernel]=WITH_KERNEL [mok]=WITH_MOK [payload]=""
+  [browser]="" [autologin]=WITH_AUTOLOGIN [firewall]=WITH_FIREWALL
+)
+
+declare -A STEP_MODE=( [payload]=appimage [browser]=browser )
+
+# A step that cannot run unless another one does: the MOK package enrols a key
+# the kernel step installed, so it is off whenever the kernel step is.
+declare -A STEP_NEEDS=( [mok]=kernel )
+
+declare -A STEP_SKIP=(
+  [kernel]="Skipping kernel installation (--skip-kernel)"
+  [mok]="Skipping Secure Boot key enrollment (--skip-mok)"
+  [payload]="Skipping AppImage installation (browser mode)"
+  [browser]="Skipping the browser kiosk (AppImage mode)"
+  [autologin]="Skipping autologin and autostart (--skip-autologin)"
+  [firewall]="Skipping firewall configuration (--skip-firewall)"
+)
+
+declare -A STEP_USAGE=(
+  [kernel]="Do not add the linux-surface repo or install the kernel (for an already-converted machine)"
+  [mok]="Do not enroll the linux-surface Secure Boot key"
+  [autologin]="Do not configure the display manager autologin or the autostart entry"
+  [firewall]="Do not open the companion web app port (TCP $COMPANION_PORT)"
+)
+
+declare -A STEP_RUN=(
+  [kernel]=run_kernel_step [mok]=enroll_mok [payload]=install_appimage
+  [browser]=install_browser_kiosk [autologin]=install_kiosk_session
+  [firewall]=configure_firewall
+)
+
+# Whether a step runs. One gate, read by preflight and main alike, so a check and
+# the step it gates cannot disagree about whether something will happen.
 step_enabled() {
-  case "$1" in
-    kernel) [ "$WITH_KERNEL" -eq 1 ] ;;
-    mok) [ "$WITH_KERNEL" -eq 1 ] && [ "$WITH_MOK" -eq 1 ] ;;
-    payload) payload_mode_is appimage ;;
-    browser) payload_mode_is browser ;;
-    autologin) [ "$WITH_AUTOLOGIN" -eq 1 ] ;;
-    firewall) [ "$WITH_FIREWALL" -eq 1 ] ;;
-    *) die "unknown step '$1'" ;;
+  local step="$1" state mode needs
+  case " $STEP_ORDER " in
+    *" $step "*) : ;;
+    *) die "unknown step '$step'" ;;
   esac
+  state="${STEP_STATE[$step]:-}"
+  if [ -n "$state" ] && [ "${!state}" -eq 0 ]; then
+    return 1
+  fi
+  mode="${STEP_MODE[$step]:-}"
+  if [ -n "$mode" ] && ! payload_mode_is "$mode"; then
+    return 1
+  fi
+  needs="${STEP_NEEDS[$step]:-}"
+  if [ -n "$needs" ] && ! step_enabled "$needs"; then
+    return 1
+  fi
+  return 0
+}
+
+# Why a step does not run, in the terms the table records: the step it depends
+# on, or the mode that selects it, or the flag the operator passed.
+step_skip_line() {
+  local step="$1" needs
+  needs="${STEP_NEEDS[$step]:-}"
+  if [ -n "$needs" ] && ! step_enabled "$needs"; then
+    printf 'Skipping %s (%s step is off)' "$step" "$needs"
+    return 0
+  fi
+  printf '%s' "${STEP_SKIP[$step]:-}"
+}
+
+# The step a --skip-* flag turns off, so parse_args carries no copy of the flag
+# vocabulary and an unknown --skip-* is refused like any other unknown option.
+step_for_flag() {
+  local flag="$1" step
+  for step in $STEP_ORDER; do
+    if [ -n "${STEP_FLAG[$step]:-}" ] && [ "${STEP_FLAG[$step]}" = "$flag" ]; then
+      printf '%s' "$step"
+      return 0
+    fi
+  done
+}
+
+# A row with no procedure, no skip line, a state that is not declared or a flag
+# with no help text would make main log nothing or fail at the last moment, so
+# the table proves itself before the run starts, as the check table does.
+require_step_table() {
+  local step state missing=""
+  for step in $STEP_ORDER; do
+    declare -F "${STEP_RUN[$step]:-}" >/dev/null 2>&1 \
+      || missing="$missing STEP_RUN[$step]=${STEP_RUN[$step]:-}"
+    [ -n "${STEP_SKIP[$step]:-}" ] || missing="$missing STEP_SKIP[$step]"
+    state="${STEP_STATE[$step]:-}"
+    [ -z "$state" ] || declare -p "$state" >/dev/null 2>&1 || missing="$missing $state"
+    [ -z "${STEP_FLAG[$step]:-}" ] || [ -n "${STEP_USAGE[$step]:-}" ] \
+      || missing="$missing STEP_USAGE[$step]"
+  done
+  [ -z "$missing" ] || die "the step table is incomplete; missing:$missing"
 }
 
 # A check with no judge, no dry-run policy, or a judge with no row would put a
@@ -837,6 +934,7 @@ preflight() {
 }
 
 usage() {
+  local step flag
   cat <<EOF
 Usage: sudo ./$SCRIPT_NAME (--appimage <url> | --appimage-repo <owner/repo> | --kiosk-url <url>) [options]
 
@@ -847,10 +945,14 @@ Payload (exactly one):
 
 Options:
   --kiosk-user <name>     Autologin account (default: kiosk, created if missing)
-  --skip-kernel           Do not add the linux-surface repo or install the kernel (for an already-converted machine)
-  --skip-mok              Do not enroll the linux-surface Secure Boot key
-  --skip-autologin        Do not configure the display manager autologin or the autostart entry
-  --skip-firewall         Do not open the companion web app port (TCP 8420)
+EOF
+  # One line per step that has a flag, in the step table's order.
+  for step in $STEP_ORDER; do
+    flag="${STEP_FLAG[$step]:-}"
+    [ -n "$flag" ] || continue
+    printf '  %-23s %s\n' "$flag" "${STEP_USAGE[$step]}"
+  done
+  cat <<EOF
   --dry-run, -n           Print the plan (one tab-separated record per action) without modifying the system
   --plan-fail <word>      In a dry run, fail any planned step whose argv or write destination contains <word> (repeatable; also OSL_PLAN_FAIL)
   -h, --help              Show this help
@@ -858,6 +960,7 @@ EOF
 }
 
 parse_args() {
+  local step
   while [ $# -gt 0 ]; do
     case "$1" in
       --appimage)
@@ -880,20 +983,15 @@ parse_args() {
         KIOSK_USER="$2"
         shift 2
         ;;
-      --skip-kernel)
-        WITH_KERNEL=0
-        shift
-        ;;
-      --skip-mok)
-        WITH_MOK=0
-        shift
-        ;;
-      --skip-autologin)
-        WITH_AUTOLOGIN=0
-        shift
-        ;;
-      --skip-firewall)
-        WITH_FIREWALL=0
+      --skip-*)
+        # One arm for every gated step: the table says which state the flag
+        # clears, so a new step needs no line here.
+        step="$(step_for_flag "$1")"
+        if [ -z "$step" ]; then
+          usage >&2
+          die "unknown option: $1"
+        fi
+        printf -v "${STEP_STATE[$step]}" '%s' 0
         shift
         ;;
       --dry-run|-n)
@@ -1060,39 +1158,31 @@ install_browser_kiosk() {
 }
 
 
+# The kernel step is the only one a port performs in two procedures: the
+# repository has to exist before the packages can be installed from it.
+run_kernel_step() {
+  adapter_add_surface_repo
+  adapter_install_surface_kernel
+}
+
 main() {
+  local step
   parse_args "$@"
   require_adapter_contract
   require_check_table
+  require_step_table
   preflight
   require_root
   detect_distro
-  if step_enabled kernel; then
-    adapter_add_surface_repo
-    adapter_install_surface_kernel
-    if step_enabled mok; then
-      enroll_mok
+  # The run is the step table, in order: the row that says whether a step runs is
+  # the same row that says how to perform it and what a skipped one logs.
+  for step in $STEP_ORDER; do
+    if step_enabled "$step"; then
+      "${STEP_RUN[$step]}"
     else
-      log "Skipping Secure Boot key enrollment (--skip-mok)"
+      log "$(step_skip_line "$step")"
     fi
-  else
-    log "Skipping kernel installation (--skip-kernel)"
-  fi
-  if step_enabled browser; then
-    install_browser_kiosk
-  else
-    install_appimage
-  fi
-  if step_enabled autologin; then
-    install_kiosk_session
-  else
-    log "Skipping autologin and autostart (--skip-autologin)"
-  fi
-  if step_enabled firewall; then
-    configure_firewall
-  else
-    log "Skipping firewall configuration (--skip-firewall)"
-  fi
+  done
   log "Done. Reboot to activate the surface kernel and start the kiosk."
   log "After reboot, verify the kernel with: uname -r   (output must contain 'surface')"
 }

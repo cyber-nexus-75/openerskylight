@@ -338,6 +338,45 @@ case_check_table_guard() {
   assert_not_planned "check${TAB}" 'the run reported checks with a broken check table'
 }
 
+case_step_table_is_the_only_home() {
+  # A step's row holds its gate, its skip line and its help text. The skip line
+  # follows the reason, so a step that is off because another step is off says
+  # so instead of naming a flag the operator never passed.
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --skip-kernel
+  assert_ok
+  assert_contains "Skipping mok (kernel step is off)" \
+    'the MOK skip line vanished when the kernel step was the reason'
+  assert_lacks "Skipping Secure Boot key enrollment (--skip-mok)" \
+    'the run named a flag the operator did not pass'
+  assert_lacks "Skipping firewall configuration" 'a step that runs was reported as skipped'
+}
+
+case_step_table_drives_usage() {
+  capture_linux -h
+  assert_ok
+  local flag count
+  for flag in --skip-kernel --skip-mok --skip-autologin --skip-firewall; do
+    count="$(printf '%s\n' "$out" | grep -c -- "^  $flag ")"
+    if [ "$count" -eq 1 ]; then pass; else fail "$flag appears $count time(s) in --help"; fi
+  done
+  assert_lacks "--skip-payload" 'the help invented a flag for a mode-selected step'
+  assert_lacks "--skip-browser" 'the help invented a flag for a mode-selected step'
+}
+
+case_step_table_guard() {
+  # A row whose procedure does not exist would make main fail at the last moment,
+  # after the kernel and the payload are installed.
+  local tmp
+  tmp="$(mktemp -d)"
+  cp -r src build.sh "$tmp"/
+  sed -i 's/\[kernel\]=run_kernel_step /[kernel]=run_kernel_step_gone /' "$tmp/src/flow.sh"
+  ( cd "$tmp" && bash build.sh >/dev/null )
+  capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  rm -rf "$tmp"
+  assert_died "run_kernel_step_gone" 'a step row with no procedure was accepted'
+  assert_not_planned "check${TAB}" 'the run reported checks with a broken step table'
+}
+
 case_fact_store() {
   capture bash -c '
     source setup-linux.sh
