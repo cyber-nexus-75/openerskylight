@@ -84,6 +84,86 @@ WITH_AUTOLOGIN=1
 WITH_FIREWALL=1
 DRY_RUN=0
 
+# ── The check table ─────────────────────────────────────────────────────
+# A preflight report is a list of named checks, one plan record each. A check
+# is written down once: the label the record prints, the step whose gate
+# decides whether it runs at all, how it behaves in a dry run, and the remedy a
+# failure prints. The verdict is judge_<label>, which reads the facts it needs
+# and prints "<status><TAB><detail>" — a pure reader of the store, so a test can
+# exercise a check without running a preflight. require_check_table proves the
+# three agree before the run starts.
+CHECK_LABELS="distro package-manager curl x11-session display-manager surface-repo secure-boot disk-boot disk-payload payload kiosk-url firewall kiosk-user"
+
+# target: the machine the kiosk will run on, and a --dry-run often runs
+# somewhere else (a CI runner, a laptop), so a failure there is reported as a
+# warning. local: a truth about this machine either way, so it stays fatal.
+declare -A CHECK_DRY=(
+  [distro]=local [package-manager]=local [curl]=local
+  [x11-session]=target [display-manager]=target [surface-repo]=local
+  [secure-boot]=local [disk-boot]=target [disk-payload]=target
+  [payload]=target [kiosk-url]=target [firewall]=local [kiosk-user]=local
+)
+
+# The step whose gate decides whether the check runs (see step_enabled). Empty
+# means the check runs on every machine, in every mode.
+declare -A CHECK_NEEDS=(
+  [distro]="" [package-manager]="" [curl]=""
+  [x11-session]=autologin [display-manager]=autologin [surface-repo]=kernel
+  [secure-boot]="" [disk-boot]=kernel [disk-payload]=payload
+  [payload]=payload [kiosk-url]=browser [firewall]=firewall [kiosk-user]=""
+)
+
+# What a failure tells the operator to do. Only the checks a judge can fail
+# need an entry: secure-boot, firewall and kiosk-user report ok or warn and
+# never fail, so a remedy for them would be text nothing can print.
+declare -A CHECK_REMEDY=(
+  [distro]="the ports target Debian 13+ / Ubuntu 22.04+ and CachyOS / Arch; the package-manager check is the real blocker"
+  [package-manager]="install apt-get (Debian port) or pacman (Arch port), or run the port that matches this machine"
+  [curl]="install curl (apt-get install curl, or pacman -S curl) and rerun"
+  [x11-session]="install an X11 session, e.g. xfce4-session, and rerun"
+  [display-manager]="install one of: ${ADAPTER_AUTOLOGIN_MANAGERS:-lightdm}"
+  [surface-repo]="the linux-surface mirror did not answer; check the network and rerun"
+  [disk-boot]="/boot needs at least $DISK_BOOT_MIN_MB MB free for the surface kernel"
+  [disk-payload]="free at least $DISK_PAYLOAD_MIN_MB MB for the AppImage"
+  [payload]="pass --appimage <url> with a release asset, or publish an .AppImage release in the repo"
+  [kiosk-url]="the kiosk URL did not answer; check the server is running and the address is reachable"
+)
+
+check_remedy() { printf '%s' "${CHECK_REMEDY[$1]:-see the README}"; }
+
+# Whether a step runs in this mode. This is the only place a mode flag is read.
+step_enabled() {
+  case "$1" in
+    kernel) [ "$WITH_KERNEL" -eq 1 ] ;;
+    mok) [ "$WITH_KERNEL" -eq 1 ] && [ "$WITH_MOK" -eq 1 ] ;;
+    payload) [ -z "$KIOSK_URL" ] ;;
+    browser) [ -n "$KIOSK_URL" ] ;;
+    autologin) [ "$WITH_AUTOLOGIN" -eq 1 ] ;;
+    firewall) [ "$WITH_FIREWALL" -eq 1 ] ;;
+    *) die "unknown step '$1'" ;;
+  esac
+}
+
+# A check with no judge, no dry-run policy, or a judge with no row would put a
+# record in the plan that means nothing, so the run stops before preflight.
+require_check_table() {
+  local label missing="" name
+  for label in $CHECK_LABELS; do
+    name="judge_${label//-/_}"
+    declare -F "$name" >/dev/null 2>&1 || missing="$missing $name"
+    [ -n "${CHECK_DRY[$label]:-}" ] || missing="$missing CHECK_DRY[$label]"
+  done
+  for name in $(compgen -A function | grep '^judge_' | tr '\n' ' '); do
+    label="${name#judge_}"
+    label="${label//_/-}"
+    case " $CHECK_LABELS " in
+      *" $label "*) : ;;
+      *) missing="$missing $name (no row)" ;;
+    esac
+  done
+  [ -z "$missing" ] || die "the check table is incomplete; missing:$missing"
+}
+
 log() { printf '[%s] %s\n' "$SCRIPT_NAME" "$*"; }
 
 die() { printf '[%s] ERROR: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 1; }
@@ -166,37 +246,158 @@ append_file() {
   fi
 }
 
-# Preflight policy. Target-shape facts describe the machine the kiosk will run
-# on; a --dry-run often runs somewhere else (a CI runner, a laptop), so they
-# are reported there but never fatal. Toolchain facts are local truths in
-# either mode and stay fatal.
-target_shape_fact() {
-  case "$1" in
-    x11-session|display-manager|payload|kiosk-url|disk-boot|disk-payload) return 0 ;;
-    *) return 1 ;;
+# One verdict per row of the check table, in the same order: "<status><TAB>
+# <detail>". A judge only reads facts, so the decision for a check can be
+# tested on its own, without a machine and without a plan.
+judge_distro() {
+  case "$(fact distro_support)" in
+    supported) printf 'ok\t%s' "$(fact distro_name)" ;;
+    derivative) printf 'warn\t%s (derivative; this port assumes its tooling)' "$(fact distro_name)" ;;
+    *) printf 'warn\t%s (unrecognised; the toolchain checks below are the blocker)' "$(fact distro_name)" ;;
   esac
 }
 
-check_remedy() {
-  case "$1" in
-    distro) printf 'the ports target Debian 13+ / Ubuntu 22.04+ and CachyOS / Arch; the package-manager check is the real blocker' ;;
-    package-manager) printf 'install apt-get (Debian port) or pacman (Arch port), or run the port that matches this machine' ;;
-    curl) printf 'install curl (apt-get install curl, or pacman -S curl) and rerun' ;;
-    x11-session) printf 'install an X11 session, e.g. xfce4-session or plasma-x11-session, and rerun' ;;
-    display-manager) printf 'install one of: %s' "${ADAPTER_AUTOLOGIN_MANAGERS:-lightdm}" ;;
-    surface-repo) printf 'the linux-surface mirror did not answer; check the network and rerun' ;;
-    payload) printf 'pass --appimage <url> with a release asset, or publish an .AppImage release in the repo' ;;
-    kiosk-url) printf 'the kiosk URL did not answer; check the server is running and the address is reachable' ;;
-    disk-boot) printf '/boot needs at least %s MB free for the surface kernel' "$DISK_BOOT_MIN_MB" ;;
-    disk-payload) printf 'free at least %s MB for the AppImage' "$DISK_PAYLOAD_MIN_MB" ;;
-    firewall) printf 'install ufw or firewalld if you want the companion port opened' ;;
-    *) printf 'see the README' ;;
+judge_package_manager() {
+  local pm
+  pm="$(fact package_manager)"
+  if [ -n "$pm" ]; then
+    printf 'ok\t%s' "$pm"
+  else
+    printf 'fail\tno package manager found'
+  fi
+}
+
+judge_curl() {
+  local bin
+  bin="$(fact curl)"
+  if [ -n "$bin" ]; then
+    printf 'ok\t%s' "$bin"
+  else
+    printf 'fail\tcurl not found; the surface key and the payload are fetched with it'
+  fi
+}
+
+judge_x11_session() {
+  local session
+  session="$(fact x11_session)"
+  if [ -n "$session" ]; then
+    printf 'ok\t%s' "$session"
+  else
+    printf 'fail\tno X11 session in %s' "${XSESSIONS_DIR:-/usr/share/xsessions}"
+  fi
+}
+
+judge_display_manager() {
+  local dm
+  dm="$(fact display_manager)"
+  if [ -z "$dm" ]; then
+    printf 'fail\tno display manager found'
+    return 0
+  fi
+  case " ${ADAPTER_AUTOLOGIN_MANAGERS:-} " in
+    *" $dm "*) printf 'ok\t%s' "$dm" ;;
+    *) printf 'fail\t%s found; this port configures %s' "$dm" "${ADAPTER_AUTOLOGIN_MANAGERS:-none}" ;;
   esac
 }
 
-check() {
-  local fact="$1" status="$2" detail="${3:-}" label
-  if [ "$status" = fail ] && [ "$DRY_RUN" -eq 1 ] && target_shape_fact "$fact"; then
+judge_surface_repo() {
+  case "$(fact surface_repo)" in
+    reachable) printf 'ok\tmirror answered' ;;
+    *) printf 'warn\tthe linux-surface mirror did not answer' ;;
+  esac
+}
+
+judge_secure_boot() {
+  case "$(fact secure_boot)" in
+    enabled) printf 'ok\tenabled' ;;
+    disabled) printf 'ok\tdisabled' ;;
+    *) printf 'warn\tunreadable (no efivars); verify after reboot' ;;
+  esac
+}
+
+judge_disk_boot() {
+  local mb
+  mb="$(fact disk_boot_mb)"
+  if [ -z "$mb" ]; then
+    printf 'warn\tcould not measure free space on /boot'
+  elif [ "$mb" -ge "$DISK_BOOT_MIN_MB" ]; then
+    printf 'ok\t%s MB free' "$mb"
+  else
+    printf 'fail\t%s MB free, need %s MB' "$mb" "$DISK_BOOT_MIN_MB"
+  fi
+}
+
+judge_disk_payload() {
+  local mb
+  mb="$(fact disk_payload_mb)"
+  if [ -z "$mb" ]; then
+    printf 'warn\tcould not measure free space for the payload'
+  elif [ "$mb" -ge "$DISK_PAYLOAD_MIN_MB" ]; then
+    printf 'ok\t%s MB free' "$mb"
+  else
+    printf 'fail\t%s MB free, need %s MB' "$mb" "$DISK_PAYLOAD_MIN_MB"
+  fi
+}
+
+judge_payload() {
+  case "$(fact payload)" in
+    ready) printf 'ok\t%s' "$(fact payload_url)" ;;
+    unresolved) printf 'fail\tno .AppImage asset in the latest release of %s' "${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}" ;;
+    unknown) printf 'warn\tnot checked (curl missing)' ;;
+    *) printf 'ok\texplicit --appimage URL' ;;
+  esac
+}
+
+judge_kiosk_url() {
+  local origin
+  origin="$(fact kiosk_url_origin)"
+  case "$(fact kiosk_url)" in
+    reachable) printf 'ok\t%s answered' "${origin:-the server}" ;;
+    unknown) printf 'warn\tnot checked (could not derive a probe endpoint)' ;;
+    *) printf 'warn\t%s did not answer' "${origin:-the server}" ;;
+  esac
+}
+
+judge_firewall() {
+  local fw
+  fw="$(fact firewall)"
+  if [ "$fw" = "none" ]; then
+    printf 'warn\tno ufw or firewalld; nothing to open for TCP %s' "$COMPANION_PORT"
+  else
+    printf 'ok\t%s' "$fw"
+  fi
+}
+
+judge_kiosk_user() {
+  if ! step_enabled autologin; then
+    printf 'ok\t%s (not used with --skip-autologin)' "$KIOSK_USER"
+    return 0
+  fi
+  case "$(fact kiosk_user)" in
+    exists) printf 'ok\t%s (existing account)' "$KIOSK_USER" ;;
+    *) printf 'ok\t%s (will be created)' "$KIOSK_USER" ;;
+  esac
+}
+
+# One check record: the verdict from the judge, the dry-run policy and the
+# wording from the table. A caller decides nothing, so there is no third status
+# for it to get wrong.
+report_check() {
+  local label="$1" needs record status detail policy
+  needs="${CHECK_NEEDS[$label]:-}"
+  if [ -n "$needs" ] && ! step_enabled "$needs"; then
+    log "  skip  $label ($needs step is off)"
+    return 0
+  fi
+  record="$("judge_${label//-/_}")"
+  status="${record%%$'\t'*}"
+  if [ "$status" = "$record" ]; then
+    detail=""
+  else
+    detail="${record#*$'\t'}"
+  fi
+  policy="${CHECK_DRY[$label]}"
+  if [ "$status" = "fail" ] && [ "$DRY_RUN" -eq 1 ] && [ "$policy" = "target" ]; then
     status="warn"
     detail="$detail (dry-run: not fatal on this machine)"
   fi
@@ -204,23 +405,22 @@ check() {
     warn) CHECK_WARNINGS=$((CHECK_WARNINGS + 1)) ;;
     fail)
       CHECK_FAILURES=$((CHECK_FAILURES + 1))
-      CHECK_FAILED_FACTS="$CHECK_FAILED_FACTS $fact"
+      CHECK_FAILED_FACTS="$CHECK_FAILED_FACTS $label"
       ;;
   esac
   if [ "$DRY_RUN" -eq 1 ]; then
     if [ -n "$detail" ]; then
-      plan check "$status" "$fact" "$detail"
+      plan check "$status" "$label" "$detail"
     else
-      plan check "$status" "$fact"
+      plan check "$status" "$label"
     fi
     return 0
   fi
   case "$status" in
-    ok) label="ok  " ;;
-    warn) label="warn" ;;
-    *) label="FAIL" ;;
+    ok) log "  ok    $label${detail:+: $detail}" ;;
+    warn) log "  warn  $label${detail:+: $detail}" ;;
+    *) log "  FAIL  $label${detail:+: $detail}" ;;
   esac
-  log "  $label  $fact${detail:+: $detail}"
 }
 
 # An HTTP response of any code means the host answered; 000 means it did not.
@@ -431,17 +631,13 @@ probe_kiosk_user() {
 
 # Every fact is gathered here, before the first side effect, so a run reports
 # all of its problems at once instead of one per attempt.
-preflight() {
-  local distro_name distro_support package_manager curl_bin x11_session display_manager
-  local surface_repo secure_boot disk_boot_mb disk_payload_mb payload payload_url
-  local kiosk_state kiosk_origin firewall kiosk_user failed
-  log "Preflight: checking this machine before changing anything"
+probe_all() {
   probe_curl
   probe_distro
   probe_package_manager
   probe_x11_session
   probe_display_manager
-  if [ "$WITH_KERNEL" -eq 1 ]; then
+  if step_enabled kernel; then
     probe_surface_repo
   fi
   probe_secure_boot
@@ -450,132 +646,15 @@ preflight() {
   probe_kiosk_url
   probe_firewall
   probe_kiosk_user
+}
 
-  distro_name="$(fact distro_name)"
-  distro_support="$(fact distro_support)"
-  package_manager="$(fact package_manager)"
-  curl_bin="$(fact curl)"
-  x11_session="$(fact x11_session)"
-  display_manager="$(fact display_manager)"
-  surface_repo="$(fact surface_repo)"
-  secure_boot="$(fact secure_boot)"
-  disk_boot_mb="$(fact disk_boot_mb)"
-  disk_payload_mb="$(fact disk_payload_mb)"
-  payload="$(fact payload)"
-  payload_url="$(fact payload_url)"
-  kiosk_state="$(fact kiosk_url)"
-  kiosk_origin="$(fact kiosk_url_origin)"
-  firewall="$(fact firewall)"
-  kiosk_user="$(fact kiosk_user)"
-
-  case "$distro_support" in
-    supported) check distro ok "$distro_name" ;;
-    derivative) check distro warn "$distro_name (derivative; this port assumes its tooling)" ;;
-    *) check distro warn "$distro_name (unrecognised; the toolchain checks below are the blocker)" ;;
-  esac
-
-  if [ -n "$package_manager" ]; then
-    check package-manager ok "$package_manager"
-  else
-    check package-manager fail "no package manager found"
-  fi
-
-  if [ -n "$curl_bin" ]; then
-    check curl ok "$curl_bin"
-  else
-    check curl fail "curl not found; the surface key and the payload are fetched with it"
-  fi
-
-  if [ "$WITH_AUTOLOGIN" -eq 1 ]; then
-    if [ -n "$x11_session" ]; then
-      check x11-session ok "$x11_session"
-    else
-      check x11-session fail "no X11 session in ${XSESSIONS_DIR:-/usr/share/xsessions}"
-    fi
-    if [ -z "$display_manager" ]; then
-      check display-manager fail "no display manager found"
-    else
-      case " ${ADAPTER_AUTOLOGIN_MANAGERS:-} " in
-        *" $display_manager "*)
-          check display-manager ok "$display_manager"
-          ;;
-        *)
-          check display-manager fail "$display_manager found; this port configures ${ADAPTER_AUTOLOGIN_MANAGERS:-none}"
-          ;;
-      esac
-    fi
-  fi
-
-  if [ "$WITH_KERNEL" -eq 0 ]; then
-    log "Kernel installation skipped; not checking the linux-surface mirror"
-  else
-    case "$surface_repo" in
-      reachable) check surface-repo ok "mirror answered" ;;
-      *) check surface-repo warn "the linux-surface mirror did not answer" ;;
-    esac
-  fi
-
-  case "$secure_boot" in
-    enabled) check secure-boot ok "enabled" ;;
-    disabled) check secure-boot ok "disabled" ;;
-    *) check secure-boot warn "unreadable (no efivars); verify after reboot" ;;
-  esac
-
-  if [ "$WITH_KERNEL" -eq 1 ]; then
-    if [ -z "$disk_boot_mb" ]; then
-      check disk-boot warn "could not measure free space on /boot"
-    elif [ "$disk_boot_mb" -ge "$DISK_BOOT_MIN_MB" ]; then
-      check disk-boot ok "${disk_boot_mb} MB free"
-    else
-      check disk-boot fail "${disk_boot_mb} MB free, need ${DISK_BOOT_MIN_MB} MB"
-    fi
-  fi
-  if [ -z "$KIOSK_URL" ]; then
-    if [ -z "$disk_payload_mb" ]; then
-      check disk-payload warn "could not measure free space for the payload"
-    elif [ "$disk_payload_mb" -ge "$DISK_PAYLOAD_MIN_MB" ]; then
-      check disk-payload ok "${disk_payload_mb} MB free"
-    else
-      check disk-payload fail "${disk_payload_mb} MB free, need ${DISK_PAYLOAD_MIN_MB} MB"
-    fi
-  fi
-
-  if [ -z "$KIOSK_URL" ]; then
-    case "$payload" in
-      ready) check payload ok "$payload_url" ;;
-      unresolved)
-        check payload fail "no .AppImage asset in the latest release of ${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}"
-        ;;
-      unknown) check payload warn "not checked (curl missing)" ;;
-      *) check payload ok "explicit --appimage URL" ;;
-    esac
-  fi
-
-  if [ -n "$KIOSK_URL" ]; then
-    case "$kiosk_state" in
-      reachable) check kiosk-url ok "${kiosk_origin:-the server} answered" ;;
-      unknown) check kiosk-url warn "not checked (could not derive a probe endpoint)" ;;
-      *) check kiosk-url warn "${kiosk_origin:-the server} did not answer" ;;
-    esac
-  fi
-
-  if [ "$WITH_FIREWALL" -eq 0 ]; then
-    log "Firewall configuration skipped; not checking for ufw or firewalld"
-  elif [ "$firewall" = "none" ]; then
-    check firewall warn "no ufw or firewalld; nothing to open for TCP $COMPANION_PORT"
-  else
-    check firewall ok "$firewall"
-  fi
-
-  if [ "$WITH_AUTOLOGIN" -eq 0 ]; then
-    check kiosk-user ok "$KIOSK_USER (not used with --skip-autologin)"
-  else
-    case "$kiosk_user" in
-      exists) check kiosk-user ok "$KIOSK_USER (existing account)" ;;
-      *) check kiosk-user ok "$KIOSK_USER (will be created)" ;;
-    esac
-  fi
-
+preflight() {
+  local label failed
+  log "Preflight: checking this machine before changing anything"
+  probe_all
+  for label in $CHECK_LABELS; do
+    report_check "$label"
+  done
   log "Preflight: ${CHECK_WARNINGS} warning(s), ${CHECK_FAILURES} failure(s)"
   if [ "$CHECK_FAILURES" -gt 0 ]; then
     for failed in $CHECK_FAILED_FACTS; do
@@ -962,6 +1041,7 @@ EOF
 main() {
   parse_args "$@"
   require_adapter_contract
+  require_check_table
   preflight
   require_root
   detect_distro
