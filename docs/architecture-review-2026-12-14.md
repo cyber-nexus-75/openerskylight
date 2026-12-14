@@ -218,9 +218,11 @@ assembles in one place.
 - `install_browser_kiosk` and `detect_distro` are pass-throughs;
   `judge_kiosk_user` is the only judge that reads a mode instead of the store;
   `run`'s `--` guard has zero call sites.
-- Two load-bearing rules live in comments — *never invent a session name* and
-  *one writer per Fact* — with no ADR to protect them from a later review
-  re-suggesting the opposite.
+- Two load-bearing rules lived in comments — *never invent a session name* and
+  *one writer per Fact* — and are now recorded as
+  [ADR-0001](adr/0001-display-manager-is-the-active-one.md) and
+  [ADR-0002](adr/0002-a-plan-never-invents-a-value.md), so a later review does not
+  re-suggest the opposite.
 
 ## Notes for the next pass
 
