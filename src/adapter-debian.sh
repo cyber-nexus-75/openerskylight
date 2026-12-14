@@ -14,6 +14,7 @@ ADAPTER_PACKAGE_MANAGER="apt-get"
 ADAPTER_SURFACE_REPO_URL="https://pkg.surfacelinux.com/debian/dists/release/"
 ADAPTER_SURFACE_PACKAGES=(linux-image-surface linux-headers-surface libwacom-surface iptsd)
 ADAPTER_BROWSER_PACKAGES=(chromium chromium-browser)
+ADAPTER_INSTALL_COMMAND=(env DEBIAN_FRONTEND=noninteractive apt-get install -y)
 ADAPTER_APPIMAGE_RUNTIME_PACKAGES=(libfuse2 libfuse2t64)
 ADAPTER_AUTOLOGIN_MANAGERS="lightdm"
 
@@ -26,7 +27,7 @@ SURFACE_APT_LINE="deb [arch=amd64 signed-by=/etc/apt/keyrings/linux-surface.gpg]
 adapter_add_surface_repo() {
   log "Adding the linux-surface apt repository"
   run apt-get update -qq
-  adapter_install_package curl gnupg
+  install_packages fatal curl gnupg
   run mkdir -p "$APT_KEYRING_DIR"
   run chmod 755 "$APT_KEYRING_DIR"
   run curl -fsSL "$SURFACE_KEY_URL" -o "$SURFACE_KEY_TMP"
@@ -41,13 +42,10 @@ EOF
 
 adapter_install_surface_kernel() {
   log "Installing linux-surface kernel and iptsd"
-  adapter_install_package "${ADAPTER_SURFACE_PACKAGES[@]}"
+  install_packages fatal "${ADAPTER_SURFACE_PACKAGES[@]}"
   log "Kernel installed; it becomes active at the next reboot"
 }
 
-adapter_install_package() {
-  run env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
-}
 
 adapter_mok_notice() {
   local password

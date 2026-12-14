@@ -14,6 +14,7 @@ ADAPTER_PACKAGE_MANAGER="pacman"
 ADAPTER_SURFACE_REPO_URL="https://pkg.surfacelinux.com/arch/"
 ADAPTER_SURFACE_PACKAGES=(linux-surface linux-surface-headers iptsd intel-microcode linux-firmware-marvell)
 ADAPTER_BROWSER_PACKAGES=(chromium)
+ADAPTER_INSTALL_COMMAND=(pacman -S --needed --noconfirm)
 ADAPTER_APPIMAGE_RUNTIME_PACKAGES=(fuse2)
 # SDDM first: it is what a CachyOS install brings, and the probe prefers it.
 ADAPTER_AUTOLOGIN_MANAGERS="sddm lightdm"
@@ -46,15 +47,13 @@ EOF
 adapter_install_surface_kernel() {
   log "Syncing and upgrading the system, then installing linux-surface kernel and iptsd"
   run pacman -Syu --noconfirm
-  run pacman -S --needed --noconfirm "${ADAPTER_SURFACE_PACKAGES[@]}"
+  install_packages fatal "${ADAPTER_SURFACE_PACKAGES[@]}"
   log "Camera firmware (best effort; Intel camera models):"
-  run pacman -S --needed --noconfirm linux-firmware-intel \
-    || log "warning: linux-firmware-intel not available; camera firmware skipped"
+  run warn pacman -S --needed --noconfirm linux-firmware-intel
   # libwacom-surface lives in the AUR. AUR helpers must not run as root.
   if [ -n "${SUDO_USER:-}" ] && command -v paru >/dev/null 2>&1; then
     log "Installing libwacom-surface from the AUR (paru, as user '$SUDO_USER')"
-    run sudo -u "$SUDO_USER" -- paru -S --needed --noconfirm libwacom-surface \
-      || log "warning: libwacom-surface install failed; touch/pen still work via iptsd"
+    run warn sudo -u "$SUDO_USER" -- paru -S --needed --noconfirm libwacom-surface
   else
     log "warning: paru not found or not run through sudo; libwacom-surface (AUR) skipped"
   fi
@@ -64,21 +63,16 @@ adapter_install_surface_kernel() {
 adapter_refresh_bootloader() {
   if command -v grub-mkconfig >/dev/null 2>&1 && [ -e /boot/grub/grub.cfg ]; then
     log "Regenerating GRUB configuration"
-    run grub-mkconfig -o /boot/grub/grub.cfg \
-      || log "warning: grub-mkconfig failed; verify the linux-surface entry in the boot menu"
+    run warn grub-mkconfig -o /boot/grub/grub.cfg
   elif command -v limine-update >/dev/null 2>&1; then
     log "Regenerating Limine entries (limine-update)"
-    run limine-update \
-      || log "warning: limine-update failed; verify /boot/limine.conf lists the linux-surface kernel"
+    run warn limine-update
   else
     log "No GRUB/Limine config found; assuming systemd-boot or automatic entries"
     log "Verify at the boot menu that the linux-surface kernel is listed and selected"
   fi
 }
 
-adapter_install_package() {
-  run pacman -S --needed --noconfirm "$@"
-}
 
 adapter_mok_notice() {
   log "IMPORTANT: at the next reboot, the blue MOK Manager asks you to enroll the linux-surface key."

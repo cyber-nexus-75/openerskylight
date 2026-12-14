@@ -1,4 +1,9 @@
 # shellcheck shell=bash
+#
+# The flow carries its own shell flags: a sourced test and the published script
+# must fail the same way, so this is not the generator's business.
+set -euo pipefail
+
 # Shared bring-up flow, concatenated after a port adapter by build.sh.
 #
 # The flow probes the machine, plans, and performs the bring-up. The adapter is
@@ -14,11 +19,11 @@
 #   ADAPTER_BROWSER_PACKAGES           browser packages, in order of preference
 #   ADAPTER_APPIMAGE_RUNTIME_PACKAGES  FUSE 2 runtime packages, in order of preference
 #   ADAPTER_AUTOLOGIN_MANAGERS         display managers this port can configure autologin for
+#   ADAPTER_INSTALL_COMMAND            argv that installs packages named after it
 #
 # Procedures: what a port does differently, and cannot be declared.
 #   adapter_add_surface_repo           add the repository and its signing key
 #   adapter_install_surface_kernel     install the kernel, headers and touch support
-#   adapter_install_package            install packages by name
 #   adapter_mok_notice                 tell the operator how Secure Boot enrollment happens
 #
 # Everything below is platform-neutral.
@@ -26,8 +31,8 @@
 # The adapter interface as data. require_adapter_contract checks every name here
 # is defined before the first side effect, so keep it in step with the two
 # halves listed above and with the adapters in src/.
-ADAPTER_CONTRACT_DECLARATIONS="ADAPTER_SUPPORTED_IDS ADAPTER_DERIVATIVE_TOKENS ADAPTER_PACKAGE_MANAGER ADAPTER_SURFACE_REPO_URL ADAPTER_SURFACE_PACKAGES ADAPTER_BROWSER_PACKAGES ADAPTER_APPIMAGE_RUNTIME_PACKAGES ADAPTER_AUTOLOGIN_MANAGERS"
-ADAPTER_CONTRACT_FUNCTIONS="adapter_add_surface_repo adapter_install_surface_kernel adapter_install_package adapter_mok_notice"
+ADAPTER_CONTRACT_DECLARATIONS="ADAPTER_SUPPORTED_IDS ADAPTER_DERIVATIVE_TOKENS ADAPTER_PACKAGE_MANAGER ADAPTER_SURFACE_REPO_URL ADAPTER_SURFACE_PACKAGES ADAPTER_BROWSER_PACKAGES ADAPTER_APPIMAGE_RUNTIME_PACKAGES ADAPTER_AUTOLOGIN_MANAGERS ADAPTER_INSTALL_COMMAND"
+ADAPTER_CONTRACT_FUNCTIONS="adapter_add_surface_repo adapter_install_surface_kernel adapter_mok_notice"
 
 # BASH_SOURCE[0] is this file even when it is sourced, so the prefix names the
 # script rather than the shell that sourced it.
@@ -83,6 +88,7 @@ WITH_MOK=1
 WITH_AUTOLOGIN=1
 WITH_FIREWALL=1
 DRY_RUN=0
+PLAN_FAIL_WORDS="${OSL_PLAN_FAIL:-}"
 
 # ── The check table ─────────────────────────────────────────────────────
 # A preflight report is a list of named checks, one plan record each. A check
@@ -198,6 +204,10 @@ require_adapter_contract() {
   if [ -n "$missing" ]; then
     die "the adapter for this port is incomplete; missing:$missing (edit the adapter in src/, then run build.sh)"
   fi
+  # declare -p is satisfied by an empty array, and an install command with no
+  # words in it would plan a step that installs nothing.
+  [ -n "${ADAPTER_INSTALL_COMMAND[*]:-}" ] \
+    || die "ADAPTER_INSTALL_COMMAND is empty; this port declares no way to install a package"
   for dm in ${ADAPTER_AUTOLOGIN_MANAGERS:-}; do
     case " $AUTOLOGIN_WRITERS " in
       *" $dm "*) : ;;
@@ -231,12 +241,92 @@ plan() {
   printf '\n'
 }
 
+# A side effect, and what happens when it fails. Every step crosses this seam,
+# so the failure rule is one word at the call rather than a `|| log` at each of
+# forty of them:
+#   fatal     the run stops (the default: the bring-up cannot do without it)
+#   warn      log it and carry on (nice-to-have, e.g. camera firmware)
+#   fallback  report the failure to the caller, which has an alternative
+# A dry run cannot fail a step on its own, so --plan-fail <word> fails any step
+# whose argv contains that word: the alternative branch is then planned, which
+# is the only way a test can reach it.
 run() {
+  local policy=fatal
+  case "${1:-}" in
+    fatal|warn|fallback)
+      policy="$1"
+      shift
+      ;;
+  esac
+  if [ "${1:-}" = "--" ]; then
+    shift
+  fi
   if [ "$DRY_RUN" -eq 1 ]; then
+    if plan_fails "$@"; then
+      plan fail "$@"
+      if [ "$policy" = "warn" ]; then
+        log "  warning: $* would fail (continuing)"
+        return 0
+      fi
+      return 1
+    fi
     plan exec "$@"
     return 0
   fi
-  "$@"
+  if "$@"; then
+    return 0
+  fi
+  case "$policy" in
+    warn)
+      log "warning: $* failed (continuing)"
+      return 0
+      ;;
+    fatal) die "step failed: $*" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Does any word of this step appear in --plan-fail? Word-exact, so `libfuse2`
+# fails the install of libfuse2 and nothing else.
+plan_fails() {
+  local word candidate
+  for word in "$@"; do
+    for candidate in $PLAN_FAIL_WORDS; do
+      if [ "$word" = "$candidate" ]; then
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+# Install packages by name with the port's command. The command is the
+# adapter's declaration and the policy is this side's, so a port cannot decide
+# what happens when an install fails.
+install_packages() {
+  local policy=fatal
+  case "${1:-}" in
+    fatal|warn|fallback)
+      policy="$1"
+      shift
+      ;;
+  esac
+  run "$policy" "${ADAPTER_INSTALL_COMMAND[@]}" "$@"
+}
+
+# Try the port's ordered list until one installs, and record which one won as a
+# fact. Ordered preference is the same shape wherever it appears, so it is not
+# a port's business.
+install_first() {
+  local winner="$1" pkg
+  shift
+  for pkg in "$@"; do
+    if install_packages fallback "$pkg"; then
+      record_fact "$winner" "$pkg"
+      return 0
+    fi
+  done
+  return 1
 }
 
 # Write stdin to a file, or just print the content in dry-run mode.
@@ -695,6 +785,7 @@ Options:
   --skip-autologin        Do not configure the display manager autologin or the autostart entry
   --skip-firewall         Do not open the companion web app port (TCP 8420)
   --dry-run, -n           Print the plan (one tab-separated record per action) without modifying the system
+  --plan-fail <word>      In a dry run, fail any planned step whose argv contains <word> (repeatable; also OSL_PLAN_FAIL)
   -h, --help              Show this help
 EOF
 }
@@ -741,6 +832,11 @@ parse_args() {
       --dry-run|-n)
         DRY_RUN=1
         shift
+        ;;
+      --plan-fail)
+        [ $# -ge 2 ] || die "--plan-fail needs a word"
+        PLAN_FAIL_WORDS="${PLAN_FAIL_WORDS:+$PLAN_FAIL_WORDS }$2"
+        shift 2
         ;;
       -h|--help)
         usage
@@ -801,7 +897,7 @@ enroll_mok() {
   case "$(fact secure_boot)" in
     enabled)
       log "Secure Boot is enabled; enrolling the linux-surface signing key"
-      adapter_install_package "$MOK_PACKAGE" \
+      install_packages fallback "$MOK_PACKAGE" \
         || die "could not install $MOK_PACKAGE; disable Secure Boot in the firmware or enroll the key manually"
       adapter_mok_notice
       ;;
@@ -840,14 +936,12 @@ configure_firewall() {
   case "$(fact firewall)" in
     ufw)
       log "Allowing companion web app on TCP $COMPANION_PORT (ufw)"
-      run ufw allow "$COMPANION_PORT/tcp" comment "OpenSkyLight companion" \
-        || log "warning: could not open port $COMPANION_PORT in ufw"
+      run warn ufw allow "$COMPANION_PORT/tcp" comment "OpenSkyLight companion"
       ;;
     firewalld)
       log "Allowing companion web app on TCP $COMPANION_PORT (firewalld)"
-      run firewall-cmd --add-port="$COMPANION_PORT/tcp" \
-        && run firewall-cmd --permanent --add-port="$COMPANION_PORT/tcp" \
-        || log "warning: could not open port $COMPANION_PORT in firewalld"
+      run warn firewall-cmd --add-port="$COMPANION_PORT/tcp"
+      run warn firewall-cmd --permanent --add-port="$COMPANION_PORT/tcp"
       ;;
     *)
       log "No firewall detected; nothing to open for TCP $COMPANION_PORT"
@@ -858,12 +952,10 @@ configure_firewall() {
 # Ordered preference: the first FUSE 2 runtime that installs wins. A dry run
 # cannot fail a step, so the plan shows the port's first choice.
 install_appimage_runtime() {
-  local pkg
-  for pkg in ${ADAPTER_APPIMAGE_RUNTIME_PACKAGES:-}; do
-    if adapter_install_package "$pkg"; then
-      return 0
-    fi
-  done
+  if install_first fuse_runtime "${ADAPTER_APPIMAGE_RUNTIME_PACKAGES[@]}"; then
+    log "FUSE 2 runtime: $(fact fuse_runtime)"
+    return 0
+  fi
   log "warning: no FUSE 2 runtime available; the AppImage may need --appimage-extract-and-run"
   return 0
 }
@@ -881,12 +973,11 @@ install_appimage() {
 # Ordered preference again, and the discovery of the binary is the same on both
 # ports (only the package names differ), so it happens once here.
 install_browser() {
-  local pkg
-  for pkg in ${ADAPTER_BROWSER_PACKAGES:-}; do
-    if adapter_install_package "$pkg"; then
-      break
-    fi
-  done
+  if install_first browser_package "${ADAPTER_BROWSER_PACKAGES[@]}"; then
+    log "Browser package: $(fact browser_package)"
+  else
+    log "warning: no browser package installed from: ${ADAPTER_BROWSER_PACKAGES[*]}"
+  fi
   local binary
   if [ "$DRY_RUN" -eq 1 ]; then
     binary="/usr/bin/chromium"
@@ -933,8 +1024,15 @@ RestartSec=3
 WantedBy=default.target
 EOF
   run chown -R "$KIOSK_USER:$kiosk_group" "/home/$KIOSK_USER/.config"
-  run loginctl enable-linger "$KIOSK_USER"
-  run runuser -u "$KIOSK_USER" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" systemctl --user enable openskylight-kiosk.service
+  # Only these two decide whether the unit will ever start, so only these two
+  # are fallback: anything else failing is this step failing. A unit left behind
+  # after a failed enable would be a second supervisor beside the autostart
+  # entry, so it goes with the failure.
+  if ! run fallback loginctl enable-linger "$KIOSK_USER" \
+    || ! run fallback runuser -u "$KIOSK_USER" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" systemctl --user enable openskylight-kiosk.service; then
+    run rm -f "$unit_dir/openskylight-kiosk.service"
+    return 1
+  fi
 }
 
 # The display manager configuration files are the same file content on every
@@ -988,7 +1086,7 @@ configure_kiosk() {
   if ! id "$KIOSK_USER" >/dev/null 2>&1; then
     log "Creating kiosk user '$KIOSK_USER'"
     run useradd -m -s /bin/bash "$KIOSK_USER"
-    run usermod -aG video,audio,input "$KIOSK_USER" || log "warning: could not add all auxiliary groups"
+    run warn usermod -aG video,audio,input "$KIOSK_USER"
   fi
 
   local exec_line
@@ -1037,7 +1135,7 @@ EOF
   fi
 
   run groupadd -f autologin
-  run usermod -aG autologin "$KIOSK_USER" || log "warning: could not add '$KIOSK_USER' to the autologin group"
+  run warn usermod -aG autologin "$KIOSK_USER"
 }
 
 main() {
