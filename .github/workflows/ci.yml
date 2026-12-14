@@ -188,3 +188,40 @@ jobs:
             || { echo 'FAIL: the Debian port did not report the gdm3 it cannot configure'; exit 1; }
           grep -qF -- "plan${tab}write${tab}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" <<<"$out" \
             || { echo 'FAIL: the Debian port did not plan the display manager it configures'; exit 1; }
+      - name: an incomplete adapter stops the run before the first side effect
+        run: |
+          set -euo pipefail
+          tab=$'\t'
+          tmp="$(mktemp -d)"
+          cp -r src build.sh "$tmp"/
+          # Drop one procedure and one declaration from the Debian adapter.
+          sed -i '/^adapter_install_surface_kernel() {/,/^}/d; /^ADAPTER_SUPPORTED_IDS=/d' "$tmp/src/adapter-debian.sh"
+          ( cd "$tmp" && bash build.sh >/dev/null )
+          set +e
+          out="$(bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/ 2>&1)"
+          rc=$?
+          set -e
+          echo "$out"
+          rm -rf "$tmp"
+          [ "$rc" -ne 0 ] || { echo 'FAIL: an incomplete adapter did not stop the run'; exit 1; }
+          for name in adapter_install_surface_kernel ADAPTER_SUPPORTED_IDS; do
+            grep -qF -- "$name" <<<"$out" || { echo "FAIL: the guard did not name $name"; exit 1; }
+          done
+          if grep -qE "^plan${tab}" <<<"$out"; then
+            echo 'FAIL: the run planned a side effect before the guard fired'; exit 1
+          fi
+      - name: a display manager without a writer is refused, not written blindly
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          cp -r src build.sh "$tmp"/
+          sed -i 's/^ADAPTER_AUTOLOGIN_MANAGERS="lightdm"$/ADAPTER_AUTOLOGIN_MANAGERS="lightdm gdm3"/' "$tmp/src/adapter-debian.sh"
+          ( cd "$tmp" && bash build.sh >/dev/null )
+          set +e
+          out="$(bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/ 2>&1)"
+          rc=$?
+          set -e
+          echo "$out"
+          rm -rf "$tmp"
+          [ "$rc" -ne 0 ] || { echo 'FAIL: a display manager with no writer was accepted'; exit 1; }
+          grep -qF -- "gdm3" <<<"$out" || { echo 'FAIL: the guard did not name the display manager'; exit 1; }
