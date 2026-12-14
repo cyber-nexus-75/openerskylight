@@ -41,6 +41,10 @@ jobs:
 
   smoke:
     runs-on: ubuntu-latest
+    env:
+      # The runner is not the target machine, so target-shape facts come from
+      # fixtures: OS_RELEASE_FILE for the distro, XSESSIONS_DIR for the session.
+      XSESSIONS_DIR: tests/fixtures/xsessions
     steps:
       - uses: actions/checkout@v4
       - name: dry-run smoke test (browser kiosk)
@@ -153,3 +157,34 @@ jobs:
           test ! -e /etc/apt/sources.list.d/linux-surface.list || { echo 'FAIL: apt list written in dry-run'; exit 1; }
           test ! -e /usr/local/bin/openskylight-kiosk || { echo 'FAIL: launcher written in dry-run'; exit 1; }
           test ! -e /etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf || { echo 'FAIL: lightdm conf written in dry-run'; exit 1; }
+      - name: no X11 session plans no autologin, on either port
+        run: |
+          set -euo pipefail
+          tab=$'\t'
+          for port in setup-linux.sh setup-cachyos.sh; do
+            case "$port" in
+              setup-cachyos.sh) envs=(OS_RELEASE_FILE=tests/fixtures/os-release-cachyos "PATH=$PWD/tests/fixtures/bin:$PATH") ;;
+              *) envs=() ;;
+            esac
+            out="$(env XSESSIONS_DIR=tests/fixtures/xsessions-empty "${envs[@]}" bash "$port" -n --kiosk-url http://127.0.0.1:8420/ 2>&1)"
+            echo "--- $port"; echo "$out"
+            if grep -qE "^plan${tab}(write|append)${tab}/etc/(lightdm|sddm)" <<<"$out"; then
+              echo "FAIL: $port planned an autologin conf for a machine with no X11 session"; exit 1
+            fi
+            if ! grep -qE "^plan${tab}check${tab}warn${tab}x11-session${tab}" <<<"$out"; then
+              echo "FAIL: $port did not warn about the missing X11 session"; exit 1
+            fi
+            if grep -qE 'lightdm-xsession|plasma-x11' <<<"$out"; then
+              echo "FAIL: $port invented a session name"; exit 1
+            fi
+          done
+      - name: a display manager the port cannot configure is reported, not hidden
+        run: |
+          set -euo pipefail
+          tab=$'\t'
+          out="$(PATH="$PWD/tests/fixtures/dm-bin:$PATH" bash setup-linux.sh -n --kiosk-url http://127.0.0.1:8420/ 2>&1)"
+          echo "$out"
+          grep -qF -- "plan${tab}check${tab}warn${tab}display-manager${tab}gdm3 found; this port configures lightdm" <<<"$out" \
+            || { echo 'FAIL: the Debian port did not report the gdm3 it cannot configure'; exit 1; }
+          grep -qF -- "plan${tab}write${tab}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" <<<"$out" \
+            || { echo 'FAIL: the Debian port did not plan the display manager it configures'; exit 1; }

@@ -1,22 +1,25 @@
 # shellcheck shell=bash
 # Shared bring-up flow, concatenated after a port adapter by build.sh.
 #
-# The adapter supplies the platform half of the seam in two halves.
+# The flow probes the machine, plans, and performs the bring-up. The adapter is
+# what differs between distributions, in two halves.
 #
-# Probes answer facts and change nothing; each sets one PROBE_* variable:
-#   adapter_probe_distro          PROBE_DISTRO_NAME, PROBE_DISTRO_SUPPORT
-#   adapter_probe_package_manager PROBE_PACKAGE_MANAGER
-#   adapter_probe_x11_session     PROBE_X11_SESSION
-#   adapter_probe_display_manager PROBE_DISPLAY_MANAGER
-#   adapter_probe_surface_repo    PROBE_SURFACE_REPO
+# Declarations: the datum that varies. The probes below read it, so a fact is
+# discovered here exactly once.
+#   ADAPTER_SUPPORTED_IDS              distro IDs this port supports outright
+#   ADAPTER_DERIVATIVE_TOKENS          ID_LIKE tokens whose tooling this port assumes
+#   ADAPTER_PACKAGE_MANAGER            the package manager this port expects
+#   ADAPTER_SURFACE_REPO_URL           endpoint that must answer before the kernel step
+#   ADAPTER_SURFACE_PACKAGES           packages that make up the Surface kernel step
+#   ADAPTER_BROWSER_PACKAGES           browser packages, in order of preference
+#   ADAPTER_APPIMAGE_RUNTIME_PACKAGES  FUSE 2 runtime packages, in order of preference
+#   ADAPTER_AUTOLOGIN_MANAGERS         display managers this port can configure autologin for
 #
-# Actions perform the bring-up: adapter_add_surface_repo,
-# adapter_install_surface_kernel, adapter_install_package, adapter_mok_notice,
-# adapter_install_appimage_runtime, adapter_install_browser,
-# adapter_configure_autologin.
-#
-# The adapter also defines ADAPTER_AUTOLOGIN_MANAGERS, the space-separated
-# display managers its port can configure autologin for.
+# Procedures: what a port does differently, and cannot be declared.
+#   adapter_add_surface_repo           add the repository and its signing key
+#   adapter_install_surface_kernel     install the kernel, headers and touch support
+#   adapter_install_package            install packages by name
+#   adapter_mok_notice                 tell the operator how Secure Boot enrollment happens
 #
 # Everything below is platform-neutral.
 
@@ -28,6 +31,10 @@ DEFAULT_KIOSK_USER="kiosk"
 DEFAULT_APPIMAGE_REPO="cyber-nexus-75/OpenSkyLight"
 GITHUB_API="https://api.github.com"
 COMPANION_PORT=8420
+# Display managers a machine can plausibly run. greetd is deliberately absent:
+# it is Wayland-first, and its binary's presence does not imply an X11 session
+# this kiosk can autologin into.
+KNOWN_DISPLAY_MANAGERS="sddm lightdm gdm3 xdm lxdm"
 APPIMAGE_URL=""
 APPIMAGE_REPO=""
 KIOSK_URL=""
@@ -209,6 +216,74 @@ free_mb() {
   df -Pm "$1" 2>/dev/null | awk 'NR==2 {print $4}'
 }
 
+# The five facts below are read from the machine the same way on every port;
+# only the datum the adapter declares differs, so the discovery lives here.
+probe_distro() {
+  local os_release="${OS_RELEASE_FILE:-/etc/os-release}" token
+  PROBE_DISTRO_NAME="unknown"
+  PROBE_DISTRO_SUPPORT="unsupported"
+  [ -r "$os_release" ] || return 0
+  # shellcheck source=/dev/null
+  . "$os_release"
+  PROBE_DISTRO_NAME="${PRETTY_NAME:-${ID:-unknown}}"
+  case " ${ADAPTER_SUPPORTED_IDS:-} " in
+    *" ${ID:-} "*) PROBE_DISTRO_SUPPORT="supported"; return 0 ;;
+  esac
+  for token in ${ADAPTER_DERIVATIVE_TOKENS:-}; do
+    case " ${ID_LIKE:-} " in
+      *" $token "*) PROBE_DISTRO_SUPPORT="derivative"; return 0 ;;
+    esac
+  done
+  return 0
+}
+
+probe_package_manager() {
+  PROBE_PACKAGE_MANAGER=""
+  [ -n "${ADAPTER_PACKAGE_MANAGER:-}" ] || return 0
+  if command -v "$ADAPTER_PACKAGE_MANAGER" >/dev/null 2>&1; then
+    PROBE_PACKAGE_MANAGER="$ADAPTER_PACKAGE_MANAGER"
+  fi
+}
+
+# First .desktop session in the directory, alphabetically, as autologin needs a
+# session name and not a path. XSESSIONS_DIR overrides the directory the way
+# OS_RELEASE_FILE overrides /etc/os-release, so a test can supply the shape.
+probe_x11_session() {
+  local dir="${XSESSIONS_DIR:-/usr/share/xsessions}" entry first
+  PROBE_X11_SESSION=""
+  [ -d "$dir" ] || return 0
+  for entry in "$dir"/*.desktop; do
+    [ -e "$entry" ] || continue
+    first="$(basename "$entry")"
+    PROBE_X11_SESSION="${first%.desktop}"
+    break
+  done
+  return 0
+}
+
+# A display manager this port can configure wins over one it merely found, so a
+# Debian machine running both LightDM and SDDM is not reported as unconfigurable.
+probe_display_manager() {
+  local dm
+  PROBE_DISPLAY_MANAGER=""
+  for dm in ${ADAPTER_AUTOLOGIN_MANAGERS:-} $KNOWN_DISPLAY_MANAGERS; do
+    if command -v "$dm" >/dev/null 2>&1; then
+      PROBE_DISPLAY_MANAGER="$dm"
+      return 0
+    fi
+  done
+  return 0
+}
+
+probe_surface_repo() {
+  PROBE_SURFACE_REPO="unreachable"
+  [ -n "${ADAPTER_SURFACE_REPO_URL:-}" ] || return 0
+  [ -n "$PROBE_CURL" ] || return 0
+  if http_reachable "$ADAPTER_SURFACE_REPO_URL"; then
+    PROBE_SURFACE_REPO="reachable"
+  fi
+}
+
 probe_curl() {
   PROBE_CURL="$(command -v curl 2>/dev/null || true)"
 }
@@ -315,12 +390,12 @@ probe_kiosk_user() {
 preflight() {
   log "Preflight: checking this machine before changing anything"
   probe_curl
-  adapter_probe_distro
-  adapter_probe_package_manager
-  adapter_probe_x11_session
-  adapter_probe_display_manager
+  probe_distro
+  probe_package_manager
+  probe_x11_session
+  probe_display_manager
   if [ "$WITH_KERNEL" -eq 1 ]; then
-    adapter_probe_surface_repo
+    probe_surface_repo
   fi
   probe_secure_boot
   probe_disk
@@ -628,12 +703,43 @@ configure_firewall() {
   esac
 }
 
+# Ordered preference: the first FUSE 2 runtime that installs wins. A dry run
+# cannot fail a step, so the plan shows the port's first choice.
+install_appimage_runtime() {
+  local pkg
+  for pkg in ${ADAPTER_APPIMAGE_RUNTIME_PACKAGES:-}; do
+    if adapter_install_package "$pkg"; then
+      return 0
+    fi
+  done
+  log "warning: no FUSE 2 runtime available; the AppImage may need --appimage-extract-and-run"
+  return 0
+}
+
 install_appimage() {
   log "Installing AppImage to $INSTALL_DIR"
-  adapter_install_appimage_runtime
+  install_appimage_runtime
   run mkdir -p "$INSTALL_DIR"
   run curl -fsSL "$APPIMAGE_URL" -o "$INSTALL_DIR/openskylight.AppImage"
   run chmod 755 "$INSTALL_DIR/openskylight.AppImage"
+}
+
+# Ordered preference again, and the discovery of the binary is the same on both
+# ports (only the package names differ), so it happens once here.
+install_browser() {
+  local pkg
+  for pkg in ${ADAPTER_BROWSER_PACKAGES:-}; do
+    if adapter_install_package "$pkg"; then
+      break
+    fi
+  done
+  if [ "$DRY_RUN" -eq 1 ]; then
+    CHROMIUM_BIN="/usr/bin/chromium"
+  else
+    CHROMIUM_BIN="$(command -v chromium || command -v chromium-browser || true)"
+    [ -n "$CHROMIUM_BIN" ] || die "no chromium binary after install; the web kiosk needs one"
+  fi
+  log "Chromium at $CHROMIUM_BIN"
 }
 
 # Server mode: the app runs on another machine (npm run start:server there);
@@ -643,7 +749,7 @@ install_browser_kiosk() {
   # The URL can carry OSL_SERVER_TOKEN; log the endpoint, not the credential.
   origin="$(url_origin "$KIOSK_URL")" || origin=""
   log "Installing Chromium for the web kiosk (${origin:-the configured URL})"
-  adapter_install_browser
+  install_browser
 }
 
 # Install a systemd user unit that supervises the kiosk process with
@@ -673,6 +779,52 @@ EOF
   run chown -R "$KIOSK_USER:$kiosk_group" "/home/$KIOSK_USER/.config"
   run loginctl enable-linger "$KIOSK_USER"
   run runuser -u "$KIOSK_USER" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" systemctl --user enable openskylight-kiosk.service
+}
+
+# The display manager configuration files are the same file content on every
+# port, so they live here; which display managers a port can configure is the
+# adapter's ADAPTER_AUTOLOGIN_MANAGERS.
+write_autologin() {
+  local dm="$1" user="$2" session="$3"
+  case "$dm" in
+    lightdm)
+      log "Configuring LightDM autologin"
+      log "Autologin session: $session"
+      run mkdir -p /etc/lightdm/lightdm.conf.d
+      write_file /etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf <<EOF
+[Seat:*]
+autologin-user=$user
+autologin-user-timeout=0
+autologin-session=$session
+EOF
+      ;;
+    sddm)
+      log "Configuring SDDM autologin"
+      log "Autologin session: $session"
+      run mkdir -p /etc/sddm.conf.d
+      write_file /etc/sddm.conf.d/70-openskylight-kiosk.conf <<EOF
+[Autologin]
+User=$user
+Session=$session
+EOF
+      ;;
+    *)
+      die "this port configures no autologin for '$dm'; install one of: ${ADAPTER_AUTOLOGIN_MANAGERS:-lightdm}"
+      ;;
+  esac
+}
+
+# Which display manager the entry is for: the probed one when this port can
+# configure it, otherwise the port's first preference. The preflight has already
+# reported a display manager this port cannot configure, and a real run stops
+# there, so the fallback exists only to keep a dry run's plan showing the shape
+# the port would install.
+kiosk_display_manager() {
+  local dm="${PROBE_DISPLAY_MANAGER:-}"
+  case " ${ADAPTER_AUTOLOGIN_MANAGERS:-} " in
+    *" $dm "*) printf '%s' "$dm" ;;
+    *) printf '%s' "${ADAPTER_AUTOLOGIN_MANAGERS%% *}" ;;
+  esac
 }
 
 configure_kiosk() {
@@ -720,7 +872,15 @@ EOF
     run chown -R "$KIOSK_USER:$kiosk_group" "/home/$KIOSK_USER/.config"
   fi
 
-  adapter_configure_autologin "$KIOSK_USER"
+  # The preflight refuses a real run that has no X11 session, so the session is
+  # known here except in a dry-run on a machine that is not the target. Never
+  # invent a session name: a plan that names one the machine does not have is a
+  # plan that misdescribes the run.
+  if [ -z "$PROBE_X11_SESSION" ]; then
+    log "No X11 session found; not planning a display-manager autologin entry"
+  else
+    write_autologin "$(kiosk_display_manager)" "$KIOSK_USER" "$PROBE_X11_SESSION"
+  fi
 
   run groupadd -f autologin
   run usermod -aG autologin "$KIOSK_USER" || log "warning: could not add '$KIOSK_USER' to the autologin group"
