@@ -21,17 +21,19 @@ out=""
 rc=0
 
 # Run a port and capture its merged output and status. The machine is not the
-# target, so the session and the distro shape come from tests/fixtures; the arch
-# port also needs the package-manager stub on PATH.
+# target, so the X session and the active display manager come from
+# tests/fixtures, each port with the manager that machine usually runs; the arch
+# port also needs the package-manager stub on PATH. A case that needs another
+# shape overrides one of these three in its own `capture env`.
 capture() {
   rc=0
-  out="$(env XSESSIONS_DIR=tests/fixtures/xsessions "$@" 2>&1)" || rc=$?
+  out="$(env XSESSIONS_DIR=tests/fixtures/xsessions DISPLAY_MANAGER_DIR=tests/fixtures/dm-lightdm "$@" 2>&1)" || rc=$?
 }
 
 capture_linux() { capture bash setup-linux.sh "$@"; }
 capture_arch() {
   capture env OS_RELEASE_FILE=tests/fixtures/os-release-cachyos "PATH=$PWD/tests/fixtures/bin:$PATH" \
-    bash setup-cachyos.sh "$@"
+    DISPLAY_MANAGER_DIR=tests/fixtures/dm-sddm bash setup-cachyos.sh "$@"
 }
 
 # Only the records, so a prose change cannot pass or fail an assertion.
@@ -126,8 +128,17 @@ case_browser_kiosk() {
   assert_planned "exec${TAB}chmod${TAB}755${TAB}/usr/local/bin/openskylight-kiosk" 'launcher not made executable'
   assert_planned "write${TAB}/home/kiosk/.config/systemd/user/openskylight-kiosk.service" 'systemd unit not planned'
   assert_contains "Restart=always" 'unit lacks Restart=always'
+  # A unit is not started by the session, so it has to name the seat itself;
+  # without this a missing X is a restart loop instead of an error.
+  assert_contains "Environment=DISPLAY=:0" 'unit does not name the X display'
+  assert_contains "Environment=XAUTHORITY=%h/.Xauthority" 'unit does not name the X authority file'
+  # The binary is resolved on the target at start time, not guessed in the plan.
+  assert_contains 'command -v chromium' 'the launcher does not resolve the browser on the target'
+  assert_lacks "/usr/bin/chromium" 'the plan invented a browser path'
   assert_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" 'LightDM conf not planned'
   assert_contains "autologin-user=kiosk" 'autologin user missing'
+  assert_contains "autologin-session=xfce" 'the probed session name did not reach the entry'
+  assert_check display-manager ok "lightdm (active)"
   # a browser kiosk installs no AppImage, so it must not be gated on one
   assert_not_planned "check${TAB}ok${TAB}payload" 'browser mode checked the payload it never installs'
   assert_not_planned "check${TAB}warn${TAB}payload" 'browser mode checked the payload it never installs'
@@ -226,14 +237,49 @@ case_no_x11_session_plans_no_autologin() {
   done
 }
 
-case_unconfigurable_display_manager() {
-  # A display manager the port cannot configure is reported, not hidden: the
-  # machine runs gdm3, the Debian port configures LightDM.
-  capture env "PATH=$PWD/tests/fixtures/dm-bin:$PATH" bash setup-linux.sh -n --kiosk-url http://127.0.0.1:8420/
+case_display_manager_without_writer() {
+  # The machine's active manager decides, and a manager this flow has no writer
+  # for is reported by name instead of being swapped for one that is not
+  # running: the check says so, and no entry is planned.
+  capture env DISPLAY_MANAGER_DIR=tests/fixtures/dm-gdm3 bash setup-linux.sh -n --kiosk-url http://127.0.0.1:8420/
   assert_ok
-  assert_check display-manager warn "gdm3 found; this port configures lightdm"
-  assert_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
-    'the port did not plan the display manager it configures'
+  assert_check display-manager warn "gdm3 is active; this flow writes autologin for lightdm sddm"
+  assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
+    'planned an entry for a manager the machine is not running'
+  assert_lacks "Configuring LightDM autologin" 'configured a manager the machine is not running'
+}
+
+case_sddm_on_the_debian_port() {
+  # A display manager is not a port's property: SDDM is what CachyOS ships and
+  # it runs on Debian too, so the entry follows the machine, not the port.
+  capture env DISPLAY_MANAGER_DIR=tests/fixtures/dm-sddm bash setup-linux.sh -n --kiosk-url http://127.0.0.1:8420/
+  assert_ok
+  assert_check display-manager ok "sddm (active)"
+  assert_planned "write${TAB}/etc/sddm.conf.d/70-openskylight-kiosk.conf" 'sddm entry not planned'
+  assert_contains "User=kiosk" 'sddm autologin user missing'
+  assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
+    'planned an entry for a manager the machine is not running'
+}
+
+case_no_active_display_manager() {
+  # Installed but not active is not a manager the kiosk can autologin into, so
+  # the plan names what it found and writes nothing.
+  capture env DISPLAY_MANAGER_DIR=tests/fixtures/dm-none bash setup-linux.sh -n --kiosk-url http://127.0.0.1:8420/
+  assert_ok
+  assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" 'invented a display manager'
+  assert_lacks "Configuring LightDM autologin" 'configured a manager the machine is not running'
+  assert_contains "No display manager active" 'the plan did not say why it wrote no entry'
+}
+
+case_unknown_payload_is_skipped_not_invented() {
+  # Offline, no release asset resolves, so there is nothing to download and the
+  # plan says so by name. It used to plan a placeholder URL that the check
+  # record never reported, so the record and the download disagreed.
+  capture_linux -n --appimage-repo cyber-nexus-75/OpenSkyLight --skip-kernel --skip-autologin --skip-firewall
+  assert_ok
+  assert_contains "skip install_appimage" 'the unresolved payload was not skipped by name'
+  assert_not_planned "dry-run.invalid" 'the plan invented a download URL'
+  assert_not_planned "openskylight.AppImage" 'the plan described a download it cannot make'
 }
 
 case_incomplete_adapter() {
@@ -248,17 +294,6 @@ case_incomplete_adapter() {
   assert_died "adapter_install_surface_kernel" 'an incomplete adapter did not stop the run'
   assert_contains "ADAPTER_SUPPORTED_IDS" 'the guard did not name the missing declaration'
   assert_not_planned "check${TAB}" 'the run planned before the adapter guard fired'
-}
-
-case_display_manager_without_writer() {
-  local tmp
-  tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
-  sed -i 's/^ADAPTER_AUTOLOGIN_MANAGERS="lightdm"$/ADAPTER_AUTOLOGIN_MANAGERS="lightdm gdm3"/' "$tmp/src/adapter-debian.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
-  capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
-  rm -rf "$tmp"
-  assert_died "gdm3" 'a display manager with no writer was accepted'
 }
 
 case_empty_install_command() {
@@ -315,11 +350,22 @@ case_judge_is_a_pure_reader() {
     printf "unknown=[%s]\n" "$(judge_distro)"
     record_fact disk_boot_mb 50
     printf "disk=[%s]\n" "$(judge_disk_boot)"
+    record_fact display_manager lightdm
+    printf "dm=[%s]\n" "$(judge_display_manager)"
+    record_fact display_manager gdm3
+    printf "dm-nowriter=[%s]\n" "$(judge_display_manager)"
+    record_fact display_manager ""
+    record_fact display_managers_installed "sddm lightdm"
+    printf "dm-inactive=[%s]\n" "$(judge_display_manager)"
   '
   assert_ok
   assert_contains "distro=[ok${TAB}Debian GNU/Linux 13 (trixie)]" 'a supported distro should be ok'
   assert_contains "unknown=[warn${TAB}" 'an unrecognised distro should warn'
   assert_contains "disk=[fail${TAB}50 MB free, need 200 MB]" 'a small /boot should fail'
+  assert_contains "dm=[ok${TAB}lightdm (active)]" 'an active manager with a writer should be ok'
+  assert_contains "dm-nowriter=[fail${TAB}gdm3 is active" 'an active manager with no writer should fail'
+  assert_contains "dm-inactive=[warn${TAB}no display manager active; installed: sddm lightdm]" \
+    'installed-but-inactive should warn by name'
 }
 
 case_run_policy() {
