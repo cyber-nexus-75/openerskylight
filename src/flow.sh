@@ -23,6 +23,12 @@
 #
 # Everything below is platform-neutral.
 
+# The adapter interface as data. require_adapter_contract checks every name here
+# is defined before the first side effect, so keep it in step with the two
+# halves listed above and with the adapters in src/.
+ADAPTER_CONTRACT_DECLARATIONS="ADAPTER_SUPPORTED_IDS ADAPTER_DERIVATIVE_TOKENS ADAPTER_PACKAGE_MANAGER ADAPTER_SURFACE_REPO_URL ADAPTER_SURFACE_PACKAGES ADAPTER_BROWSER_PACKAGES ADAPTER_APPIMAGE_RUNTIME_PACKAGES ADAPTER_AUTOLOGIN_MANAGERS"
+ADAPTER_CONTRACT_FUNCTIONS="adapter_add_surface_repo adapter_install_surface_kernel adapter_install_package adapter_mok_notice"
+
 SCRIPT_NAME="$(basename "$0")"
 SURFACE_KEY_URL="https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc"
 MOK_PACKAGE="linux-surface-secureboot-mok"
@@ -35,6 +41,10 @@ COMPANION_PORT=8420
 # it is Wayland-first, and its binary's presence does not imply an X11 session
 # this kiosk can autologin into.
 KNOWN_DISPLAY_MANAGERS="sddm lightdm gdm3 xdm lxdm"
+# Display managers write_autologin has a writer for. require_adapter_contract
+# checks a port's ADAPTER_AUTOLOGIN_MANAGERS against this, so a port cannot
+# declare a display manager the flow has no entry for.
+AUTOLOGIN_WRITERS="lightdm sddm"
 APPIMAGE_URL=""
 APPIMAGE_REPO=""
 KIOSK_URL=""
@@ -75,6 +85,29 @@ DRY_RUN=0
 log() { printf '[%s] %s\n' "$SCRIPT_NAME" "$*"; }
 
 die() { printf '[%s] ERROR: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 1; }
+
+# A port whose adapter is incomplete must not reach the first side effect. A
+# missing procedure is "command not found" halfway through the bring-up, once
+# the kernel and the payload are installed; a missing declaration is worse,
+# because the probe answers a wrong fact and the plan lies instead of stopping.
+require_adapter_contract() {
+  local missing="" name dm
+  for name in $ADAPTER_CONTRACT_FUNCTIONS; do
+    declare -F "$name" >/dev/null 2>&1 || missing="$missing $name"
+  done
+  for name in $ADAPTER_CONTRACT_DECLARATIONS; do
+    declare -p "$name" >/dev/null 2>&1 || missing="$missing $name"
+  done
+  if [ -n "$missing" ]; then
+    die "the adapter for this port is incomplete; missing:$missing (edit the adapter in src/, then run build.sh)"
+  fi
+  for dm in ${ADAPTER_AUTOLOGIN_MANAGERS:-}; do
+    case " $AUTOLOGIN_WRITERS " in
+      *" $dm "*) : ;;
+      *) die "ADAPTER_AUTOLOGIN_MANAGERS names '$dm', which the flow has no writer for (writers: ${AUTOLOGIN_WRITERS})" ;;
+    esac
+  done
+}
 
 # Security: APPIMAGE_URL/KIOSK_URL/APPIMAGE_REPO/KIOSK_USER are interpolated
 # into generated shell scripts (the kiosk launcher and the systemd unit Exec
@@ -888,6 +921,7 @@ EOF
 
 main() {
   parse_args "$@"
+  require_adapter_contract
   preflight
   require_root
   detect_distro
