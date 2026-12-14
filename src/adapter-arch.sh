@@ -72,7 +72,8 @@ adapter_refresh_bootloader() {
 
 
 adapter_mok_notice() {
-  log "IMPORTANT: at the next reboot, the blue MOK Manager asks you to enroll the linux-surface key."
-  log "Use the one-time enrollment instructions (and password) the package printed during install."
-  log "If you missed them: reinstall the package (pacman -S $MOK_PACKAGE) and reboot to trigger it again."
+  # This port generates no password: the package prints it during install, so all
+  # this side can record is where it comes from. The summary says the rest.
+  record_fact mok_enrollment manual
+  log "Enrollment password: the one the package printed during install (pacman -S $MOK_PACKAGE triggers it again)"
 }

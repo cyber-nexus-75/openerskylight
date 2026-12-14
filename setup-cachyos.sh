@@ -74,9 +74,10 @@ adapter_refresh_bootloader() {
 
 
 adapter_mok_notice() {
-  log "IMPORTANT: at the next reboot, the blue MOK Manager asks you to enroll the linux-surface key."
-  log "Use the one-time enrollment instructions (and password) the package printed during install."
-  log "If you missed them: reinstall the package (pacman -S $MOK_PACKAGE) and reboot to trigger it again."
+  # This port generates no password: the package prints it during install, so all
+  # this side can record is where it comes from. The summary says the rest.
+  record_fact mok_enrollment manual
+  log "Enrollment password: the one the package printed during install (pacman -S $MOK_PACKAGE triggers it again)"
 }
 
 #
@@ -252,13 +253,15 @@ declare -A STEP_MODE=( [payload]=appimage [browser]=browser )
 # the kernel step installed, so it is off whenever the kernel step is.
 declare -A STEP_NEEDS=( [mok]=kernel )
 
+# What a skipped step says, without the verb: skip() adds "Skipping" and records
+# the rest, so the same words reach the operator and the summary.
 declare -A STEP_SKIP=(
-  [kernel]="Skipping kernel installation (--skip-kernel)"
-  [mok]="Skipping Secure Boot key enrollment (--skip-mok)"
-  [payload]="Skipping AppImage installation (browser mode)"
-  [browser]="Skipping the browser kiosk (AppImage mode)"
-  [autologin]="Skipping autologin and autostart (--skip-autologin)"
-  [firewall]="Skipping firewall configuration (--skip-firewall)"
+  [kernel]="kernel installation (--skip-kernel)"
+  [mok]="Secure Boot key enrollment (--skip-mok)"
+  [payload]="AppImage installation (browser mode)"
+  [browser]="the browser kiosk (AppImage mode)"
+  [autologin]="autologin and autostart (--skip-autologin)"
+  [firewall]="firewall configuration (--skip-firewall)"
 )
 
 declare -A STEP_USAGE=(
@@ -303,7 +306,7 @@ step_skip_line() {
   local step="$1" needs
   needs="${STEP_NEEDS[$step]:-}"
   if [ -n "$needs" ] && ! step_enabled "$needs"; then
-    printf 'Skipping %s (%s step is off)' "$step" "$needs"
+    printf '%s (%s step is off)' "$step" "$needs"
     return 0
   fi
   printf '%s' "${STEP_SKIP[$step]:-}"
@@ -399,13 +402,44 @@ url_is_safe() {
   esac
 }
 
-# One machine-readable record per action, so tests assert on argv not prose.
+# ── The run record ──────────────────────────────────────────────────────
+# One machine-readable record per action, so tests assert on argv not prose. A
+# dry run prints the record — that print is the plan — and every run keeps it, so
+# the summary at the end reads what the run actually did. Entries are
+# "kind<TAB>words": exec, write and append for work done, fail for a step that
+# failed, skip for one the run declined.
+declare -a RUN_RECORD=()
+
+record() { RUN_RECORD+=("$1"$'\t'"$2"); }
+
 plan() {
   local kind="$1"
   shift
+  record "$kind" "$*"
+  [ "$DRY_RUN" -eq 1 ] || return 0
   printf 'plan\t%s' "$kind"
   printf '\t%s' "$@"
   printf '\n'
+}
+
+# Every recorded word sequence of one kind, one per line: the reader the summary
+# is built from. Empty under `set -u` before the first record, like fact.
+run_records_of() {
+  local prefix entry
+  prefix="$1"$'\t'
+  for entry in ${RUN_RECORD[@]+"${RUN_RECORD[@]}"}; do
+    case "$entry" in
+      "$prefix"*) printf '%s\n' "${entry:${#prefix}}" ;;
+    esac
+  done
+  return 0
+}
+
+# A step the run declined, by name: the line the operator reads and the record
+# the summary counts are the same act, so a skip cannot be logged and unrecorded.
+skip() {
+  record skip "$*"
+  log "Skipping $*"
 }
 
 # A side effect, and what happens when it fails. Every step crosses this seam,
@@ -441,8 +475,10 @@ run() {
     return 0
   fi
   if "$@"; then
+    plan exec "$@"
     return 0
   fi
+  plan fail "$@"
   case "$policy" in
     warn)
       log "warning: $* failed (continuing)"
@@ -530,7 +566,11 @@ step_write() {
   else
     cat > "$dest" || rc=$?
   fi
-  [ "$rc" -eq 0 ] && return 0
+  if [ "$rc" -eq 0 ]; then
+    plan "$verb" "$dest"
+    return 0
+  fi
+  plan fail "$dest"
   case "$policy" in
     warn)
       log "warning: $verb $dest failed (continuing)"
@@ -1144,7 +1184,11 @@ enroll_mok() {
       log "Secure Boot is enabled; enrolling the linux-surface signing key"
       install_packages fallback "$MOK_PACKAGE" \
         || die "could not install $MOK_PACKAGE; disable Secure Boot in the firmware or enroll the key manually"
-      adapter_mok_notice
+      # A dry run enrols nothing, so it has no password to record and no notice to
+      # give: the enrollment happens in the run, and the summary prints it.
+      if [ "$DRY_RUN" -eq 0 ]; then
+        adapter_mok_notice
+      fi
       ;;
     disabled)
       log "Secure Boot is disabled; skipping MOK enrollment"
@@ -1193,7 +1237,7 @@ install_appimage() {
   url="$(fact payload_url)"
   if [ -z "$url" ]; then
     if [ "$DRY_RUN" -eq 1 ]; then
-      log "skip install_appimage: no .AppImage asset resolved (pass --appimage, or publish a release)"
+      skip "install_appimage: no .AppImage asset resolved (pass --appimage, or publish a release)"
       return 0
     fi
     die "no .AppImage asset found in the latest release of ${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}; build one or pass --appimage"
@@ -1238,6 +1282,47 @@ install_browser_kiosk() {
 }
 
 
+# ── The summary ─────────────────────────────────────────────────────────
+# The sign-off is a report, so it derives from the run like every other report:
+# what the run did, what failed and what it declined from its own record stream,
+# and what the operator has to do next from the step table and the facts it left
+# behind. It used to be two unconditional lines, so a --skip-kernel run told the
+# operator to reboot to activate the kernel it had just declined to install, and
+# the MOK password was printed halfway up the output instead of where the
+# operator is looking when the run ends.
+summary() {
+  local acted failed skipped entry verb="performed" faillabel="failed"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    verb="planned"
+    faillabel="would fail"
+  fi
+  acted="$( { run_records_of exec; run_records_of write; run_records_of append; } | wc -l | tr -d ' ')"
+  failed="$(run_records_of fail | wc -l | tr -d ' ')"
+  skipped="$(run_records_of skip | wc -l | tr -d ' ')"
+  log "Summary: $acted $verb, $failed $faillabel, $skipped skipped"
+  while IFS= read -r entry; do
+    log "  skipped: $entry"
+  done < <(run_records_of skip)
+  while IFS= read -r entry; do
+    log "  $faillabel: $entry"
+  done < <(run_records_of fail)
+  if step_enabled kernel; then
+    log "Next: reboot to activate the surface kernel, then verify: uname -r   (output must contain 'surface')"
+  elif step_enabled autologin; then
+    log "Next: reboot when convenient; the kiosk session starts on its own from the next boot"
+  else
+    log "Next: this run installed no kernel and configured no session; there is nothing to reboot for"
+  fi
+  case "$(fact mok_enrollment)" in
+    password)
+      log "Secure Boot: at the next reboot, MOK Manager asks for this one-time password: $(fact mok_password)"
+      ;;
+    manual)
+      log "Secure Boot: at the next reboot, enroll the linux-surface key with the one-time password the package printed during install"
+      ;;
+  esac
+}
+
 # The kernel step is the only one a port performs in two procedures: the
 # repository has to exist before the packages can be installed from it.
 run_kernel_step() {
@@ -1260,11 +1345,10 @@ main() {
     if step_enabled "$step"; then
       "${STEP_RUN[$step]}"
     else
-      log "$(step_skip_line "$step")"
+      skip "$(step_skip_line "$step")"
     fi
   done
-  log "Done. Reboot to activate the surface kernel and start the kiosk."
-  log "After reboot, verify the kernel with: uname -r   (output must contain 'surface')"
+  summary
 }
 
 
@@ -1425,16 +1509,18 @@ kiosk_write_autologin() {
   local session dm
   session="$(fact x11_session)"
   dm="$(fact display_manager)"
+  # A declined entry is a step the run did not take, so it is recorded as one and
+  # the summary can say what the operator still has to do by hand.
   if [ -z "$session" ]; then
-    log "No X11 session found; not planning a display-manager autologin entry"
+    skip "the autologin entry: no X11 session found"
     return 0
   fi
   if [ -z "$dm" ]; then
-    log "No display manager active; not planning an autologin entry"
+    skip "the autologin entry: no display manager active"
     return 0
   fi
   if ! autologin_writer_exists "$dm"; then
-    log "No autologin writer for $dm; not planning an entry (this flow writes: $(autologin_writers))"
+    skip "the autologin entry: no writer for $dm (this flow writes: $(autologin_writers))"
     return 0
   fi
   write_autologin "$dm" "$KIOSK_USER" "$session"

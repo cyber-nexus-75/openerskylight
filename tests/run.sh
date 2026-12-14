@@ -284,7 +284,7 @@ case_no_active_display_manager() {
   assert_ok
   assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" 'invented a display manager'
   assert_lacks "Configuring LightDM autologin" 'configured a manager the machine is not running'
-  assert_contains "No display manager active" 'the plan did not say why it wrote no entry'
+  assert_contains "no display manager active" 'the plan did not say why it wrote no entry'
 }
 
 case_unknown_payload_is_skipped_not_invented() {
@@ -293,7 +293,7 @@ case_unknown_payload_is_skipped_not_invented() {
   # record never reported, so the record and the download disagreed.
   capture_linux -n --appimage-repo cyber-nexus-75/OpenSkyLight --skip-kernel --skip-autologin --skip-firewall
   assert_ok
-  assert_contains "skip install_appimage" 'the unresolved payload was not skipped by name'
+  assert_contains "Skipping install_appimage" 'the unresolved payload was not skipped by name'
   assert_not_planned "dry-run.invalid" 'the plan invented a download URL'
   assert_not_planned "openskylight.AppImage" 'the plan described a download it cannot make'
 }
@@ -510,6 +510,51 @@ case_warn_step_carries_on() {
   assert_planned "fail${TAB}usermod${TAB}-aG${TAB}autologin${TAB}kiosk" 'the failing step was not recorded'
   assert_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
     'a warn step stopped the run'
+}
+
+case_summary_reads_the_run() {
+  # The sign-off is a report, so it counts what the run did and lists what it
+  # declined: a --skip-kernel run used to end by telling the operator to reboot to
+  # activate the kernel it had just declined to install.
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --skip-kernel
+  assert_ok
+  assert_contains "Summary:" 'the run ended without a summary'
+  assert_contains "skipped: kernel installation (--skip-kernel)" \
+    'the summary did not list the step the run declined'
+  assert_lacks "uname -r" 'the sign-off advised verifying a kernel this run did not install'
+  assert_contains "reboot when convenient" 'the sign-off dropped the session this run did configure'
+  assert_lacks "one-time password" 'a dry run printed an enrollment password it never generated'
+
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin --skip-firewall
+  assert_ok
+  assert_contains "nothing to reboot for" 'a run that configured no session still asked for a reboot'
+  assert_lacks "uname -r" 'the sign-off advised verifying a kernel this run did not install'
+}
+
+case_summary_advises_the_reboot_it_earned() {
+  capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
+  assert_ok
+  assert_contains "reboot to activate the surface kernel" 'the sign-off dropped the reboot the run earned'
+  assert_contains "uname -r" 'the sign-off dropped the kernel verification'
+}
+
+case_summary_prints_the_mok_password() {
+  # The password is a fact the install turns up, so the summary prints it where
+  # the operator is looking when the run ends — and only where there is one.
+  capture bash -c '
+    source setup-linux.sh
+    WITH_KERNEL=0
+    record_fact mok_enrollment password
+    record_fact mok_password SECRETPW
+    summary
+    KIOSK_URL=http://127.0.0.1:8420/
+    record_fact mok_enrollment manual
+    summary
+  '
+  assert_ok
+  assert_contains "one-time password: SECRETPW" 'the summary did not print the enrollment password'
+  assert_contains "password the package printed during install" \
+    'a port that generates no password was not told where the password comes from'
 }
 
 # ── runner ──────────────────────────────────────────────────────────────

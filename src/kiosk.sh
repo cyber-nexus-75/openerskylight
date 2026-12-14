@@ -156,16 +156,18 @@ kiosk_write_autologin() {
   local session dm
   session="$(fact x11_session)"
   dm="$(fact display_manager)"
+  # A declined entry is a step the run did not take, so it is recorded as one and
+  # the summary can say what the operator still has to do by hand.
   if [ -z "$session" ]; then
-    log "No X11 session found; not planning a display-manager autologin entry"
+    skip "the autologin entry: no X11 session found"
     return 0
   fi
   if [ -z "$dm" ]; then
-    log "No display manager active; not planning an autologin entry"
+    skip "the autologin entry: no display manager active"
     return 0
   fi
   if ! autologin_writer_exists "$dm"; then
-    log "No autologin writer for $dm; not planning an entry (this flow writes: $(autologin_writers))"
+    skip "the autologin entry: no writer for $dm (this flow writes: $(autologin_writers))"
     return 0
   fi
   write_autologin "$dm" "$KIOSK_USER" "$session"
