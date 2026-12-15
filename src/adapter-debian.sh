@@ -16,8 +16,6 @@ ADAPTER_SURFACE_PACKAGES=(linux-image-surface linux-headers-surface libwacom-sur
 ADAPTER_BROWSER_PACKAGES=(chromium chromium-browser)
 ADAPTER_INSTALL_COMMAND=(env DEBIAN_FRONTEND=noninteractive apt-get install -y)
 ADAPTER_APPIMAGE_RUNTIME_PACKAGES=(libfuse2 libfuse2t64)
-ADAPTER_AUTOLOGIN_MANAGERS="lightdm"
-
 # Key material, paths and package names this port needs for itself.
 APT_KEYRING_DIR="/etc/apt/keyrings"
 SURFACE_APT_LIST="/etc/apt/sources.list.d/linux-surface.list"

@@ -28,9 +28,9 @@ _Avoid_: Check, detection, discovery
 **Fact**:
 A value the run discovers and records once: what a **Probe** answers (the distro,
 the package manager, the X11 session, the display manager, the payload, the disk,
-the firewall, the kiosk user), or what an install turns up (the browser binary).
-Every reader asks for a **Fact** by name, so no reader depends on the order of the
-run.
+the firewall, the kiosk user), or what an install turns up (which FUSE runtime
+won, which browser package won). Every reader asks for a **Fact** by name, so no
+reader depends on the order of the run, and a **Fact** has one writer.
 _Avoid_: Result, finding, value
 
 **Check record**:
@@ -47,6 +47,13 @@ _Avoid_: Dry run output, transcript
 What the kiosk displays: an OpenSkyLight **AppImage**, or a server-hosted web app
 opened in a browser kiosk.
 _Avoid_: App, target, content
+
+**Display manager**:
+The login service that starts the X session — lightdm, sddm, gdm3 — and where
+autologin is configured. A machine runs at most one: the active one is the
+display-manager service the machine points at, and that, not the list of what is
+installed, is what the run asks for. A **Port** does not own one.
+_Avoid_: Login screen, greeter
 
 **Kiosk session**:
 The autologin session the display manager starts for the kiosk user, and the

@@ -16,9 +16,6 @@ ADAPTER_SURFACE_PACKAGES=(linux-surface linux-surface-headers iptsd intel-microc
 ADAPTER_BROWSER_PACKAGES=(chromium)
 ADAPTER_INSTALL_COMMAND=(pacman -S --needed --noconfirm)
 ADAPTER_APPIMAGE_RUNTIME_PACKAGES=(fuse2)
-# SDDM first: it is what a CachyOS install brings, and the probe prefers it.
-ADAPTER_AUTOLOGIN_MANAGERS="sddm lightdm"
-
 # Key material, paths and package names this port needs for itself.
 PACMAN_CONF="/etc/pacman.conf"
 SURFACE_KEY_ID="56C464BAAC421453"
