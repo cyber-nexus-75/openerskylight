@@ -6,9 +6,9 @@
 #   bash tests/run.sh            # every case
 #   bash tests/run.sh fuse       # only cases whose name contains "fuse"
 #
-# Nothing here needs root, a Surface, or a network: the machine-shape facts come
-# from tests/fixtures through OS_RELEASE_FILE and XSESSIONS_DIR, and a dry run
-# cannot fail a step unless --plan-fail names it.
+# Nothing here needs root, a Surface, or a network: the machine comes from a
+# fixture tree under tests/fixtures/machine, and a dry run cannot fail a step
+# unless --plan-fail names it.
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
@@ -20,21 +20,70 @@ FAILED=0
 out=""
 rc=0
 
-# Run a port and capture its merged output and status. The machine is not the
-# target, so the X session and the active display manager come from
-# tests/fixtures, each port with the manager that machine usually runs; the arch
-# port also needs the package-manager stub on PATH. A case that needs another
-# shape overrides one of these three in its own `capture env`.
+# Run a port against a fixture machine and capture its merged output and status.
+# The machine is assembled in one place: a base tree (Debian 13, lightdm, xfce,
+# apt-get, a host that answers the kiosk URL) that a case rewrites with the few
+# files that make its point, by naming shape functions in MACHINE_SHAPE.
+MACHINE_BASE=tests/fixtures/machine
+MACHINE_SHAPE=""
+
 capture() {
+  local root shape
+  root="$(mktemp -d)"
+  cp -a "$MACHINE_BASE"/. "$root"/
+  for shape in $MACHINE_SHAPE; do
+    "$shape" "$root"
+  done
+  MACHINE_SHAPE=""
   rc=0
-  out="$(env XSESSIONS_DIR=tests/fixtures/xsessions DISPLAY_MANAGER_DIR=tests/fixtures/dm-lightdm "$@" 2>&1)" || rc=$?
+  out="$(env MACHINE_ROOT="$root" "$@" 2>&1)" || rc=$?
+  rm -rf "$root"
 }
 
 capture_linux() { capture bash setup-linux.sh "$@"; }
 capture_arch() {
-  capture env OS_RELEASE_FILE=tests/fixtures/os-release-cachyos "PATH=$PWD/tests/fixtures/bin:$PATH" \
-    DISPLAY_MANAGER_DIR=tests/fixtures/dm-sddm bash setup-cachyos.sh "$@"
+  MACHINE_SHAPE="${MACHINE_SHAPE:+$MACHINE_SHAPE }shape_arch"
+  capture bash setup-cachyos.sh "$@"
 }
+
+# ── machine shapes ──────────────────────────────────────────────────────
+# The machines the cases need, each a rewrite of the base tree. A shape takes the
+# machine's root and changes only what its case is about.
+
+shape_arch() {
+  local root="$1"
+  sed -e 's/^ID=debian$/ID=cachyos/' -e 's/^ID_LIKE=debian$/ID_LIKE=arch/' \
+    -e 's/^PRETTY_NAME=.*/PRETTY_NAME="CachyOS Linux (dry-run fixture)"/' \
+    "$MACHINE_BASE/etc/os-release" > "$root/etc/os-release"
+  ln -sfn /usr/lib/systemd/system/sddm.service "$root/etc/systemd/system/display-manager.service"
+  printf '#!/bin/sh\nexit 0\n' > "$root/bin/pacman"
+  chmod 755 "$root/bin/pacman"
+  : > "$root/etc/pacman.conf"
+}
+
+shape_fedora() {
+  sed -e 's/^ID=debian$/ID=fedora/' -e 's/^ID_LIKE=debian$/ID_LIKE="fedora"/' \
+    -e 's/^PRETTY_NAME=.*/PRETTY_NAME="Fedora Linux 41 (dry-run fixture)"/' \
+    "$MACHINE_BASE/etc/os-release" > "$1/etc/os-release"
+}
+
+shape_hostile() {
+  sed -e 's/^ID=debian$/ID=$(touch \/tmp\/osl-os-release-executed)/' \
+    -e 's/^ID_LIKE=debian$/ID_LIKE="$(touch \/tmp\/osl-os-release-executed)"/' \
+    -e 's/^PRETTY_NAME=.*/PRETTY_NAME="Hostile Fixture"/' \
+    "$MACHINE_BASE/etc/os-release" > "$1/etc/os-release"
+  printf 'not an assignment at all\n' >> "$1/etc/os-release"
+}
+
+shape_gdm3() { ln -sfn /usr/lib/systemd/system/gdm3.service "$1/etc/systemd/system/display-manager.service"; }
+
+shape_sddm() { ln -sfn /usr/lib/systemd/system/sddm.service "$1/etc/systemd/system/display-manager.service"; }
+
+shape_no_dm() { rm -f "$1/etc/systemd/system/display-manager.service"; }
+
+shape_no_x11() { rm -f "$1"/usr/share/xsessions/*.desktop; }
+
+shape_small_boot() { printf '/boot 50\n/ 90000\n' > "$1/df"; }
 
 # Only the records, so a prose change cannot pass or fail an assertion.
 records() { printf '%s\n' "$out" | grep -a "^plan${TAB}"; }
@@ -161,10 +210,26 @@ case_token_stays_in_the_file() {
   assert_lacks "check${TAB}ok${TAB}kiosk-url${TAB}http://127.0.0.1:8420/api/login" 'the kiosk check replayed the login URL' 
 }
 
+case_os_release_is_data_not_code() {
+  # A release file is machine text. Read as data, a line that would run as shell
+  # is a string that matches no distro and the run reports what it found; sourced,
+  # it would execute before the first check record.
+  local marker=/tmp/osl-os-release-executed executed=0
+  rm -f "$marker"
+  MACHINE_SHAPE=shape_hostile
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin --skip-firewall
+  [ -e "$marker" ] && executed=1
+  rm -f "$marker"
+  assert_ok 'a malformed release file stopped the run'
+  if [ "$executed" -eq 0 ]; then pass; else fail 'the release file was executed, not read'; fi
+  assert_check distro warn "Hostile Fixture"
+  assert_lacks "command not found" 'a malformed release line leaked a shell error'
+}
+
 case_unknown_distro_warns() {
   # The distro is not the blocker: the toolchain checks are.
-  capture env OS_RELEASE_FILE=tests/fixtures/os-release-fedora bash setup-linux.sh -n \
-    --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin --skip-firewall
+  MACHINE_SHAPE=shape_fedora
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin --skip-firewall
   assert_ok
   assert_check distro warn "Fedora Linux 41 (dry-run fixture)"
   assert_check package-manager ok apt-get
@@ -218,13 +283,10 @@ case_dry_run_changes_nothing() {
 case_no_x11_session_plans_no_autologin() {
   local port
   for port in setup-linux.sh setup-cachyos.sh; do
+    MACHINE_SHAPE=shape_no_x11
     case "$port" in
-      setup-cachyos.sh)
-        capture env XSESSIONS_DIR=tests/fixtures/xsessions-empty \
-          OS_RELEASE_FILE=tests/fixtures/os-release-cachyos "PATH=$PWD/tests/fixtures/bin:$PATH" \
-          bash "$port" -n --kiosk-url http://127.0.0.1:8420/
-        ;;
-      *) capture env XSESSIONS_DIR=tests/fixtures/xsessions-empty bash "$port" -n --kiosk-url http://127.0.0.1:8420/ ;;
+      setup-cachyos.sh) capture_arch -n --kiosk-url http://127.0.0.1:8420/ ;;
+      *) capture_linux -n --kiosk-url http://127.0.0.1:8420/ ;;
     esac
     assert_ok "$port should still plan a browser kiosk"
     assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
@@ -241,7 +303,8 @@ case_display_manager_without_writer() {
   # The machine's active manager decides, and a manager this flow has no writer
   # for is reported by name instead of being swapped for one that is not
   # running: the check says so, and no entry is planned.
-  capture env DISPLAY_MANAGER_DIR=tests/fixtures/dm-gdm3 bash setup-linux.sh -n --kiosk-url http://127.0.0.1:8420/
+  MACHINE_SHAPE=shape_gdm3
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/
   assert_ok
   assert_check display-manager warn "gdm3 is active; this flow writes autologin for lightdm sddm"
   assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
@@ -252,7 +315,8 @@ case_display_manager_without_writer() {
 case_sddm_on_the_debian_port() {
   # A display manager is not a port's property: SDDM is what CachyOS ships and
   # it runs on Debian too, so the entry follows the machine, not the port.
-  capture env DISPLAY_MANAGER_DIR=tests/fixtures/dm-sddm bash setup-linux.sh -n --kiosk-url http://127.0.0.1:8420/
+  MACHINE_SHAPE=shape_sddm
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/
   assert_ok
   assert_check display-manager ok "sddm (active)"
   assert_planned "write${TAB}/etc/sddm.conf.d/70-openskylight-kiosk.conf" 'sddm entry not planned'
@@ -264,11 +328,12 @@ case_sddm_on_the_debian_port() {
 case_no_active_display_manager() {
   # Installed but not active is not a manager the kiosk can autologin into, so
   # the plan names what it found and writes nothing.
-  capture env DISPLAY_MANAGER_DIR=tests/fixtures/dm-none bash setup-linux.sh -n --kiosk-url http://127.0.0.1:8420/
+  MACHINE_SHAPE=shape_no_dm
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/
   assert_ok
   assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" 'invented a display manager'
   assert_lacks "Configuring LightDM autologin" 'configured a manager the machine is not running'
-  assert_contains "No display manager active" 'the plan did not say why it wrote no entry'
+  assert_contains "no display manager active" 'the plan did not say why it wrote no entry'
 }
 
 case_unknown_payload_is_skipped_not_invented() {
@@ -277,7 +342,7 @@ case_unknown_payload_is_skipped_not_invented() {
   # record never reported, so the record and the download disagreed.
   capture_linux -n --appimage-repo cyber-nexus-75/OpenSkyLight --skip-kernel --skip-autologin --skip-firewall
   assert_ok
-  assert_contains "skip install_appimage" 'the unresolved payload was not skipped by name'
+  assert_contains "Skipping install_appimage" 'the unresolved payload was not skipped by name'
   assert_not_planned "dry-run.invalid" 'the plan invented a download URL'
   assert_not_planned "openskylight.AppImage" 'the plan described a download it cannot make'
 }
@@ -320,6 +385,45 @@ case_check_table_guard() {
   rm -rf "$tmp"
   assert_died "judge_curl" 'a check with no judge was accepted'
   assert_not_planned "check${TAB}" 'the run reported checks with a broken check table'
+}
+
+case_step_table_is_the_only_home() {
+  # A step's row holds its gate, its skip line and its help text. The skip line
+  # follows the reason, so a step that is off because another step is off says
+  # so instead of naming a flag the operator never passed.
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --skip-kernel
+  assert_ok
+  assert_contains "Skipping mok (kernel step is off)" \
+    'the MOK skip line vanished when the kernel step was the reason'
+  assert_lacks "Skipping Secure Boot key enrollment (--skip-mok)" \
+    'the run named a flag the operator did not pass'
+  assert_lacks "Skipping firewall configuration" 'a step that runs was reported as skipped'
+}
+
+case_step_table_drives_usage() {
+  capture_linux -h
+  assert_ok
+  local flag count
+  for flag in --skip-kernel --skip-mok --skip-autologin --skip-firewall; do
+    count="$(printf '%s\n' "$out" | grep -c -- "^  $flag ")"
+    if [ "$count" -eq 1 ]; then pass; else fail "$flag appears $count time(s) in --help"; fi
+  done
+  assert_lacks "--skip-payload" 'the help invented a flag for a mode-selected step'
+  assert_lacks "--skip-browser" 'the help invented a flag for a mode-selected step'
+}
+
+case_step_table_guard() {
+  # A row whose procedure does not exist would make main fail at the last moment,
+  # after the kernel and the payload are installed.
+  local tmp
+  tmp="$(mktemp -d)"
+  cp -r src build.sh "$tmp"/
+  sed -i 's/\[kernel\]=run_kernel_step /[kernel]=run_kernel_step_gone /' "$tmp/src/flow.sh"
+  ( cd "$tmp" && bash build.sh >/dev/null )
+  capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  rm -rf "$tmp"
+  assert_died "run_kernel_step_gone" 'a step row with no procedure was accepted'
+  assert_not_planned "check${TAB}" 'the run reported checks with a broken step table'
 }
 
 case_fact_store() {
@@ -383,6 +487,32 @@ case_run_policy() {
   assert_contains 'step failed: false' 'a fatal step should name what failed'
 }
 
+case_write_crosses_the_seam() {
+  # A write is a side effect like any other: --plan-fail reaches it by its
+  # destination, the failure is recorded as a Plan record, and the fatal policy
+  # stops the run through the seam instead of a raw redirect error naming a line
+  # in the generated file.
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail /usr/local/bin/openskylight-kiosk
+  if [ "$rc" -ne 0 ]; then pass; else fail 'a fatal write failure did not stop the dry run'; fi
+  assert_planned "fail${TAB}/usr/local/bin/openskylight-kiosk" 'the failing write was not recorded'
+  assert_not_planned "write${TAB}/usr/local/bin/openskylight-kiosk" 'the plan claimed a write that failed'
+}
+
+case_write_failure_mode() {
+  # The error mode is the seam's, so it names the script and the step; a warn
+  # write carries on, which is what a policy word at the call buys.
+  capture bash -c '
+    source setup-linux.sh
+    DRY_RUN=0
+    ( write_file /nonexistent-dir/x <<<content ) 2>&1 | sed "s/^/fatal: /" || true
+    write_file warn /nonexistent-dir/x <<<content
+    printf "warn=%s\n" "$?"
+  '
+  assert_contains "fatal: [" 'a failed write did not carry the script prefix'
+  assert_contains "ERROR: step failed: write /nonexistent-dir/x" 'a failed write was not named by the seam'
+  assert_contains "warn=0" 'a warn write did not carry on'
+}
+
 case_plan_can_fail_a_step() {
   # Without --plan-fail a dry run plans the port's first choice and nothing else.
   capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
@@ -429,6 +559,51 @@ case_warn_step_carries_on() {
   assert_planned "fail${TAB}usermod${TAB}-aG${TAB}autologin${TAB}kiosk" 'the failing step was not recorded'
   assert_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
     'a warn step stopped the run'
+}
+
+case_summary_reads_the_run() {
+  # The sign-off is a report, so it counts what the run did and lists what it
+  # declined: a --skip-kernel run used to end by telling the operator to reboot to
+  # activate the kernel it had just declined to install.
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --skip-kernel
+  assert_ok
+  assert_contains "Summary:" 'the run ended without a summary'
+  assert_contains "skipped: kernel installation (--skip-kernel)" \
+    'the summary did not list the step the run declined'
+  assert_lacks "uname -r" 'the sign-off advised verifying a kernel this run did not install'
+  assert_contains "reboot when convenient" 'the sign-off dropped the session this run did configure'
+  assert_lacks "one-time password" 'a dry run printed an enrollment password it never generated'
+
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin --skip-firewall
+  assert_ok
+  assert_contains "nothing to reboot for" 'a run that configured no session still asked for a reboot'
+  assert_lacks "uname -r" 'the sign-off advised verifying a kernel this run did not install'
+}
+
+case_summary_advises_the_reboot_it_earned() {
+  capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
+  assert_ok
+  assert_contains "reboot to activate the surface kernel" 'the sign-off dropped the reboot the run earned'
+  assert_contains "uname -r" 'the sign-off dropped the kernel verification'
+}
+
+case_summary_prints_the_mok_password() {
+  # The password is a fact the install turns up, so the summary prints it where
+  # the operator is looking when the run ends — and only where there is one.
+  capture bash -c '
+    source setup-linux.sh
+    WITH_KERNEL=0
+    record_fact mok_enrollment password
+    record_fact mok_password SECRETPW
+    summary
+    KIOSK_URL=http://127.0.0.1:8420/
+    record_fact mok_enrollment manual
+    summary
+  '
+  assert_ok
+  assert_contains "one-time password: SECRETPW" 'the summary did not print the enrollment password'
+  assert_contains "password the package printed during install" \
+    'a port that generates no password was not told where the password comes from'
 }
 
 # ── runner ──────────────────────────────────────────────────────────────
