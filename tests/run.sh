@@ -403,6 +403,32 @@ case_probe_table_guard() {
   assert_not_planned "check${TAB}" 'the run reported checks with a broken check table'
 }
 
+case_gate_reaches_the_probe() {
+  # The row's gate decides whether the question is asked, not only whether the
+  # record prints: a gated-off Probe leaves its Facts undiscovered, where it used
+  # to record a `skipped` state that no judge reported.
+  capture bash -c '
+    source setup-linux.sh
+    KIOSK_URL=http://127.0.0.1:8420/
+    probe_all
+    printf "browser-payload=[%s]\n" "$(fact payload)"
+    printf "browser-kiosk=[%s]\n" "$(fact kiosk_url)"
+  '
+  assert_ok
+  assert_contains 'browser-payload=[]' 'browser mode asked about an AppImage payload it never installs'
+  assert_contains 'browser-kiosk=[reachable]' 'browser mode did not ask about the kiosk URL it was given'
+  capture bash -c '
+    source setup-linux.sh
+    APPIMAGE_URL=https://example.com/OpenSkyLight-1.0.0.AppImage
+    probe_all
+    printf "appimage-payload=[%s]\n" "$(fact payload)"
+    printf "appimage-kiosk=[%s]\n" "$(fact kiosk_url)"
+  '
+  assert_ok
+  assert_contains 'appimage-payload=[ready]' 'appimage mode did not resolve the payload it was given'
+  assert_contains 'appimage-kiosk=[]' 'appimage mode asked about a kiosk URL that was not given'
+}
+
 case_step_table_is_the_only_home() {
   # A step's row holds its gate, its skip line and its help text. The skip line
   # follows the reason, so a step that is off because another step is off says

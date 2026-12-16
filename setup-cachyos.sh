@@ -788,7 +788,6 @@ judge_payload() {
     ready) printf 'ok\t%s' "$(fact payload_url)" ;;
     unresolved) printf 'fail\tno .AppImage asset in the latest release of %s' "${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}" ;;
     unknown) printf 'warn\tnot checked (curl missing)' ;;
-    *) printf 'ok\texplicit --appimage URL' ;;
   esac
 }
 
@@ -825,14 +824,14 @@ judge_kiosk_user() {
 
 # One check record: the verdict from the judge, the dry-run policy and the
 # wording from the table. A caller decides nothing, so there is no third status
-# for it to get wrong.
+# for it to get wrong — not even a skipped one: a Check the run did not ask has
+# no verdict, so preflight never calls this for one (ADR-0003).
 report_check() {
   local label="$1" record status detail policy
-  if ! check_enabled "$label"; then
-    log "  skip  $label (${CHECK_NEEDS[$label]} step is off)"
-    return 0
-  fi
   record="$("judge_${label//-/_}")"
+  if [ -z "$record" ]; then
+    die "the '$label' check produced no verdict; judge_${label//-/_} does not cover the fact it was given"
+  fi
   status="${record%%$'\t'*}"
   if [ "$status" = "$record" ]; then
     detail=""
@@ -1041,15 +1040,11 @@ probe_disk_payload() {
 
 # One release lookup, asked once per run rather than once per step. The URL
 # recorded here is the one the download uses, and no step writes it again: a
-# plan that cannot resolve an asset says so instead of inventing one.
+# plan that cannot resolve an asset says so instead of inventing one. Browser
+# mode runs no AppImage, and its row's gate is what keeps this question out of it.
 probe_payload() {
   local repo url
-  record_fact payload skipped
   record_fact payload_url ""
-  # Browser mode runs no AppImage, so a missing release must never block it.
-  if payload_mode_is browser; then
-    return 0
-  fi
   if [ -n "$APPIMAGE_URL" ]; then
     record_fact payload ready
     record_fact payload_url "$APPIMAGE_URL"
@@ -1073,23 +1068,21 @@ probe_payload() {
   fi
 }
 
+# The origin, not the URL: the kiosk URL can carry OSL_SERVER_TOKEN in its query
+# string, and a probe must not replay it to the server nor print it in a record.
+# AppImage mode has no kiosk URL to ask about, and its row's gate keeps this
+# question out of that mode.
 probe_kiosk_url() {
-  local origin state="skipped"
+  local origin state="unknown"
   record_fact kiosk_url_origin ""
-  if payload_mode_is browser; then
-    if [ -z "$(fact curl)" ]; then
-      state="unknown"
-    else
-      origin="$(url_origin "$KIOSK_URL")" || origin=""
-      if [ -z "$origin" ]; then
-        state="unknown"
+  if [ -n "$(fact curl)" ]; then
+    origin="$(url_origin "$KIOSK_URL")" || origin=""
+    if [ -n "$origin" ]; then
+      record_fact kiosk_url_origin "$origin"
+      if machine reachable "$origin"; then
+        state="reachable"
       else
-        record_fact kiosk_url_origin "$origin"
-        if machine reachable "$origin"; then
-          state="reachable"
-        else
-          state="unreachable"
-        fi
+        state="unreachable"
       fi
     fi
   fi
@@ -1130,8 +1123,14 @@ preflight() {
   local label failed
   log "Preflight: checking this machine before changing anything"
   probe_all
+  # A Check whose step is off is not asked, so it has no verdict to report: the
+  # run says which question it did not put, and why.
   for label in $CHECK_ORDER; do
-    report_check "$label"
+    if check_enabled "$label"; then
+      report_check "$label"
+    else
+      log "  skip  $label (${CHECK_NEEDS[$label]} step is off)"
+    fi
   done
   log "Preflight: ${CHECK_WARNINGS} warning(s), ${CHECK_FAILURES} failure(s)"
   if [ "$CHECK_FAILURES" -gt 0 ]; then

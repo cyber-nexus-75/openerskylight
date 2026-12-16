@@ -18,15 +18,16 @@ here repeats them. [ADR-0001](adr/0001-display-manager-is-the-active-one.md) and
 are not reopened.
 
 Claims about behaviour below were reproduced by running, not by reading: the
-suite is `161 passed, 0 failed`, and the two records quoted in candidate 7 are
-copies of real output.
+suite was `161 passed, 0 failed` when the pass was made and is `170 passed` after
+candidate 2 landed, and the two records quoted in candidate 7 are copies of real
+output.
 
 ## Status
 
 | # | Candidate | Strength | State |
 |---|---|---|---|
 | 1 | The Fact store has no owner and cannot say "absent" | Strong | open |
-| 2 | One row per preflight question, not a third list | Strong | open |
+| 2 | One row per preflight question, not a third list | Strong | **landed** (`docs/architecture-review-2026-12-13`) |
 | 3 | The judge layer reads across the seam it claims to sit behind | Strong | open |
 | 4 | The display-manager capability is discovered by reflection | Strong | open |
 | 5 | Two copies of one failure policy, and a skip with no record shape | Strong | open |
@@ -77,6 +78,18 @@ is gated off.
 gate that decides whether it runs, the Check record it produces, the dry-run
 policy and the remedy — with `preflight` looping the rows. The check table
 already owns four of those five columns; the missing column is the question.
+
+**Landed** `CHECK_LABELS` became `CHECK_ORDER`, the sibling of `STEP_ORDER`, and
+the Probe is derived as `probe_<label>` the way the judge already was, so the
+table has one list rather than three; `require_check_table` proves both
+directions over Probes; `probe_disk` split into `probe_disk_boot` and
+`probe_disk_payload`; and `check_enabled` is now the one gate, read by
+`probe_all` and by `preflight`. Two Probes stopped gating themselves, which is
+why the `skipped` Fact value and a judge arm that could only be reached by it are
+gone — recorded as
+[ADR-0003](adr/0003-a-check-that-is-not-asked-produces-no-verdict.md). The plan
+output is byte-identical across 40 invocations; the suite grew two cases, one of
+which fails against the old gate.
 
 ### 3 — The judge layer reads across the seam it claims to sit behind
 

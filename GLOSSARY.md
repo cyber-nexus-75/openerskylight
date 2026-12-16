@@ -41,6 +41,13 @@ won, which browser package won). Every reader asks for a **Fact** by name, so no
 reader depends on the order of the run, and a **Fact** has one writer.
 _Avoid_: Result, finding, value
 
+**Check**:
+One question the run puts before it changes anything: the **Probe** that answers
+it, the step that has to be on for it to be asked, and the remedy a failure
+prints. Asked or not, it is the same declaration; a **Check record** is the
+report of one the run asked, and a **Check** the run did not ask has no record.
+_Avoid_: Test, assertion, validation
+
 **Check record**:
 The plan's report of one **Fact** as `ok`, `warn` or `fail`. A `fail` stops the
 run before the first side effect.
