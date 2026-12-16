@@ -160,13 +160,15 @@ PLAN_FAIL_WORDS="${OSL_PLAN_FAIL:-}"
 
 # ── The check table ─────────────────────────────────────────────────────
 # A preflight report is a list of named checks, one plan record each. A check
-# is written down once: the label the record prints, the step whose gate
-# decides whether it runs at all, how it behaves in a dry run, and the remedy a
-# failure prints. The verdict is judge_<label>, which reads the facts it needs
-# and prints "<status><TAB><detail>" — a pure reader of the store, so a test can
-# exercise a check without running a preflight. require_check_table proves the
-# three agree before the run starts.
-CHECK_LABELS="distro package-manager curl x11-session display-manager surface-repo secure-boot disk-boot disk-payload payload kiosk-url firewall kiosk-user"
+# is written down once, keyed by the label the record prints: the question the
+# run asks is probe_<label>, the verdict it reaches is judge_<label>, the step
+# whose gate decides whether it is asked at all, how it behaves in a dry run,
+# and the remedy a failure prints. Both functions are named after the label, so
+# the table has one list rather than three; a judge reads the facts it needs and
+# prints "<status><TAB><detail>", so a test can exercise a check without running
+# a preflight. require_check_table proves the members agree before the run
+# starts.
+CHECK_ORDER="distro package-manager curl x11-session display-manager surface-repo secure-boot disk-boot disk-payload payload kiosk-url firewall kiosk-user"
 
 # target: the machine the kiosk will run on, and a --dry-run often runs
 # somewhere else (a CI runner, a laptop), so a failure there is reported as a
@@ -179,7 +181,9 @@ declare -A CHECK_DRY=(
 )
 
 # The step whose gate decides whether the check runs (see step_enabled). Empty
-# means the check runs on every machine, in every mode.
+# means the check runs on every machine, in every mode. One reader, check_enabled,
+# answers it for both the question and the record, so a Check and the Probe that
+# answers it cannot disagree about whether the run asked.
 declare -A CHECK_NEEDS=(
   [distro]="" [package-manager]="" [curl]=""
   [x11-session]=autologin [display-manager]=autologin [surface-repo]=kernel
@@ -204,6 +208,14 @@ declare -A CHECK_REMEDY=(
 )
 
 check_remedy() { printf '%s' "${CHECK_REMEDY[$1]:-see the README}"; }
+
+# Whether a Check is asked, and therefore reported: the step its row names has
+# to be on. Both passes over the table ask this one function, so the record and
+# the Probe behind it cannot disagree about whether the run asked.
+check_enabled() {
+  local needs="${CHECK_NEEDS[$1]:-}"
+  [ -z "$needs" ] || step_enabled "$needs"
+}
 
 # What the kiosk shows: an OpenSkyLight AppImage, or a server-hosted web app in
 # a browser. The two are exclusive, so the mode is one answer, not a pair of
@@ -332,19 +344,32 @@ require_step_table() {
   [ -z "$missing" ] || die "the step table is incomplete; missing:$missing"
 }
 
-# A check with no judge, no dry-run policy, or a judge with no row would put a
-# record in the plan that means nothing, so the run stops before preflight.
+# A check with no judge, no Probe, no dry-run policy, or a judge or Probe with no
+# row would put a record in the plan that means nothing, so the run stops before
+# preflight.
 require_check_table() {
   local label missing="" name
-  for label in $CHECK_LABELS; do
+  for label in $CHECK_ORDER; do
     name="judge_${label//-/_}"
+    declare -F "$name" >/dev/null 2>&1 || missing="$missing $name"
+    name="probe_${label//-/_}"
     declare -F "$name" >/dev/null 2>&1 || missing="$missing $name"
     [ -n "${CHECK_DRY[$label]:-}" ] || missing="$missing CHECK_DRY[$label]"
   done
   for name in $(compgen -A function | grep '^judge_' | tr '\n' ' '); do
     label="${name#judge_}"
     label="${label//_/-}"
-    case " $CHECK_LABELS " in
+    case " $CHECK_ORDER " in
+      *" $label "*) : ;;
+      *) missing="$missing $name (no row)" ;;
+    esac
+  done
+  # The reverse direction for Probes too: probe_all is the loop over the table,
+  # not a question, so it is the one name here that needs no row.
+  for name in $(compgen -A function | grep '^probe_' | grep -v '^probe_all$' | tr '\n' ' '); do
+    label="${name#probe_}"
+    label="${label//_/-}"
+    case " $CHECK_ORDER " in
       *" $label "*) : ;;
       *) missing="$missing $name (no row)" ;;
     esac
@@ -721,10 +746,9 @@ judge_kiosk_user() {
 # wording from the table. A caller decides nothing, so there is no third status
 # for it to get wrong.
 report_check() {
-  local label="$1" needs record status detail policy
-  needs="${CHECK_NEEDS[$label]:-}"
-  if [ -n "$needs" ] && ! step_enabled "$needs"; then
-    log "  skip  $label ($needs step is off)"
+  local label="$1" record status detail policy
+  if ! check_enabled "$label"; then
+    log "  skip  $label (${CHECK_NEEDS[$label]} step is off)"
     return 0
   fi
   record="$("judge_${label//-/_}")"
@@ -912,15 +936,26 @@ probe_secure_boot() {
   record_fact secure_boot "$state"
 }
 
-probe_disk() {
+# Where the payload will land: the install directory, or the nearest directory
+# above it that exists. Only the payload's disk Check asks this.
+payload_dir() {
   local dir="$INSTALL_DIR"
   while ! machine exists "$dir" && [ "$dir" != "/" ]; do
     dir="$(dirname "$dir")"
   done
+  printf '%s' "$dir"
+}
+
+# Two Checks ask about free space, one per path: the question is the same, so the
+# Probes are too, and each answers only its own Fact.
+probe_disk_boot() {
   if machine exists /boot; then
     record_fact disk_boot_mb "$(machine free-mb /boot)"
   fi
-  record_fact disk_payload_mb "$(machine free-mb "$dir")"
+}
+
+probe_disk_payload() {
+  record_fact disk_payload_mb "$(machine free-mb "$(payload_dir)")"
 }
 
 # One release lookup, asked once per run rather than once per step. The URL
@@ -998,30 +1033,23 @@ probe_kiosk_user() {
   record_fact kiosk_user "$state"
 }
 
-# Every fact is gathered here, before the first side effect, so a run reports
-# all of its problems at once instead of one per attempt.
+# Every question is asked here, before the first side effect, so a run reports
+# all of its problems at once instead of one per attempt. The order is the check
+# table's, which is why a row may only read facts from rows above it: `curl` is
+# asked before the two Checks that fetch with it.
 probe_all() {
-  probe_curl
-  probe_distro
-  probe_package_manager
-  probe_x11_session
-  probe_display_manager
-  if step_enabled kernel; then
-    probe_surface_repo
-  fi
-  probe_secure_boot
-  probe_disk
-  probe_payload
-  probe_kiosk_url
-  probe_firewall
-  probe_kiosk_user
+  local label
+  for label in $CHECK_ORDER; do
+    check_enabled "$label" || continue
+    "probe_${label//-/_}"
+  done
 }
 
 preflight() {
   local label failed
   log "Preflight: checking this machine before changing anything"
   probe_all
-  for label in $CHECK_LABELS; do
+  for label in $CHECK_ORDER; do
     report_check "$label"
   done
   log "Preflight: ${CHECK_WARNINGS} warning(s), ${CHECK_FAILURES} failure(s)"

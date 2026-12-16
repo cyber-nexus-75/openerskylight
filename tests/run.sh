@@ -387,6 +387,22 @@ case_check_table_guard() {
   assert_not_planned "check${TAB}" 'the run reported checks with a broken check table'
 }
 
+case_probe_table_guard() {
+  # The table proves both directions for Probes as it does for judges: a row
+  # with no Probe would report a Fact nothing asked, and a Probe with no row
+  # would ask a question nothing reports.
+  local tmp
+  tmp="$(mktemp -d)"
+  cp -r src build.sh "$tmp"/
+  sed -i 's/^probe_firewall() {/probe_firewall_gone() {/' "$tmp/src/flow.sh"
+  ( cd "$tmp" && bash build.sh >/dev/null )
+  capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  rm -rf "$tmp"
+  assert_died "probe_firewall" 'a row with no Probe was accepted'
+  assert_died "probe_firewall_gone (no row)" 'a Probe with no row was accepted'
+  assert_not_planned "check${TAB}" 'the run reported checks with a broken check table'
+}
+
 case_step_table_is_the_only_home() {
   # A step's row holds its gate, its skip line and its help text. The skip line
   # follows the reason, so a step that is off because another step is off says
