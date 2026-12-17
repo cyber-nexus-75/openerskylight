@@ -43,6 +43,10 @@ INSTALL_DIR="/opt/openskylight"
 DEFAULT_KIOSK_USER="kiosk"
 DEFAULT_APPIMAGE_REPO="cyber-nexus-75/OpenSkyLight"
 GITHUB_API="https://api.github.com"
+# electron-builder's update metadata for the Linux AppImage: the file the app
+# reads to find its next version. A release that publishes the asset without it
+# installs a kiosk that cannot update itself.
+UPDATE_METADATA_ASSET="latest-linux.yml"
 COMPANION_PORT=8420
 # Display managers a machine can plausibly run. greetd is deliberately absent:
 # it is Wayland-first, and its binary's presence does not imply an X11 session
@@ -703,8 +707,20 @@ judge_disk_payload() {
 }
 
 judge_payload() {
+  local url
+  url="$(fact payload_url)"
   case "$(fact payload)" in
-    ready) printf 'ok\t%s' "$(fact payload_url)" ;;
+    ready)
+      # A release without the update metadata installs a kiosk that can never
+      # replace itself, so the record names it while the operator is still here
+      # rather than leaving an updater that fails quietly at 3am.
+      if [ "$(fact payload_update_metadata)" = absent ]; then
+        printf 'warn\t%s (that release publishes no %s, so the kiosk cannot update itself)' \
+          "$url" "$UPDATE_METADATA_ASSET"
+      else
+        printf 'ok\t%s' "$url"
+      fi
+      ;;
     unresolved) printf 'fail\tno .AppImage asset in the latest release of %s' "${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}" ;;
     unknown) printf 'warn\tnot checked (curl missing)' ;;
   esac
@@ -961,12 +977,19 @@ probe_disk_payload() {
 # recorded here is the one the download uses, and no step writes it again: a
 # plan that cannot resolve an asset says so instead of inventing one. Browser
 # mode runs no AppImage, and its row's gate is what keeps this question out of it.
+#
+# That one answer also says whether the release can update itself: an AppImage
+# finds its next version through `latest-linux.yml`, so an asset published
+# without it installs a kiosk that never updates and never says why. An explicit
+# --appimage URL is a bare asset with no release behind it to ask, so its answer
+# stays unknown rather than guessed.
 probe_payload() {
-  local repo url
+  local repo body url
   record_fact payload_url ""
   if [ -n "$APPIMAGE_URL" ]; then
     record_fact payload ready
     record_fact payload_url "$APPIMAGE_URL"
+    record_fact payload_update_metadata unknown
     return 0
   fi
   if [ -z "$(fact curl)" ]; then
@@ -975,13 +998,19 @@ probe_payload() {
   fi
   repo="${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}"
   log "Checking $GITHUB_API/repos/$repo/releases/latest for a .AppImage asset"
-  url="$(machine fetch "$GITHUB_API/repos/$repo/releases/latest" \
+  body="$(machine fetch "$GITHUB_API/repos/$repo/releases/latest")"
+  url="$(printf '%s\n' "$body" \
     | grep -oE '"browser_download_url":\s*"[^"]+\.AppImage"' \
     | head -n1 \
     | sed -E 's/.*"(https:[^"]+)"$/\1/')" || true
   if [ -n "$url" ]; then
     record_fact payload ready
     record_fact payload_url "$url"
+    if printf '%s\n' "$body" | grep -qF -- "$UPDATE_METADATA_ASSET"; then
+      record_fact payload_update_metadata present
+    else
+      record_fact payload_update_metadata absent
+    fi
   else
     record_fact payload unresolved
   fi

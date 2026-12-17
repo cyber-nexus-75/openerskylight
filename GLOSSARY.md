@@ -63,6 +63,14 @@ What the kiosk displays: an OpenSkyLight **AppImage**, or a server-hosted web ap
 opened in a browser kiosk.
 _Avoid_: App, target, content
 
+**Self-update**:
+The app replacing its own **Payload** from GitHub Releases: the AppImage finds
+its next version through `latest-linux.yml`, downloads it, and overwrites
+`/opt/openskylight/openskylight.AppImage` in place, as the account running it.
+That is why the kiosk user owns the install directory, and why a release
+published without that metadata is a **Check record** rather than nothing.
+_Avoid_: Auto-update, upgrade, hotfix
+
 **Display manager**:
 The login service that starts the X session — lightdm, sddm, gdm3 — and where
 autologin is configured. A machine runs at most one: the active one is the

@@ -45,6 +45,23 @@ EOF
   run chmod 755 "$KIOSK_LAUNCHER"
 }
 
+# The app updates itself: it downloads the next release and replaces its own
+# AppImage in place, writing the new one beside it. The payload step installed
+# that file as root and the kiosk runs as the kiosk user, so a root-owned install
+# directory is an updater that fails to write — the display then stays on
+# whatever version was installed here, silently.
+#
+# The handover belongs where the account exists, which is this step: the payload
+# step runs before the kiosk user may be created, and a second writer would let
+# the two disagree about whose account an update lands in. A run that resolved no
+# payload has nothing to hand over, and the payload step has already said so by
+# name — the fact is what this reads, not a path it hopes is there.
+kiosk_hand_over_payload() {
+  [ "$(fact payload)" = ready ] || return 0
+  log "Handing $INSTALL_DIR to '$KIOSK_USER' so the app can replace its own AppImage"
+  run chown -R "$KIOSK_USER:" "$INSTALL_DIR"
+}
+
 # The default supervisor. A user unit gives Restart=always, which the XDG
 # autostart entry below cannot, so it is tried first.
 #
@@ -177,6 +194,7 @@ kiosk_write_autologin() {
 # entry, and the group that lets the account log in without a password prompt.
 install_kiosk_session() {
   kiosk_ensure_user
+  kiosk_hand_over_payload
   kiosk_write_launcher
   kiosk_install_supervisor
   kiosk_write_autologin

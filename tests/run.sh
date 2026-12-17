@@ -85,6 +85,29 @@ shape_no_x11() { rm -f "$1"/usr/share/xsessions/*.desktop; }
 
 shape_small_boot() { printf '/boot 50\n/ 90000\n' > "$1/df"; }
 
+# What a published release looks like from the API: the AppImage, and — unless
+# the shape says otherwise — the update metadata that lets an AppImage find its
+# next version.
+RELEASE_FIXTURE="https___api.github.com_repos_cyber-nexus-75_OpenSkyLight_releases_latest"
+
+shape_release() {
+  local root="$1" metadata="$2" entry sep=""
+  mkdir -p "$root/http"
+  {
+    printf '{"tag_name": "v1.0.0", "assets": ['
+    for entry in OpenSkyLight-1.0.0.AppImage ${metadata:+"$metadata"}; do
+      printf '%s{"name": "%s", "browser_download_url": "https://example.com/%s"}' \
+        "$sep" "$entry" "$entry"
+      sep=", "
+    done
+    printf ']}\n'
+  } > "$root/http/$RELEASE_FIXTURE"
+}
+
+shape_release_self_updating() { shape_release "$1" latest-linux.yml; }
+
+shape_release_without_update_metadata() { shape_release "$1" ''; }
+
 # Only the records, so a prose change cannot pass or fail an assertion.
 records() { printf '%s\n' "$out" | grep -a "^plan${TAB}"; }
 
@@ -345,6 +368,47 @@ case_unknown_payload_is_skipped_not_invented() {
   assert_contains "Skipping install_appimage" 'the unresolved payload was not skipped by name'
   assert_not_planned "dry-run.invalid" 'the plan invented a download URL'
   assert_not_planned "openskylight.AppImage" 'the plan described a download it cannot make'
+}
+
+case_the_install_belongs_to_the_account_that_updates_it() {
+  # The app updates itself by replacing its own AppImage, and it runs as the
+  # kiosk user. Installed by root, the write fails and the display stays on
+  # whatever version was installed here, so the kiosk user has to own the
+  # install directory.
+  capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
+  assert_ok
+  assert_planned "exec${TAB}chown${TAB}-R${TAB}kiosk:${TAB}/opt/openskylight" \
+    'the install directory was not handed to the kiosk user'
+  # A browser kiosk displays a server, so there is no file to hand over.
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/
+  assert_ok
+  assert_not_planned "${TAB}/opt/openskylight" 'browser mode chowned an AppImage it never installs'
+  # A payload that never resolved has nothing to hand over either: the plan must
+  # not name a directory no step creates.
+  capture_linux -n --appimage-repo cyber-nexus-75/OpenSkyLight
+  assert_ok
+  assert_not_planned "${TAB}/opt/openskylight" 'the plan chowned an install the run never made'
+}
+
+case_a_release_that_cannot_update_itself_says_so() {
+  # An AppImage finds its next version through latest-linux.yml, so a release
+  # that publishes the asset without it installs a kiosk that never updates. The
+  # payload Check reports the release the operator is about to install.
+  MACHINE_SHAPE=shape_release_self_updating
+  capture_linux -n --appimage-repo cyber-nexus-75/OpenSkyLight
+  assert_ok
+  assert_check payload ok https://example.com/OpenSkyLight-1.0.0.AppImage
+  assert_lacks "cannot update itself" 'a release with update metadata was reported as unable to update'
+  MACHINE_SHAPE=shape_release_without_update_metadata
+  capture_linux -n --appimage-repo cyber-nexus-75/OpenSkyLight
+  assert_ok
+  assert_check payload warn https://example.com/OpenSkyLight-1.0.0.AppImage
+  assert_contains "cannot update itself" 'the release without update metadata was not reported'
+  # An explicit --appimage URL is a bare asset with no release behind it to ask,
+  # so the run does not claim that release publishes nothing.
+  capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
+  assert_ok
+  assert_lacks "cannot update itself" 'an explicit asset URL was judged as a release'
 }
 
 case_incomplete_adapter() {
