@@ -6,13 +6,13 @@ This repo is a bring-up script, not a network service, but the kiosk it builds h
 
 - Installs packages from the linux-surface apt repo (key pinned via `signed-by` in `/etc/apt/keyrings`) and distro repos over HTTPS.
 - Downloads the OpenSkyLight AppImage over HTTPS from GitHub Releases.
-- Creates an unprivileged `kiosk` user (groups: `video`, `audio`, `input`, `autologin`) and enables LightDM autologin.
+- Creates an unprivileged `kiosk` user (groups: `video`, `audio`, `input`, `autologin`) and enables display-manager autologin (LightDM, SDDM or GDM).
 - Installs a systemd user unit (`openskylight-kiosk.service`, `Restart=always`) for the kiosk process, falling back to an XDG autostart entry.
 - Optionally opens TCP 8420 in the host firewall (see below).
 
 ## Threat model
 
-**Physical access = full session access.** LightDM autologin means anyone who can touch the device gets the kiosk session without a password. This is intentional for a wall kiosk, but it means the device should not be in a publicly reachable location, and the `kiosk` account must never be given sudo rights.
+**Physical access = full session access.** Autologin means anyone who can touch the device gets the kiosk session without a password. This is intentional for a wall kiosk, but it means the device should not be in a publicly reachable location, and the `kiosk` account must never be given sudo rights.
 
 **Companion web app port (TCP 8420).** When the OpenSkyLight companion web app is enabled in the app's settings, it listens on `0.0.0.0:8420`, and this script opens that port in ufw/firewalld for the whole LAN. Anyone on the LAN can then reach it. If you do not use the companion app from phones:
 

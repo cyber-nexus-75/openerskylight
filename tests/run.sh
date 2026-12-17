@@ -77,6 +77,29 @@ shape_hostile() {
 
 shape_gdm3() { ln -sfn /usr/lib/systemd/system/gdm3.service "$1/etc/systemd/system/display-manager.service"; }
 
+shape_gdm() { ln -sfn /usr/lib/systemd/system/gdm.service "$1/etc/systemd/system/display-manager.service"; }
+
+shape_lxdm() { ln -sfn /usr/lib/systemd/system/lxdm.service "$1/etc/systemd/system/display-manager.service"; }
+
+# GDM's own file, with the sections that are not ours and the keys we overwrite
+# already in it: the merge has to keep the former and replace the latter.
+shape_gdm_conf() {
+  mkdir -p "$1/etc/gdm"
+  cat > "$1/etc/gdm/custom.conf" <<'CONF'
+# GDM configuration storage
+
+[daemon]
+AutomaticLoginEnable=False
+FallbackSession=gnome
+
+[security]
+
+[debug]
+# Uncomment the line below to turn on debugging
+#Enable=true
+CONF
+}
+
 shape_sddm() { ln -sfn /usr/lib/systemd/system/sddm.service "$1/etc/systemd/system/display-manager.service"; }
 
 shape_no_dm() { rm -f "$1/etc/systemd/system/display-manager.service"; }
@@ -200,10 +223,13 @@ case_browser_kiosk() {
   assert_planned "exec${TAB}chmod${TAB}755${TAB}/usr/local/bin/openskylight-kiosk" 'launcher not made executable'
   assert_planned "write${TAB}/home/kiosk/.config/systemd/user/openskylight-kiosk.service" 'systemd unit not planned'
   assert_contains "Restart=always" 'unit lacks Restart=always'
-  # A unit is not started by the session, so it has to name the seat itself;
-  # without this a missing X is a restart loop instead of an error.
-  assert_contains "Environment=DISPLAY=:0" 'unit does not name the X display'
-  assert_contains "Environment=XAUTHORITY=%h/.Xauthority" 'unit does not name the X authority file'
+  # A unit is not started by the session, so a display written into it is a
+  # guess: on a Wayland session Xwayland's display is not :0 and its authority
+  # file is randomly named. The unit waits for the session to publish one and
+  # the launcher reads both from the user manager, so neither is written down.
+  assert_lacks "Environment=DISPLAY=:0" 'the unit hardcoded the :0 seat'
+  assert_lacks "Environment=XAUTHORITY=" 'the unit hardcoded an authority file'
+  assert_contains "show-environment" 'nothing waits for the session to publish a display'
   # The binary is resolved on the target at start time, not guessed in the plan.
   assert_contains 'command -v chromium' 'the launcher does not resolve the browser on the target'
   assert_lacks "/usr/bin/chromium" 'the plan invented a browser path'
@@ -286,21 +312,47 @@ case_arch_port() {
   assert_not_planned "write${TAB}/etc/apt/sources.list.d/linux-surface.list" 'the arch port planned an apt list'
 }
 
+# What a dry run must leave alone. A run that already happened on this machine
+# is the normal case, not an exception, so "changed nothing" cannot be spelled
+# "these paths do not exist": it is spelled "every one of them is as it was".
+DRY_RUN_TARGETS="/tmp/linux-surface-key.asc
+/etc/pacman.conf
+/etc/sddm.conf.d/70-openskylight-kiosk.conf
+/etc/apt/sources.list.d/linux-surface.list
+/usr/local/bin/openskylight-kiosk
+/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf
+/etc/gdm/custom.conf
+/var/lib/AccountsService/users/kiosk"
+
+# A path's state, without reading it: whether it is there at all, and its size
+# and mtime when it is. Enough to notice a write, and it works on files this
+# user cannot read.
+path_state() {
+  local path="$1"
+  if [ -e "$path" ]; then
+    printf '%s\t%s\n' "$path" "$(stat -c '%s %Y' "$path" 2>/dev/null || printf present)"
+  else
+    printf '%s\t%s\n' "$path" absent
+  fi
+}
+
 case_dry_run_changes_nothing() {
+  # Both ports, because both write: the Arch repo file and the launcher belong
+  # to the Arch port, the apt source and LightDM entry to the Debian one.
+  local dir path
+  dir="$(mktemp -d)"
+  for path in $DRY_RUN_TARGETS; do path_state "$path"; done > "$dir/before"
   capture_linux --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
   assert_ok
   capture_arch --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
   assert_ok
-  local path
-  for path in /tmp/linux-surface-key.asc /etc/pacman.conf /etc/sddm.conf.d/70-openskylight-kiosk.conf \
-    /etc/apt/sources.list.d/linux-surface.list /usr/local/bin/openskylight-kiosk \
-    /etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf; do
-    if [ -e "$path" ]; then
-      fail "a dry run wrote $path"
-    else
-      pass
-    fi
-  done
+  for path in $DRY_RUN_TARGETS; do path_state "$path"; done > "$dir/after"
+  if cmp -s "$dir/before" "$dir/after"; then
+    pass
+  else
+    fail "a dry run changed the machine: $(diff "$dir/before" "$dir/after" | sed -n 's/^> //p' | cut -f1 | tr '\n' ' ')"
+  fi
+  rm -rf "$dir"
 }
 
 case_no_x11_session_plans_no_autologin() {
@@ -325,11 +377,12 @@ case_no_x11_session_plans_no_autologin() {
 case_display_manager_without_writer() {
   # The machine's active manager decides, and a manager this flow has no writer
   # for is reported by name instead of being swapped for one that is not
-  # running: the check says so, and no entry is planned.
-  MACHINE_SHAPE=shape_gdm3
+  # running: the check says so, and no entry is planned. GDM has a writer now,
+  # so lxdm is the machine this case needs.
+  MACHINE_SHAPE=shape_lxdm
   capture_linux -n --kiosk-url http://127.0.0.1:8420/
   assert_ok
-  assert_check display-manager warn "gdm3 is active; this flow writes autologin for lightdm sddm"
+  assert_check display-manager warn "lxdm is active; this flow writes autologin for gdm gdm3 lightdm sddm"
   assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
     'planned an entry for a manager the machine is not running'
   assert_lacks "Configuring LightDM autologin" 'configured a manager the machine is not running'
@@ -562,7 +615,7 @@ case_judge_is_a_pure_reader() {
     printf "disk=[%s]\n" "$(judge_disk_boot)"
     record_fact display_manager lightdm
     printf "dm=[%s]\n" "$(judge_display_manager)"
-    record_fact display_manager gdm3
+    record_fact display_manager lxdm
     printf "dm-nowriter=[%s]\n" "$(judge_display_manager)"
     record_fact display_manager ""
     record_fact display_managers_installed "sddm lightdm"
@@ -573,7 +626,7 @@ case_judge_is_a_pure_reader() {
   assert_contains "unknown=[warn${TAB}" 'an unrecognised distro should warn'
   assert_contains "disk=[fail${TAB}50 MB free, need 200 MB]" 'a small /boot should fail'
   assert_contains "dm=[ok${TAB}lightdm (active)]" 'an active manager with a writer should be ok'
-  assert_contains "dm-nowriter=[fail${TAB}gdm3 is active" 'an active manager with no writer should fail'
+  assert_contains "dm-nowriter=[fail${TAB}lxdm is active" 'an active manager with no writer should fail'
   assert_contains "dm-inactive=[warn${TAB}no display manager active; installed: sddm lightdm]" \
     'installed-but-inactive should warn by name'
 }
@@ -710,6 +763,72 @@ case_summary_prints_the_mok_password() {
   assert_contains "one-time password: SECRETPW" 'the summary did not print the enrollment password'
   assert_contains "password the package printed during install" \
     'a port that generates no password was not told where the password comes from'
+}
+
+# ── GDM ─────────────────────────────────────────────────────────────────
+# GDM has no drop-in directory: it keeps one file, and the account's session
+# lives in accountsservice. Both writers have to keep what they do not own.
+
+case_gdm_autologin() {
+  # The merge keeps the sections that are not ours, replaces the keys that are,
+  # and pins the probed X11 session where GDM actually reads it.
+  MACHINE_SHAPE="shape_gdm3 shape_gdm_conf"
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/
+  assert_ok
+  assert_check display-manager ok "gdm3 (active)"
+  assert_planned "write${TAB}/etc/gdm/custom.conf" 'GDM conf not planned'
+  assert_contains "AutomaticLogin=kiosk" 'GDM autologin user missing'
+  assert_contains "AutomaticLoginEnable=True" 'GDM autologin not enabled'
+  assert_lacks "AutomaticLoginEnable=False" 'the disabled key was not replaced'
+  assert_contains "FallbackSession=xfce" 'autologin is not pinned to the X11 session'
+  assert_lacks "FallbackSession=gnome" 'a stale FallbackSession was left behind'
+  assert_contains "[security]" 'the merge dropped a section that is not ours'
+  assert_planned "write${TAB}/var/lib/AccountsService/users/kiosk" 'GDM session not pinned'
+  assert_contains "XSession=xfce" 'the probed session name did not reach the pin'
+  assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
+    'planned a LightDM entry on a GDM machine'
+  assert_not_planned "write${TAB}/etc/sddm.conf.d/70-openskylight-kiosk.conf" \
+    'planned an SDDM entry on a GDM machine'
+}
+
+case_gdm_without_a_custom_conf() {
+  # A machine whose /etc/gdm/custom.conf does not exist gets the [daemon]
+  # section appended, not an empty file. gdm is the unit Arch ships and gdm3
+  # Ubuntu's: both names reach this one writer.
+  MACHINE_SHAPE=shape_gdm
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/
+  assert_ok
+  assert_check display-manager ok "gdm (active)"
+  assert_planned "write${TAB}/etc/gdm/custom.conf" 'GDM conf not planned'
+  assert_contains "[daemon]" 'the missing file got no [daemon] section'
+  assert_contains "AutomaticLogin=kiosk" 'GDM autologin user missing'
+  assert_contains "FallbackSession=xfce" 'the new section did not pin the X11 session'
+}
+
+case_launcher_finds_the_authority() {
+  # The display belongs to the session: a Wayland session gives Xwayland a
+  # display that is not :0 and an authority file with a random name, so the
+  # launcher reads both from the user manager and keeps the conventional paths
+  # only as a last resort.
+  capture_arch --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
+  assert_ok
+  assert_planned "write${TAB}/usr/local/bin/openskylight-kiosk" 'launcher not planned'
+  assert_contains "show-environment" 'the launcher does not read the display from the user manager'
+  assert_contains "WAYLAND_DISPLAY" 'the launcher does not carry the Wayland display name'
+  assert_contains '$HOME/.Xauthority' 'the launcher does not keep the conventional authority fallback'
+  assert_contains "gdm/Xauthority" 'the launcher does not keep the GDM authority fallback'
+  assert_contains "openskylight.AppImage --kiosk" 'the launcher does not start the payload in kiosk mode'
+}
+
+case_no_lock_autostart() {
+  # A locked kiosk session cannot be unlocked by an account without a password,
+  # so the session is told at login to stop locking itself.
+  capture_arch --dry-run --kiosk-url http://127.0.0.1:8420/
+  assert_ok
+  assert_planned "write${TAB}/home/kiosk/.config/autostart/osl-disable-screen-lock.desktop" \
+    'the no-lock autostart entry is not planned'
+  assert_contains "disable-lock-screen true" 'the entry does not disable the lock screen'
+  assert_contains "idle-delay 0" 'the entry does not disable idle blanking'
 }
 
 # ── runner ──────────────────────────────────────────────────────────────
