@@ -312,21 +312,47 @@ case_arch_port() {
   assert_not_planned "write${TAB}/etc/apt/sources.list.d/linux-surface.list" 'the arch port planned an apt list'
 }
 
+# What a dry run must leave alone. A run that already happened on this machine
+# is the normal case, not an exception, so "changed nothing" cannot be spelled
+# "these paths do not exist": it is spelled "every one of them is as it was".
+DRY_RUN_TARGETS="/tmp/linux-surface-key.asc
+/etc/pacman.conf
+/etc/sddm.conf.d/70-openskylight-kiosk.conf
+/etc/apt/sources.list.d/linux-surface.list
+/usr/local/bin/openskylight-kiosk
+/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf
+/etc/gdm/custom.conf
+/var/lib/AccountsService/users/kiosk"
+
+# A path's state, without reading it: whether it is there at all, and its size
+# and mtime when it is. Enough to notice a write, and it works on files this
+# user cannot read.
+path_state() {
+  local path="$1"
+  if [ -e "$path" ]; then
+    printf '%s\t%s\n' "$path" "$(stat -c '%s %Y' "$path" 2>/dev/null || printf present)"
+  else
+    printf '%s\t%s\n' "$path" absent
+  fi
+}
+
 case_dry_run_changes_nothing() {
+  # Both ports, because both write: the Arch repo file and the launcher belong
+  # to the Arch port, the apt source and LightDM entry to the Debian one.
+  local dir path
+  dir="$(mktemp -d)"
+  for path in $DRY_RUN_TARGETS; do path_state "$path"; done > "$dir/before"
   capture_linux --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
   assert_ok
   capture_arch --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
   assert_ok
-  local path
-  for path in /tmp/linux-surface-key.asc /etc/pacman.conf /etc/sddm.conf.d/70-openskylight-kiosk.conf \
-    /etc/apt/sources.list.d/linux-surface.list /usr/local/bin/openskylight-kiosk \
-    /etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf; do
-    if [ -e "$path" ]; then
-      fail "a dry run wrote $path"
-    else
-      pass
-    fi
-  done
+  for path in $DRY_RUN_TARGETS; do path_state "$path"; done > "$dir/after"
+  if cmp -s "$dir/before" "$dir/after"; then
+    pass
+  else
+    fail "a dry run changed the machine: $(diff "$dir/before" "$dir/after" | sed -n 's/^> //p' | cut -f1 | tr '\n' ' ')"
+  fi
+  rm -rf "$dir"
 }
 
 case_no_x11_session_plans_no_autologin() {
