@@ -43,6 +43,10 @@ INSTALL_DIR="/opt/openskylight"
 DEFAULT_KIOSK_USER="kiosk"
 DEFAULT_APPIMAGE_REPO="cyber-nexus-75/OpenSkyLight"
 GITHUB_API="https://api.github.com"
+# electron-builder's update metadata for the Linux AppImage: the file the app
+# reads to find its next version. A release that publishes the asset without it
+# installs a kiosk that cannot update itself.
+UPDATE_METADATA_ASSET="latest-linux.yml"
 COMPANION_PORT=8420
 # Display managers a machine can plausibly run. greetd is deliberately absent:
 # it is Wayland-first, and its binary's presence does not imply an X11 session
@@ -74,6 +78,78 @@ require_fact() {
   printf '%s' "$value"
 }
 
+# ── The machine ─────────────────────────────────────────────────────────
+# Everything the run learns about the machine goes through the questions below,
+# and one of two adapters answers them: the real machine, or a fixture machine
+# assembled from a directory. A Probe asks a question instead of running
+# command -v, df or id itself, so the same Probe can be exercised on a laptop, on
+# the Surface and in CI without a second code path, and "which machine is this"
+# is one answer rather than six overrides.
+#
+# Questions that produce a value read empty when there is nothing to answer, so a
+# caller never trips `set -e` on a machine that simply lacks the file:
+#   read <path>              the file's contents
+#   list <dir> <glob>        matching entries, one per line
+#   link <path>              what the symlink points at
+#   byte <path> <offset>     that byte as a decimal number
+#   command <name>           where the command resolves to
+#   free-mb <path>           megabytes free on that filesystem
+#   fetch <url>              the response body
+# Questions that are a yes or no return a status instead:
+#   exists <path>            the path is there
+#   user <name>              the account exists
+#   reachable <url>          the host answered
+#
+# MACHINE_ROOT points the run at a fixture machine instead; the suite is its only
+# caller.
+MACHINE_ADAPTER="${MACHINE_ADAPTER:-${MACHINE_ROOT:+fixture}}"
+MACHINE_ADAPTER="${MACHINE_ADAPTER:-real}"
+
+machine() { "machine_$MACHINE_ADAPTER" "$@"; }
+
+machine_real() {
+  local question="$1" path
+  shift
+  case "$question" in
+    read) cat "$1" 2>/dev/null || true ;;
+    exists) [ -e "$1" ] ;;
+    list) for path in "$1"/$2; do [ -e "$path" ] && basename "$path"; done; return 0 ;;
+    link) [ -L "$1" ] && readlink "$1" || true ;;
+    byte) od -An -tu1 -j"$2" -N1 "$1" 2>/dev/null | tr -d '[:space:]' || true ;;
+    command) command -v "$1" 2>/dev/null || true ;;
+    free-mb) df -Pm "$1" 2>/dev/null | awk 'NR==2 {print $4}' || true ;;
+    user) id "$1" >/dev/null 2>&1 ;;
+    fetch) curl -q -fsSL --max-time 15 "$1" 2>/dev/null || true ;;
+    reachable) http_reachable "$1" ;;
+    *) die "unknown machine question '$question'" ;;
+  esac
+}
+
+# The fixture machine: the same questions answered from one directory, so the
+# suite assembles a machine in one place. Files sit at their real paths under
+# MACHINE_ROOT, except the three questions a tree cannot express — which command
+# exists (bin/), what the filesystem reports (df) and which hosts answer
+# (network) — and a fetched URL's body (http/, named after the URL).
+machine_fixture() {
+  local question="$1" root="${MACHINE_ROOT:-}" path
+  shift
+  [ -n "$root" ] || die "a fixture machine needs MACHINE_ROOT: the directory to read the machine from"
+  root="${root%/}"
+  case "$question" in
+    read) cat "$root$1" 2>/dev/null || true ;;
+    exists) [ -e "$root$1" ] ;;
+    list) for path in "$root$1"/$2; do [ -e "$path" ] && basename "$path"; done; return 0 ;;
+    link) [ -L "$root$1" ] && readlink "$root$1" || true ;;
+    byte) od -An -tu1 -j"$2" -N1 "$root$1" 2>/dev/null | tr -d '[:space:]' || true ;;
+    command) [ -x "$root/bin/$1" ] && printf '%s' "$1" || true ;;
+    free-mb) awk -v want="$1" '$1 == want {print $2}' "$root/df" 2>/dev/null || true ;;
+    user) [ -e "$root/users/$1" ] ;;
+    fetch) cat "$root/http/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')" 2>/dev/null || true ;;
+    reachable) awk -v want="$1" '$1 == want {found = 1} END {exit !found}' "$root/network" 2>/dev/null ;;
+    *) die "unknown machine question '$question'" ;;
+  esac
+}
+
 CHECK_WARNINGS=0
 CHECK_FAILURES=0
 CHECK_FAILED_FACTS=""
@@ -88,13 +164,15 @@ PLAN_FAIL_WORDS="${OSL_PLAN_FAIL:-}"
 
 # ── The check table ─────────────────────────────────────────────────────
 # A preflight report is a list of named checks, one plan record each. A check
-# is written down once: the label the record prints, the step whose gate
-# decides whether it runs at all, how it behaves in a dry run, and the remedy a
-# failure prints. The verdict is judge_<label>, which reads the facts it needs
-# and prints "<status><TAB><detail>" — a pure reader of the store, so a test can
-# exercise a check without running a preflight. require_check_table proves the
-# three agree before the run starts.
-CHECK_LABELS="distro package-manager curl x11-session display-manager surface-repo secure-boot disk-boot disk-payload payload kiosk-url firewall kiosk-user"
+# is written down once, keyed by the label the record prints: the question the
+# run asks is probe_<label>, the verdict it reaches is judge_<label>, the step
+# whose gate decides whether it is asked at all, how it behaves in a dry run,
+# and the remedy a failure prints. Both functions are named after the label, so
+# the table has one list rather than three; a judge reads the facts it needs and
+# prints "<status><TAB><detail>", so a test can exercise a check without running
+# a preflight. require_check_table proves the members agree before the run
+# starts.
+CHECK_ORDER="distro package-manager curl x11-session display-manager surface-repo secure-boot disk-boot disk-payload payload kiosk-url firewall kiosk-user"
 
 # target: the machine the kiosk will run on, and a --dry-run often runs
 # somewhere else (a CI runner, a laptop), so a failure there is reported as a
@@ -107,7 +185,9 @@ declare -A CHECK_DRY=(
 )
 
 # The step whose gate decides whether the check runs (see step_enabled). Empty
-# means the check runs on every machine, in every mode.
+# means the check runs on every machine, in every mode. One reader, check_enabled,
+# answers it for both the question and the record, so a Check and the Probe that
+# answers it cannot disagree about whether the run asked.
 declare -A CHECK_NEEDS=(
   [distro]="" [package-manager]="" [curl]=""
   [x11-session]=autologin [display-manager]=autologin [surface-repo]=kernel
@@ -133,6 +213,14 @@ declare -A CHECK_REMEDY=(
 
 check_remedy() { printf '%s' "${CHECK_REMEDY[$1]:-see the README}"; }
 
+# Whether a Check is asked, and therefore reported: the step its row names has
+# to be on. Both passes over the table ask this one function, so the record and
+# the Probe behind it cannot disagree about whether the run asked.
+check_enabled() {
+  local needs="${CHECK_NEEDS[$1]:-}"
+  [ -z "$needs" ] || step_enabled "$needs"
+}
+
 # What the kiosk shows: an OpenSkyLight AppImage, or a server-hosted web app in
 # a browser. The two are exclusive, so the mode is one answer, not a pair of
 # globals each step re-tests.
@@ -146,34 +234,146 @@ payload_mode() {
 
 payload_mode_is() { [ "$(payload_mode)" = "$1" ]; }
 
-# Whether a step runs in this mode. The steps are the ones main performs, and a
-# gate is read here and nowhere else, so preflight and main cannot disagree
-# about whether something will happen.
+# ── The step table ──────────────────────────────────────────────────────
+# One row per step of the bring-up, in the order the run performs them: the flag
+# that turns it off, the state that flag clears, the mode that selects it, the
+# step it needs, the line it logs when it does not run, the usage text and the
+# procedure that performs it. Every reader — step_enabled, parse_args, usage,
+# probe_all and main — asks this table, so a new gated step is one row here and
+# the flag's spelling, default, gate, skip line and help text cannot drift apart.
+STEP_ORDER="kernel mok payload browser autologin firewall"
+
+declare -A STEP_FLAG=(
+  [kernel]=--skip-kernel [mok]=--skip-mok [payload]="" [browser]=""
+  [autologin]=--skip-autologin [firewall]=--skip-firewall
+)
+
+# The state the flag clears. Empty for a step the payload mode selects instead.
+declare -A STEP_STATE=(
+  [kernel]=WITH_KERNEL [mok]=WITH_MOK [payload]=""
+  [browser]="" [autologin]=WITH_AUTOLOGIN [firewall]=WITH_FIREWALL
+)
+
+declare -A STEP_MODE=( [payload]=appimage [browser]=browser )
+
+# A step that cannot run unless another one does: the MOK package enrols a key
+# the kernel step installed, so it is off whenever the kernel step is.
+declare -A STEP_NEEDS=( [mok]=kernel )
+
+# What a skipped step says, without the verb: skip() adds "Skipping" and records
+# the rest, so the same words reach the operator and the summary.
+declare -A STEP_SKIP=(
+  [kernel]="kernel installation (--skip-kernel)"
+  [mok]="Secure Boot key enrollment (--skip-mok)"
+  [payload]="AppImage installation (browser mode)"
+  [browser]="the browser kiosk (AppImage mode)"
+  [autologin]="autologin and autostart (--skip-autologin)"
+  [firewall]="firewall configuration (--skip-firewall)"
+)
+
+declare -A STEP_USAGE=(
+  [kernel]="Do not add the linux-surface repo or install the kernel (for an already-converted machine)"
+  [mok]="Do not enroll the linux-surface Secure Boot key"
+  [autologin]="Do not configure the display manager autologin or the autostart entry"
+  [firewall]="Do not open the companion web app port (TCP $COMPANION_PORT)"
+)
+
+declare -A STEP_RUN=(
+  [kernel]=run_kernel_step [mok]=enroll_mok [payload]=install_appimage
+  [browser]=install_browser_kiosk [autologin]=install_kiosk_session
+  [firewall]=configure_firewall
+)
+
+# Whether a step runs. One gate, read by preflight and main alike, so a check and
+# the step it gates cannot disagree about whether something will happen.
 step_enabled() {
-  case "$1" in
-    kernel) [ "$WITH_KERNEL" -eq 1 ] ;;
-    mok) [ "$WITH_KERNEL" -eq 1 ] && [ "$WITH_MOK" -eq 1 ] ;;
-    payload) payload_mode_is appimage ;;
-    browser) payload_mode_is browser ;;
-    autologin) [ "$WITH_AUTOLOGIN" -eq 1 ] ;;
-    firewall) [ "$WITH_FIREWALL" -eq 1 ] ;;
-    *) die "unknown step '$1'" ;;
+  local step="$1" state mode needs
+  case " $STEP_ORDER " in
+    *" $step "*) : ;;
+    *) die "unknown step '$step'" ;;
   esac
+  state="${STEP_STATE[$step]:-}"
+  if [ -n "$state" ] && [ "${!state}" -eq 0 ]; then
+    return 1
+  fi
+  mode="${STEP_MODE[$step]:-}"
+  if [ -n "$mode" ] && ! payload_mode_is "$mode"; then
+    return 1
+  fi
+  needs="${STEP_NEEDS[$step]:-}"
+  if [ -n "$needs" ] && ! step_enabled "$needs"; then
+    return 1
+  fi
+  return 0
 }
 
-# A check with no judge, no dry-run policy, or a judge with no row would put a
-# record in the plan that means nothing, so the run stops before preflight.
+# Why a step does not run, in the terms the table records: the step it depends
+# on, or the mode that selects it, or the flag the operator passed.
+step_skip_line() {
+  local step="$1" needs
+  needs="${STEP_NEEDS[$step]:-}"
+  if [ -n "$needs" ] && ! step_enabled "$needs"; then
+    printf '%s (%s step is off)' "$step" "$needs"
+    return 0
+  fi
+  printf '%s' "${STEP_SKIP[$step]:-}"
+}
+
+# The step a --skip-* flag turns off, so parse_args carries no copy of the flag
+# vocabulary and an unknown --skip-* is refused like any other unknown option.
+step_for_flag() {
+  local flag="$1" step
+  for step in $STEP_ORDER; do
+    if [ -n "${STEP_FLAG[$step]:-}" ] && [ "${STEP_FLAG[$step]}" = "$flag" ]; then
+      printf '%s' "$step"
+      return 0
+    fi
+  done
+}
+
+# A row with no procedure, no skip line, a state that is not declared or a flag
+# with no help text would make main log nothing or fail at the last moment, so
+# the table proves itself before the run starts, as the check table does.
+require_step_table() {
+  local step state missing=""
+  for step in $STEP_ORDER; do
+    declare -F "${STEP_RUN[$step]:-}" >/dev/null 2>&1 \
+      || missing="$missing STEP_RUN[$step]=${STEP_RUN[$step]:-}"
+    [ -n "${STEP_SKIP[$step]:-}" ] || missing="$missing STEP_SKIP[$step]"
+    state="${STEP_STATE[$step]:-}"
+    [ -z "$state" ] || declare -p "$state" >/dev/null 2>&1 || missing="$missing $state"
+    [ -z "${STEP_FLAG[$step]:-}" ] || [ -n "${STEP_USAGE[$step]:-}" ] \
+      || missing="$missing STEP_USAGE[$step]"
+  done
+  [ -z "$missing" ] || die "the step table is incomplete; missing:$missing"
+}
+
+# A check with no judge, no Probe, no dry-run policy, or a judge or Probe with no
+# row would put a record in the plan that means nothing, so the run stops before
+# preflight.
 require_check_table() {
   local label missing="" name
-  for label in $CHECK_LABELS; do
+  for label in $CHECK_ORDER; do
     name="judge_${label//-/_}"
+    declare -F "$name" >/dev/null 2>&1 || missing="$missing $name"
+    name="probe_${label//-/_}"
     declare -F "$name" >/dev/null 2>&1 || missing="$missing $name"
     [ -n "${CHECK_DRY[$label]:-}" ] || missing="$missing CHECK_DRY[$label]"
   done
   for name in $(compgen -A function | grep '^judge_' | tr '\n' ' '); do
     label="${name#judge_}"
     label="${label//_/-}"
-    case " $CHECK_LABELS " in
+    case " $CHECK_ORDER " in
+      *" $label "*) : ;;
+      *) missing="$missing $name (no row)" ;;
+    esac
+  done
+  # The reverse direction for Probes too: probe_all is the loop over the table,
+  # not a question, so it is the one name here that needs no row.
+  for name in $(compgen -A function | grep '^probe_' | grep -v '^probe_all$' | tr '\n' ' '); do
+    label="${name#probe_}"
+    label="${label//_/-}"
+    case " $CHECK_ORDER " in
       *" $label "*) : ;;
       *) missing="$missing $name (no row)" ;;
     esac
@@ -222,18 +422,49 @@ url_is_safe() {
   esac
 }
 
-# One machine-readable record per action, so tests assert on argv not prose.
+# ── The run record ──────────────────────────────────────────────────────
+# One machine-readable record per action, so tests assert on argv not prose. A
+# dry run prints the record — that print is the plan — and every run keeps it, so
+# the summary at the end reads what the run actually did. Entries are
+# "kind<TAB>words": exec, write and append for work done, fail for a step that
+# failed, skip for one the run declined.
+declare -a RUN_RECORD=()
+
+record() { RUN_RECORD+=("$1"$'\t'"$2"); }
+
 plan() {
   local kind="$1"
   shift
+  record "$kind" "$*"
+  [ "$DRY_RUN" -eq 1 ] || return 0
   printf 'plan\t%s' "$kind"
   printf '\t%s' "$@"
   printf '\n'
 }
 
+# Every recorded word sequence of one kind, one per line: the reader the summary
+# is built from. Empty under `set -u` before the first record, like fact.
+run_records_of() {
+  local prefix entry
+  prefix="$1"$'\t'
+  for entry in ${RUN_RECORD[@]+"${RUN_RECORD[@]}"}; do
+    case "$entry" in
+      "$prefix"*) printf '%s\n' "${entry:${#prefix}}" ;;
+    esac
+  done
+  return 0
+}
+
+# A step the run declined, by name: the line the operator reads and the record
+# the summary counts are the same act, so a skip cannot be logged and unrecorded.
+skip() {
+  record skip "$*"
+  log "Skipping $*"
+}
+
 # A side effect, and what happens when it fails. Every step crosses this seam,
-# so the failure rule is one word at the call rather than a `|| log` at each of
-# forty of them:
+# either as argv (here) or as content on stdin (step_write below), so the failure
+# rule is one word at the call rather than a `|| log` at each of fifty of them:
 #   fatal     the run stops (the default: the bring-up cannot do without it)
 #   warn      log it and carry on (nice-to-have, e.g. camera firmware)
 #   fallback  report the failure to the caller, which has an alternative
@@ -264,8 +495,10 @@ run() {
     return 0
   fi
   if "$@"; then
+    plan exec "$@"
     return 0
   fi
+  plan fail "$@"
   case "$policy" in
     warn)
       log "warning: $* failed (continuing)"
@@ -319,27 +552,60 @@ install_first() {
   return 1
 }
 
-# Write stdin to a file, or just print the content in dry-run mode.
-write_file() {
-  local dest="$1"
+# Writing a file is a side effect, so it crosses the same seam `run` is: the
+# policy word, the Plan record, the --plan-fail word and the error prefix are one
+# vocabulary for both shapes, and the content arrives on stdin. Inlining either
+# branch at the seven writes would re-derive the dry-run case, the content indent
+# and the failure policy at each of them.
+step_write() {
+  local verb="$1" policy=fatal dest rc=0
+  shift
+  case "${1:-}" in
+    fatal|warn|fallback)
+      policy="$1"
+      shift
+      ;;
+  esac
+  dest="${1:-}"
+  [ -n "$dest" ] || die "a write step needs a destination path"
   if [ "$DRY_RUN" -eq 1 ]; then
-    plan write "$dest"
+    if plan_fails "$dest"; then
+      plan fail "$dest"
+      if [ "$policy" = "warn" ]; then
+        log "  warning: $verb $dest would fail (continuing)"
+        return 0
+      fi
+      return 1
+    fi
+    plan "$verb" "$dest"
     sed 's/^/    /'
-  else
-    cat > "$dest"
+    return 0
   fi
+  if [ "$verb" = "append" ]; then
+    cat >> "$dest" || rc=$?
+  else
+    cat > "$dest" || rc=$?
+  fi
+  if [ "$rc" -eq 0 ]; then
+    plan "$verb" "$dest"
+    return 0
+  fi
+  plan fail "$dest"
+  case "$policy" in
+    warn)
+      log "warning: $verb $dest failed (continuing)"
+      return 0
+      ;;
+    fatal) die "step failed: $verb $dest" ;;
+    *) return 1 ;;
+  esac
 }
 
+# Write stdin to a file, or just print the content in dry-run mode.
+write_file() { step_write write "$@"; }
+
 # Append stdin to a file, or just print the content in dry-run mode.
-append_file() {
-  local dest="$1"
-  if [ "$DRY_RUN" -eq 1 ]; then
-    plan append "$dest"
-    sed 's/^/    /'
-  else
-    cat >> "$dest"
-  fi
-}
+append_file() { step_write append "$@"; }
 
 # One verdict per row of the check table, in the same order: "<status><TAB>
 # <detail>". A judge only reads facts, so the decision for a check can be
@@ -378,7 +644,7 @@ judge_x11_session() {
   if [ -n "$session" ]; then
     printf 'ok\t%s' "$session"
   else
-    printf 'fail\tno X11 session in %s' "${XSESSIONS_DIR:-/usr/share/xsessions}"
+    printf 'fail\tno X11 session in /usr/share/xsessions'
   fi
 }
 
@@ -441,11 +707,22 @@ judge_disk_payload() {
 }
 
 judge_payload() {
+  local url
+  url="$(fact payload_url)"
   case "$(fact payload)" in
-    ready) printf 'ok\t%s' "$(fact payload_url)" ;;
+    ready)
+      # A release without the update metadata installs a kiosk that can never
+      # replace itself, so the record names it while the operator is still here
+      # rather than leaving an updater that fails quietly at 3am.
+      if [ "$(fact payload_update_metadata)" = absent ]; then
+        printf 'warn\t%s (that release publishes no %s, so the kiosk cannot update itself)' \
+          "$url" "$UPDATE_METADATA_ASSET"
+      else
+        printf 'ok\t%s' "$url"
+      fi
+      ;;
     unresolved) printf 'fail\tno .AppImage asset in the latest release of %s' "${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}" ;;
     unknown) printf 'warn\tnot checked (curl missing)' ;;
-    *) printf 'ok\texplicit --appimage URL' ;;
   esac
 }
 
@@ -482,15 +759,14 @@ judge_kiosk_user() {
 
 # One check record: the verdict from the judge, the dry-run policy and the
 # wording from the table. A caller decides nothing, so there is no third status
-# for it to get wrong.
+# for it to get wrong — not even a skipped one: a Check the run did not ask has
+# no verdict, so preflight never calls this for one (ADR-0003).
 report_check() {
-  local label="$1" needs record status detail policy
-  needs="${CHECK_NEEDS[$label]:-}"
-  if [ -n "$needs" ] && ! step_enabled "$needs"; then
-    log "  skip  $label ($needs step is off)"
-    return 0
-  fi
+  local label="$1" record status detail policy
   record="$("judge_${label//-/_}")"
+  if [ -z "$record" ]; then
+    die "the '$label' check produced no verdict; judge_${label//-/_} does not cover the fact it was given"
+  fi
   status="${record%%$'\t'*}"
   if [ "$status" = "$record" ]; then
     detail=""
@@ -548,24 +824,49 @@ url_origin() {
   printf '%s%s/' "$scheme" "$rest"
 }
 
-free_mb() {
-  df -Pm "$1" 2>/dev/null | awk 'NR==2 {print $4}'
+# The facts below are read from the machine the same way on every port; only the
+# datum the adapter declares differs, so the discovery lives here, and each Probe
+# asks the machine a question instead of reading the machine itself.
+# A distribution's release file is machine text, and the flow's rule is that a
+# seam takes argv and never a string to execute — so this reads the assignments
+# it needs instead of sourcing the file. A line that is not KEY=value matches
+# nothing, so a malformed file is a distro the run reports rather than a line it
+# runs, and a fixture can express a computed ID without the run computing it.
+# An absent key reads empty, the way fact does, so `set -e` is not a trap for a
+# file that simply omits one.
+os_release_value() {
+  local release="$1" key="$2" line
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "$key="*) : ;;
+      *) continue ;;
+    esac
+    line="${line#*=}"
+    # One layer of matching quotes, the way the shell's own reader would.
+    case "$line" in
+      \"*\") line="${line#\"}" ; line="${line%\"}" ;;
+      \'*\') line="${line#\'}" ; line="${line%\'}" ;;
+    esac
+    printf '%s' "$line"
+    return 0
+  done <<< "$release"
+  return 0
 }
 
-# The five facts below are read from the machine the same way on every port;
-# only the datum the adapter declares differs, so the discovery lives here.
 probe_distro() {
-  local os_release="${OS_RELEASE_FILE:-/etc/os-release}" token
+  local os_release="/etc/os-release" token id id_like release
   local name="unknown" support="unsupported"
-  if [ -r "$os_release" ]; then
-    # shellcheck source=/dev/null
-    . "$os_release"
-    name="${PRETTY_NAME:-${ID:-unknown}}"
+  release="$(machine read "$os_release")"
+  if [ -n "$release" ]; then
+    id="$(os_release_value "$release" ID)"
+    id_like="$(os_release_value "$release" ID_LIKE)"
+    name="$(os_release_value "$release" PRETTY_NAME)"
+    [ -n "$name" ] || name="${id:-unknown}"
     case " ${ADAPTER_SUPPORTED_IDS:-} " in
-      *" ${ID:-} "*) support="supported" ;;
+      *" $id "*) support="supported" ;;
       *)
         for token in ${ADAPTER_DERIVATIVE_TOKENS:-}; do
-          case " ${ID_LIKE:-} " in
+          case " $id_like " in
             *" $token "*) support="derivative"; break ;;
           esac
         done
@@ -578,26 +879,24 @@ probe_distro() {
 
 probe_package_manager() {
   local found=""
+  # The port names the manager; the machine says whether it is installed, and the
+  # fact keeps the name the port declared.
   if [ -n "${ADAPTER_PACKAGE_MANAGER:-}" ] \
-    && command -v "$ADAPTER_PACKAGE_MANAGER" >/dev/null 2>&1; then
+    && [ -n "$(machine command "$ADAPTER_PACKAGE_MANAGER")" ]; then
     found="$ADAPTER_PACKAGE_MANAGER"
   fi
   record_fact package_manager "$found"
 }
 
 # First .desktop session in the directory, alphabetically, as autologin needs a
-# session name and not a path. XSESSIONS_DIR overrides the directory the way
-# OS_RELEASE_FILE overrides /etc/os-release, so a test can supply the shape.
+# session name and not a path. The directory is the machine's, so a fixture
+# machine answers it too.
 probe_x11_session() {
-  local dir="${XSESSIONS_DIR:-/usr/share/xsessions}" entry session=""
-  if [ -d "$dir" ]; then
-    for entry in "$dir"/*.desktop; do
-      [ -e "$entry" ] || continue
-      session="$(basename "$entry")"
-      session="${session%.desktop}"
-      break
-    done
-  fi
+  local entry session=""
+  for entry in $(machine list /usr/share/xsessions '*.desktop'); do
+    session="${entry%.desktop}"
+    break
+  done
   record_fact x11_session "$session"
 }
 
@@ -605,22 +904,18 @@ probe_x11_session() {
 # display-manager.service at, which is the same symlink on every port. The
 # installed managers are reported beside it: a machine with a manager installed
 # but not active cannot be autologged into, and saying so beats picking one and
-# writing a file nothing reads. DISPLAY_MANAGER_DIR overrides the directory the
-# way OS_RELEASE_FILE and XSESSIONS_DIR do, so a test can supply the shape.
+# writing a file nothing reads.
 probe_display_manager() {
-  local dir="${DISPLAY_MANAGER_DIR:-/etc/systemd/system}"
   local active="" installed="" dm
-  if [ -L "$dir/display-manager.service" ] || [ -e "$dir/display-manager.service" ]; then
-    active="$(readlink "$dir/display-manager.service" 2>/dev/null || true)"
-    case "$active" in
-      # A manager masked with `systemctl mask` points at /dev/null: nothing will
-      # start the session, so it is not an active manager either.
-      /dev/null) active="" ;;
-      *) active="${active##*/}" ; active="${active%.service}" ;;
-    esac
-  fi
+  active="$(machine link /etc/systemd/system/display-manager.service)"
+  case "$active" in
+    # A manager masked with `systemctl mask` points at /dev/null: nothing will
+    # start the session, so it is not an active manager either.
+    ""|/dev/null) active="" ;;
+    *) active="${active##*/}" ; active="${active%.service}" ;;
+  esac
   for dm in $KNOWN_DISPLAY_MANAGERS; do
-    if command -v "$dm" >/dev/null 2>&1; then
+    if [ -n "$(machine command "$dm")" ]; then
       installed="${installed:+$installed }$dm"
     fi
   done
@@ -631,58 +926,70 @@ probe_display_manager() {
 probe_surface_repo() {
   local state="unreachable"
   if [ -n "${ADAPTER_SURFACE_REPO_URL:-}" ] && [ -n "$(fact curl)" ] \
-    && http_reachable "$ADAPTER_SURFACE_REPO_URL"; then
+    && machine reachable "$ADAPTER_SURFACE_REPO_URL"; then
     state="reachable"
   fi
   record_fact surface_repo "$state"
 }
 
 probe_curl() {
-  record_fact curl "$(command -v curl 2>/dev/null || true)"
+  record_fact curl "$(machine command curl)"
 }
 
 # Secure Boot state lives in the same efivars on every distro, so this probe is
 # platform-neutral and needs no extra package to answer.
 probe_secure_boot() {
   local f value state="unknown"
-  for f in /sys/firmware/efi/efivars/SecureBoot-*; do
-    [ -e "$f" ] || continue
-    if value="$(od -An -tu1 -j4 -N1 "$f" 2>/dev/null | tr -d '[:space:]')"; then
-      case "$value" in
-        1) state="enabled" ;;
-        0) state="disabled" ;;
-      esac
-    fi
+  for f in $(machine list /sys/firmware/efi/efivars 'SecureBoot-*'); do
+    value="$(machine byte "/sys/firmware/efi/efivars/$f" 4)"
+    case "$value" in
+      1) state="enabled" ;;
+      0) state="disabled" ;;
+    esac
     break
   done
   record_fact secure_boot "$state"
 }
 
-probe_disk() {
+# Where the payload will land: the install directory, or the nearest directory
+# above it that exists. Only the payload's disk Check asks this.
+payload_dir() {
   local dir="$INSTALL_DIR"
-  while [ ! -d "$dir" ] && [ "$dir" != "/" ]; do
+  while ! machine exists "$dir" && [ "$dir" != "/" ]; do
     dir="$(dirname "$dir")"
   done
-  if [ -d /boot ]; then
-    record_fact disk_boot_mb "$(free_mb /boot)"
+  printf '%s' "$dir"
+}
+
+# Two Checks ask about free space, one per path: the question is the same, so the
+# Probes are too, and each answers only its own Fact.
+probe_disk_boot() {
+  if machine exists /boot; then
+    record_fact disk_boot_mb "$(machine free-mb /boot)"
   fi
-  record_fact disk_payload_mb "$(free_mb "$dir")"
+}
+
+probe_disk_payload() {
+  record_fact disk_payload_mb "$(machine free-mb "$(payload_dir)")"
 }
 
 # One release lookup, asked once per run rather than once per step. The URL
 # recorded here is the one the download uses, and no step writes it again: a
-# plan that cannot resolve an asset says so instead of inventing one.
+# plan that cannot resolve an asset says so instead of inventing one. Browser
+# mode runs no AppImage, and its row's gate is what keeps this question out of it.
+#
+# That one answer also says whether the release can update itself: an AppImage
+# finds its next version through `latest-linux.yml`, so an asset published
+# without it installs a kiosk that never updates and never says why. An explicit
+# --appimage URL is a bare asset with no release behind it to ask, so its answer
+# stays unknown rather than guessed.
 probe_payload() {
-  local repo url
-  record_fact payload skipped
+  local repo body url
   record_fact payload_url ""
-  # Browser mode runs no AppImage, so a missing release must never block it.
-  if payload_mode_is browser; then
-    return 0
-  fi
   if [ -n "$APPIMAGE_URL" ]; then
     record_fact payload ready
     record_fact payload_url "$APPIMAGE_URL"
+    record_fact payload_update_metadata unknown
     return 0
   fi
   if [ -z "$(fact curl)" ]; then
@@ -691,35 +998,39 @@ probe_payload() {
   fi
   repo="${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}"
   log "Checking $GITHUB_API/repos/$repo/releases/latest for a .AppImage asset"
-  url="$(curl -q -fsSL --max-time 15 "$GITHUB_API/repos/$repo/releases/latest" \
+  body="$(machine fetch "$GITHUB_API/repos/$repo/releases/latest")"
+  url="$(printf '%s\n' "$body" \
     | grep -oE '"browser_download_url":\s*"[^"]+\.AppImage"' \
     | head -n1 \
     | sed -E 's/.*"(https:[^"]+)"$/\1/')" || true
   if [ -n "$url" ]; then
     record_fact payload ready
     record_fact payload_url "$url"
+    if printf '%s\n' "$body" | grep -qF -- "$UPDATE_METADATA_ASSET"; then
+      record_fact payload_update_metadata present
+    else
+      record_fact payload_update_metadata absent
+    fi
   else
     record_fact payload unresolved
   fi
 }
 
+# The origin, not the URL: the kiosk URL can carry OSL_SERVER_TOKEN in its query
+# string, and a probe must not replay it to the server nor print it in a record.
+# AppImage mode has no kiosk URL to ask about, and its row's gate keeps this
+# question out of that mode.
 probe_kiosk_url() {
-  local origin state="skipped"
+  local origin state="unknown"
   record_fact kiosk_url_origin ""
-  if payload_mode_is browser; then
-    if [ -z "$(fact curl)" ]; then
-      state="unknown"
-    else
-      origin="$(url_origin "$KIOSK_URL")" || origin=""
-      if [ -z "$origin" ]; then
-        state="unknown"
+  if [ -n "$(fact curl)" ]; then
+    origin="$(url_origin "$KIOSK_URL")" || origin=""
+    if [ -n "$origin" ]; then
+      record_fact kiosk_url_origin "$origin"
+      if machine reachable "$origin"; then
+        state="reachable"
       else
-        record_fact kiosk_url_origin "$origin"
-        if http_reachable "$origin"; then
-          state="reachable"
-        else
-          state="unreachable"
-        fi
+        state="unreachable"
       fi
     fi
   fi
@@ -728,9 +1039,9 @@ probe_kiosk_url() {
 
 probe_firewall() {
   local state="none"
-  if command -v ufw >/dev/null 2>&1; then
+  if [ -n "$(machine command ufw)" ]; then
     state="ufw"
-  elif command -v firewall-cmd >/dev/null 2>&1; then
+  elif [ -n "$(machine command firewall-cmd)" ]; then
     state="firewalld"
   fi
   record_fact firewall "$state"
@@ -738,37 +1049,36 @@ probe_firewall() {
 
 probe_kiosk_user() {
   local state="missing"
-  if id "$KIOSK_USER" >/dev/null 2>&1; then
+  if machine user "$KIOSK_USER"; then
     state="exists"
   fi
   record_fact kiosk_user "$state"
 }
 
-# Every fact is gathered here, before the first side effect, so a run reports
-# all of its problems at once instead of one per attempt.
+# Every question is asked here, before the first side effect, so a run reports
+# all of its problems at once instead of one per attempt. The order is the check
+# table's, which is why a row may only read facts from rows above it: `curl` is
+# asked before the two Checks that fetch with it.
 probe_all() {
-  probe_curl
-  probe_distro
-  probe_package_manager
-  probe_x11_session
-  probe_display_manager
-  if step_enabled kernel; then
-    probe_surface_repo
-  fi
-  probe_secure_boot
-  probe_disk
-  probe_payload
-  probe_kiosk_url
-  probe_firewall
-  probe_kiosk_user
+  local label
+  for label in $CHECK_ORDER; do
+    check_enabled "$label" || continue
+    "probe_${label//-/_}"
+  done
 }
 
 preflight() {
   local label failed
   log "Preflight: checking this machine before changing anything"
   probe_all
-  for label in $CHECK_LABELS; do
-    report_check "$label"
+  # A Check whose step is off is not asked, so it has no verdict to report: the
+  # run says which question it did not put, and why.
+  for label in $CHECK_ORDER; do
+    if check_enabled "$label"; then
+      report_check "$label"
+    else
+      log "  skip  $label (${CHECK_NEEDS[$label]} step is off)"
+    fi
   done
   log "Preflight: ${CHECK_WARNINGS} warning(s), ${CHECK_FAILURES} failure(s)"
   if [ "$CHECK_FAILURES" -gt 0 ]; then
@@ -780,6 +1090,7 @@ preflight() {
 }
 
 usage() {
+  local step flag
   cat <<EOF
 Usage: sudo ./$SCRIPT_NAME (--appimage <url> | --appimage-repo <owner/repo> | --kiosk-url <url>) [options]
 
@@ -790,17 +1101,22 @@ Payload (exactly one):
 
 Options:
   --kiosk-user <name>     Autologin account (default: kiosk, created if missing)
-  --skip-kernel           Do not add the linux-surface repo or install the kernel (for an already-converted machine)
-  --skip-mok              Do not enroll the linux-surface Secure Boot key
-  --skip-autologin        Do not configure the display manager autologin or the autostart entry
-  --skip-firewall         Do not open the companion web app port (TCP 8420)
+EOF
+  # One line per step that has a flag, in the step table's order.
+  for step in $STEP_ORDER; do
+    flag="${STEP_FLAG[$step]:-}"
+    [ -n "$flag" ] || continue
+    printf '  %-23s %s\n' "$flag" "${STEP_USAGE[$step]}"
+  done
+  cat <<EOF
   --dry-run, -n           Print the plan (one tab-separated record per action) without modifying the system
-  --plan-fail <word>      In a dry run, fail any planned step whose argv contains <word> (repeatable; also OSL_PLAN_FAIL)
+  --plan-fail <word>      In a dry run, fail any planned step whose argv or write destination contains <word> (repeatable; also OSL_PLAN_FAIL)
   -h, --help              Show this help
 EOF
 }
 
 parse_args() {
+  local step
   while [ $# -gt 0 ]; do
     case "$1" in
       --appimage)
@@ -823,20 +1139,15 @@ parse_args() {
         KIOSK_USER="$2"
         shift 2
         ;;
-      --skip-kernel)
-        WITH_KERNEL=0
-        shift
-        ;;
-      --skip-mok)
-        WITH_MOK=0
-        shift
-        ;;
-      --skip-autologin)
-        WITH_AUTOLOGIN=0
-        shift
-        ;;
-      --skip-firewall)
-        WITH_FIREWALL=0
+      --skip-*)
+        # One arm for every gated step: the table says which state the flag
+        # clears, so a new step needs no line here.
+        step="$(step_for_flag "$1")"
+        if [ -z "$step" ]; then
+          usage >&2
+          die "unknown option: $1"
+        fi
+        printf -v "${STEP_STATE[$step]}" '%s' 0
         shift
         ;;
       --dry-run|-n)
@@ -909,7 +1220,11 @@ enroll_mok() {
       log "Secure Boot is enabled; enrolling the linux-surface signing key"
       install_packages fallback "$MOK_PACKAGE" \
         || die "could not install $MOK_PACKAGE; disable Secure Boot in the firmware or enroll the key manually"
-      adapter_mok_notice
+      # A dry run enrols nothing, so it has no password to record and no notice to
+      # give: the enrollment happens in the run, and the summary prints it.
+      if [ "$DRY_RUN" -eq 0 ]; then
+        adapter_mok_notice
+      fi
       ;;
     disabled)
       log "Secure Boot is disabled; skipping MOK enrollment"
@@ -958,7 +1273,7 @@ install_appimage() {
   url="$(fact payload_url)"
   if [ -z "$url" ]; then
     if [ "$DRY_RUN" -eq 1 ]; then
-      log "skip install_appimage: no .AppImage asset resolved (pass --appimage, or publish a release)"
+      skip "install_appimage: no .AppImage asset resolved (pass --appimage, or publish a release)"
       return 0
     fi
     die "no .AppImage asset found in the latest release of ${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}; build one or pass --appimage"
@@ -986,8 +1301,8 @@ install_browser() {
   # A dry run installs nothing, so this belongs to a real run: it stops the run
   # now rather than leaving a kiosk that restarts forever.
   if [ "$DRY_RUN" -eq 0 ] \
-    && ! command -v chromium >/dev/null 2>&1 \
-    && ! command -v chromium-browser >/dev/null 2>&1; then
+    && [ -z "$(machine command chromium)" ] \
+    && [ -z "$(machine command chromium-browser)" ]; then
     die "no chromium binary after install; the web kiosk needs one"
   fi
 }
@@ -1003,40 +1318,72 @@ install_browser_kiosk() {
 }
 
 
+# ── The summary ─────────────────────────────────────────────────────────
+# The sign-off is a report, so it derives from the run like every other report:
+# what the run did, what failed and what it declined from its own record stream,
+# and what the operator has to do next from the step table and the facts it left
+# behind. It used to be two unconditional lines, so a --skip-kernel run told the
+# operator to reboot to activate the kernel it had just declined to install, and
+# the MOK password was printed halfway up the output instead of where the
+# operator is looking when the run ends.
+summary() {
+  local acted failed skipped entry verb="performed" faillabel="failed"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    verb="planned"
+    faillabel="would fail"
+  fi
+  acted="$( { run_records_of exec; run_records_of write; run_records_of append; } | wc -l | tr -d ' ')"
+  failed="$(run_records_of fail | wc -l | tr -d ' ')"
+  skipped="$(run_records_of skip | wc -l | tr -d ' ')"
+  log "Summary: $acted $verb, $failed $faillabel, $skipped skipped"
+  while IFS= read -r entry; do
+    log "  skipped: $entry"
+  done < <(run_records_of skip)
+  while IFS= read -r entry; do
+    log "  $faillabel: $entry"
+  done < <(run_records_of fail)
+  if step_enabled kernel; then
+    log "Next: reboot to activate the surface kernel, then verify: uname -r   (output must contain 'surface')"
+  elif step_enabled autologin; then
+    log "Next: reboot when convenient; the kiosk session starts on its own from the next boot"
+  else
+    log "Next: this run installed no kernel and configured no session; there is nothing to reboot for"
+  fi
+  case "$(fact mok_enrollment)" in
+    password)
+      log "Secure Boot: at the next reboot, MOK Manager asks for this one-time password: $(fact mok_password)"
+      ;;
+    manual)
+      log "Secure Boot: at the next reboot, enroll the linux-surface key with the one-time password the package printed during install"
+      ;;
+  esac
+}
+
+# The kernel step is the only one a port performs in two procedures: the
+# repository has to exist before the packages can be installed from it.
+run_kernel_step() {
+  adapter_add_surface_repo
+  adapter_install_surface_kernel
+}
+
 main() {
+  local step
   parse_args "$@"
   require_adapter_contract
   require_check_table
+  require_step_table
   preflight
   require_root
   detect_distro
-  if step_enabled kernel; then
-    adapter_add_surface_repo
-    adapter_install_surface_kernel
-    if step_enabled mok; then
-      enroll_mok
+  # The run is the step table, in order: the row that says whether a step runs is
+  # the same row that says how to perform it and what a skipped one logs.
+  for step in $STEP_ORDER; do
+    if step_enabled "$step"; then
+      "${STEP_RUN[$step]}"
     else
-      log "Skipping Secure Boot key enrollment (--skip-mok)"
+      skip "$(step_skip_line "$step")"
     fi
-  else
-    log "Skipping kernel installation (--skip-kernel)"
-  fi
-  if step_enabled browser; then
-    install_browser_kiosk
-  else
-    install_appimage
-  fi
-  if step_enabled autologin; then
-    install_kiosk_session
-  else
-    log "Skipping autologin and autostart (--skip-autologin)"
-  fi
-  if step_enabled firewall; then
-    configure_firewall
-  else
-    log "Skipping firewall configuration (--skip-firewall)"
-  fi
-  log "Done. Reboot to activate the surface kernel and start the kiosk."
-  log "After reboot, verify the kernel with: uname -r   (output must contain 'surface')"
+  done
+  summary
 }
 

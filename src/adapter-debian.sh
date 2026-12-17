@@ -49,7 +49,11 @@ adapter_mok_notice() {
   local password
   # MOK Manager asks for whatever password this run printed, so it is generated
   # here, at the point of use: -h and a dry run that enrols nothing need none.
+  # It is a fact, not a line: the summary prints it once, at the end, where the
+  # operator is looking when the run finishes.
   password="$(head -c 32 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 16 || true)"
   [ -n "$password" ] || die "could not generate the MOK enrollment password"
-  log "IMPORTANT: at the next reboot, MOK Manager asks for a one-time password: $password"
+  record_fact mok_enrollment password
+  record_fact mok_password "$password"
+  log "One-time MOK enrollment password generated; the summary prints it at the end"
 }

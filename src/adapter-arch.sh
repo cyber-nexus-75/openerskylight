@@ -25,7 +25,7 @@ Server = https://pkg.surfacelinux.com/arch/"
 
 adapter_add_surface_repo() {
   log "Adding the linux-surface pacman repository"
-  if grep -q '^\[linux-surface\]' "$PACMAN_CONF" 2>/dev/null; then
+  if printf '%s\n' "$(machine read "$PACMAN_CONF")" | grep -q '^\[linux-surface\]'; then
     log "linux-surface repo already present in $PACMAN_CONF"
   else
     append_file "$PACMAN_CONF" <<EOF
@@ -48,7 +48,7 @@ adapter_install_surface_kernel() {
   log "Camera firmware (best effort; Intel camera models):"
   run warn pacman -S --needed --noconfirm linux-firmware-intel
   # libwacom-surface lives in the AUR. AUR helpers must not run as root.
-  if [ -n "${SUDO_USER:-}" ] && command -v paru >/dev/null 2>&1; then
+  if [ -n "${SUDO_USER:-}" ] && [ -n "$(machine command paru)" ]; then
     log "Installing libwacom-surface from the AUR (paru, as user '$SUDO_USER')"
     run warn sudo -u "$SUDO_USER" -- paru -S --needed --noconfirm libwacom-surface
   else
@@ -58,10 +58,10 @@ adapter_install_surface_kernel() {
 }
 
 adapter_refresh_bootloader() {
-  if command -v grub-mkconfig >/dev/null 2>&1 && [ -e /boot/grub/grub.cfg ]; then
+  if [ -n "$(machine command grub-mkconfig)" ] && machine exists /boot/grub/grub.cfg; then
     log "Regenerating GRUB configuration"
     run warn grub-mkconfig -o /boot/grub/grub.cfg
-  elif command -v limine-update >/dev/null 2>&1; then
+  elif [ -n "$(machine command limine-update)" ]; then
     log "Regenerating Limine entries (limine-update)"
     run warn limine-update
   else
@@ -72,7 +72,8 @@ adapter_refresh_bootloader() {
 
 
 adapter_mok_notice() {
-  log "IMPORTANT: at the next reboot, the blue MOK Manager asks you to enroll the linux-surface key."
-  log "Use the one-time enrollment instructions (and password) the package printed during install."
-  log "If you missed them: reinstall the package (pacman -S $MOK_PACKAGE) and reboot to trigger it again."
+  # This port generates no password: the package prints it during install, so all
+  # this side can record is where it comes from. The summary says the rest.
+  record_fact mok_enrollment manual
+  log "Enrollment password: the one the package printed during install (pacman -S $MOK_PACKAGE triggers it again)"
 }

@@ -1,0 +1,672 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Architecture review for openerskylight — 2026-12-15</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose", flowchart: { curve: "basis" } });
+    </script>
+    <style>
+      .seam { stroke-dasharray: 5 5; }
+      .leak { stroke: #dc2626; }
+      .deep { background: linear-gradient(135deg, #0f172a, #1e293b); }
+      .hatch {
+        background-image: repeating-linear-gradient(45deg, rgba(220,38,38,.10) 0 6px, transparent 6px 12px);
+      }
+      .lbl { font-size: .625rem; letter-spacing: .09em; text-transform: uppercase; }
+      pre.mermaid { background: transparent; }
+      pre.mermaid svg { max-width: 100%; height: auto; }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans antialiased">
+    <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+      <header class="space-y-6">
+        <div class="flex items-baseline justify-between gap-6 flex-wrap">
+          <h1 class="font-serif text-4xl tracking-tight">Architecture review for <span class="font-mono text-3xl">openerskylight</span></h1>
+          <p class="font-mono text-xs text-slate-500">2026-12-15 · pass four · branch <span class="text-slate-700">docs/architecture-review-2026-12-13</span></p>
+        </div>
+
+        <p class="text-sm text-slate-600 max-w-3xl">
+          Domain vocabulary from <span class="font-mono">GLOSSARY.md</span> (Port, Flow, Adapter seam, Machine, Probe, Fact,
+          Check record, Plan record, Payload, Display manager, Kiosk session); design vocabulary from
+          <span class="font-mono">codebase-design</span> (module, interface, implementation, depth, shallow, seam, adapter,
+          leverage, locality).
+        </p>
+
+        <div class="rounded-lg border border-slate-200 bg-white px-4 py-3 flex flex-wrap gap-x-6 gap-y-2 text-xs text-slate-600">
+          <span class="flex items-center gap-2"><span class="inline-block w-5 h-3 border border-slate-400 bg-white"></span> module</span>
+          <span class="flex items-center gap-2"><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#475569" stroke-width="1.5" class="seam"/></svg> seam</span>
+          <span class="flex items-center gap-2"><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#dc2626" stroke-width="2"/></svg> leakage</span>
+          <span class="flex items-center gap-2"><span class="inline-block w-5 h-5 deep"></span> deep module</span>
+          <span class="flex items-center gap-2"><span class="inline-block w-5 h-3 border border-dashed border-amber-500 bg-amber-50"></span> undeclared</span>
+        </div>
+
+        <div class="rounded-lg border-l-4 border-indigo-700 bg-indigo-50/60 px-5 py-4 text-sm text-slate-700 space-y-2">
+          <p><span class="font-semibold">Where I looked.</span> The hot spots of the last 40 commits:
+            <span class="font-mono text-xs">src/flow.sh</span> (15 commits), <span class="font-mono text-xs">src/adapter-arch.sh</span> (8),
+            <span class="font-mono text-xs">tests/run.sh</span> (7), <span class="font-mono text-xs">src/adapter-debian.sh</span> (7),
+            <span class="font-mono text-xs">src/kiosk.sh</span> (2, all of it recent). The four modules and the suite are the whole codebase.</p>
+          <p><span class="font-semibold">What is not re-raised.</span> All fourteen candidates of the 12-07, 12-10, 12-13 and 12-14 passes
+            landed (<span class="font-mono text-xs">#18</span>, <span class="font-mono text-xs">#19</span>, <span class="font-mono text-xs">#20</span>,
+            <span class="font-mono text-xs">#22</span>, <span class="font-mono text-xs">vibe/kiosk-session</span>,
+            <span class="font-mono text-xs">vibe/flow-deepening</span>). ADR-0001 (the active display manager is the one asked for) and
+            ADR-0002 (a plan never invents a value) constrain what follows and are not reopened.</p>
+        </div>
+
+        <table class="w-full text-sm border border-slate-200 bg-white rounded-lg overflow-hidden">
+          <thead class="bg-slate-100 text-left text-xs uppercase tracking-wider text-slate-600">
+            <tr><th class="px-3 py-2">#</th><th class="px-3 py-2">Candidate</th><th class="px-3 py-2">Strength</th><th class="px-3 py-2">Deepens</th></tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            <tr><td class="px-3 py-2 font-mono text-xs">1</td><td class="px-3 py-2"><a class="underline decoration-slate-300 hover:decoration-slate-900" href="#c1">The Fact store has no owner and cannot say "absent"</a></td><td class="px-3 py-2 text-emerald-700 text-xs font-semibold">Strong</td><td class="px-3 py-2 text-xs text-slate-500">12-13 #3</td></tr>
+            <tr><td class="px-3 py-2 font-mono text-xs">2</td><td class="px-3 py-2"><a class="underline decoration-slate-300 hover:decoration-slate-900" href="#c2">One row per preflight question, not a third list</a></td><td class="px-3 py-2 text-emerald-700 text-xs font-semibold">Strong</td><td class="px-3 py-2 text-xs text-slate-500">12-13 #4, 12-14 #7</td></tr>
+            <tr><td class="px-3 py-2 font-mono text-xs">3</td><td class="px-3 py-2"><a class="underline decoration-slate-300 hover:decoration-slate-900" href="#c3">The judge layer reads across the seam it claims to sit behind</a></td><td class="px-3 py-2 text-emerald-700 text-xs font-semibold">Strong</td><td class="px-3 py-2 text-xs text-slate-500">12-14 #2</td></tr>
+            <tr><td class="px-3 py-2 font-mono text-xs">4</td><td class="px-3 py-2"><a class="underline decoration-slate-300 hover:decoration-slate-900" href="#c4">The display-manager capability is discovered by reflection</a></td><td class="px-3 py-2 text-emerald-700 text-xs font-semibold">Strong</td><td class="px-3 py-2 text-xs text-slate-500">12-14 #2</td></tr>
+            <tr><td class="px-3 py-2 font-mono text-xs">5</td><td class="px-3 py-2"><a class="underline decoration-slate-300 hover:decoration-slate-900" href="#c5">Two copies of one failure policy, and a skip with no record shape</a></td><td class="px-3 py-2 text-emerald-700 text-xs font-semibold">Strong</td><td class="px-3 py-2 text-xs text-slate-500">12-14 #4</td></tr>
+            <tr><td class="px-3 py-2 font-mono text-xs">6</td><td class="px-3 py-2"><a class="underline decoration-slate-300 hover:decoration-slate-900" href="#c6">The port interface is twice the guarded contract</a></td><td class="px-3 py-2 text-amber-700 text-xs font-semibold">Worth exploring</td><td class="px-3 py-2 text-xs text-slate-500">12-13 #1</td></tr>
+            <tr><td class="px-3 py-2 font-mono text-xs">7</td><td class="px-3 py-2"><a class="underline decoration-slate-300 hover:decoration-slate-900" href="#c7">The fixture Machine answers in a different shape</a></td><td class="px-3 py-2 text-emerald-700 text-xs font-semibold">Strong</td><td class="px-3 py-2 text-xs text-slate-500">12-14 #8</td></tr>
+          </tbody>
+        </table>
+      </header>
+
+      <section id="candidates" class="space-y-12">
+
+        <!-- ─────────────────────────── 1 ─────────────────────────── -->
+        <article id="c1" class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <div class="px-6 pt-6 space-y-3">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600">in-process</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">deepens 12-13 #3</span>
+            </div>
+            <h2 class="font-serif text-2xl">The Fact store has no owner, and no way to say "absent"</h2>
+            <p class="font-mono text-xs text-slate-600 leading-relaxed">
+              src/flow.sh:62–75 (record_fact, fact, require_fact) · :514 install_first · :929 probe_payload · :1241 install_browser ·
+              src/adapter-debian.sh:56–57 · src/adapter-arch.sh:77 · src/kiosk.sh:155
+            </p>
+          </div>
+
+          <div class="px-6 py-5 grid md:grid-cols-2 gap-5">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="lbl text-slate-500 mb-3">Before — one mutable namespace, four writers, no rows</p>
+              <div class="relative h-[300px]">
+                <svg class="absolute inset-0 w-full h-full" viewBox="0 0 400 300" preserveAspectRatio="none">
+                  <line x1="70" y1="52" x2="185" y2="140" stroke="#475569" stroke-width="1.5" class="seam"/>
+                  <line x1="70" y1="120" x2="185" y2="150" stroke="#475569" stroke-width="1.5" class="seam"/>
+                  <line x1="70" y1="188" x2="185" y2="162" stroke="#475569" stroke-width="1.5" class="seam"/>
+                  <line x1="70" y1="250" x2="185" y2="176" stroke="#dc2626" stroke-width="2"/>
+                </svg>
+                <div class="absolute left-0 top-6 w-[30%] border border-slate-300 bg-white px-2 py-2">
+                  <p class="lbl text-slate-500">Probes</p><p class="text-xs">11 questions</p>
+                </div>
+                <div class="absolute left-0 top-[104px] w-[30%] border border-slate-300 bg-white px-2 py-2">
+                  <p class="lbl text-slate-500">install_first</p><p class="text-xs">parks return value</p>
+                </div>
+                <div class="absolute left-0 top-[172px] w-[30%] border border-slate-300 bg-white px-2 py-2">
+                  <p class="lbl text-slate-500">Adapters</p><p class="text-xs">mok_enrollment</p>
+                </div>
+                <div class="absolute left-0 top-[238px] w-[30%] border border-dashed border-amber-500 bg-amber-50 px-2 py-2">
+                  <p class="lbl text-amber-700">require_fact</p><p class="text-xs">0 production callers</p>
+                </div>
+                <div class="absolute left-[46%] top-[76px] right-0 bottom-6 deep text-slate-100 px-3 py-3">
+                  <p class="lbl text-slate-400">FACTS (one hash)</p>
+                  <p class="text-[11px] mt-1 leading-5 font-mono text-slate-300">
+                    distro_name · distro_support · package_manager · curl · x11_session · display_manager ·
+                    display_managers_installed · surface_repo · secure_boot · disk_boot_mb · disk_payload_mb ·
+                    payload · payload_url · kiosk_url · kiosk_url_origin · firewall · kiosk_user ·
+                    <span class="text-red-300">fuse_runtime · browser_package · mok_enrollment · mok_password</span>
+                  </p>
+                  <p class="text-[10px] mt-2 text-slate-500">17 probed + 4 written by whoever is passing</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="lbl text-slate-500 mb-3">After — a declared store, one row per Fact</p>
+              <div class="h-[300px] flex flex-col gap-2">
+                <div class="border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono text-slate-600">
+                  label · question · empty-means · writer · gate
+                </div>
+                <div class="border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono">disk-boot &nbsp;· free-mb /boot · <span class="text-emerald-700">value</span> · probe_disk · kernel</div>
+                <div class="border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono">payload-url &nbsp;· release asset · <span class="text-red-700">refusal</span> · probe_payload · payload</div>
+                <div class="border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono">kiosk-user · user exists · <span class="text-emerald-700">value</span> · probe_kiosk_user · —</div>
+                <div class="border border-dashed border-slate-300 bg-white px-2 py-1 text-[11px] font-mono text-slate-500">fuse-runtime &nbsp;— an install outcome, not a Fact</div>
+                <div class="deep text-slate-100 px-3 py-2 text-xs">
+                  <span class="lbl text-slate-400">require_fact_table</span>
+                  <p class="mt-1 text-slate-300">proves every row names a live question and a live writer — the way the check and step tables already prove themselves</p>
+                </div>
+                <p class="text-[11px] text-slate-500 mt-auto">one reader asks "may this be empty?" and gets the row's answer</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="px-6 pb-6 space-y-3">
+            <p class="text-sm"><span class="font-semibold">Problem.</span>
+              <span class="font-mono text-xs">fact()</span> reads <span class="font-mono text-xs">${FACTS[$1]:-}</span>, so it cannot tell
+              never-recorded from recorded-empty — while <span class="font-mono text-xs">probe_payload</span> deliberately records
+              <span class="font-mono text-xs">payload_url ""</span> (flow.sh:932). The one function that encodes "empty means stop" is
+              <span class="font-mono text-xs">require_fact</span>, and its only caller is a test (tests/run.sh:435). Production asks the question at
+              five sites and answers it three ways: <span class="font-mono text-xs">install_appimage</span> skips under a dry run and dies otherwise,
+              <span class="font-mono text-xs">kiosk_write_autologin</span> skips by name, every <span class="font-mono text-xs">judge_*</span> treats empty as a value.</p>
+            <p class="text-sm"><span class="font-semibold">Solution.</span>
+              Declare the store: one row per Fact holding the question that answers it, whether empty is a value or a refusal, and which module may write it,
+              proven by a <span class="font-mono text-xs">require_fact_table</span> guard in preflight. Install outcomes leave the namespace and come back as return values.</p>
+            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700">
+              <li>locality: "may this be empty?" answered once</li>
+              <li>deletion test: the policy returns to five call sites if cut</li>
+              <li>GLOSSARY's one-writer rule becomes provable</li>
+              <li>tests assert a Fact through its row, not through a run</li>
+              <li>a third Port cannot write an undeclared Fact</li>
+              <li>require_fact stops being dead code</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- ─────────────────────────── 2 ─────────────────────────── -->
+        <article id="c2" class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <div class="px-6 pt-6 space-y-3">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600">in-process</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">deepens 12-13 #4 · 12-14 #7</span>
+            </div>
+            <h2 class="font-serif text-2xl">One row per preflight question, not a third list</h2>
+            <p class="font-mono text-xs text-slate-600 leading-relaxed">
+              src/flow.sh:183 CHECK_NEEDS · :273 step_enabled · :929 probe_payload · :960 probe_kiosk_url · :1003 probe_all · :1020 preflight · :337 require_check_table
+            </p>
+          </div>
+
+          <div class="px-6 py-5 grid md:grid-cols-2 gap-5">
+            <div class="rounded-lg border border-slate-200 bg-white p-3">
+              <p class="lbl text-slate-500 mb-2">Before — three authorities, one unreconciled</p>
+              <pre class="mermaid">
+flowchart TB
+  A["CHECK_NEEDS row<br/>gates the record"]:::amb
+  B["if step_enabled kernel<br/>inside probe_all"]:::amb
+  C["payload_mode_is browser<br/>inside the probe"]:::amb
+  A --> R["report_check"]
+  B --> PA["probe_all: 11 hand-written lines"]
+  C --> PA
+  PA --> F["FACTS"]
+  R --> F
+  F --> J["judge_*"]
+  J --> R
+  classDef amb fill:#fffbeb,stroke:#d97706,color:#78350f;
+              </pre>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-white p-3">
+              <p class="lbl text-slate-500 mb-2">After — the row is the question</p>
+              <pre class="mermaid">
+flowchart TB
+  ROW["one row per question<br/>label · probe · gate · policy · remedy"]:::deep
+  ROW --> PF["preflight loops the rows"]
+  PF --> P["Probe asks the Machine"]
+  P --> F["FACTS"]
+  F --> J["judge_*"]
+  J --> REC["Check record"]
+  REC --> PF
+  classDef deep fill:#0f172a,stroke:#0f172a,color:#f8fafc;
+              </pre>
+            </div>
+          </div>
+
+          <div class="px-6 pb-6 space-y-3">
+            <p class="text-sm"><span class="font-semibold">Problem.</span>
+              <span class="font-mono text-xs">preflight</span> reports by looping <span class="font-mono text-xs">CHECK_LABELS</span>, but what actually gets asked, and when,
+              is <span class="font-mono text-xs">probe_all</span>'s eleven hand-written lines — a third list nobody reconciles with the check table. Whether a Fact is
+              gathered is decided in three places: a <span class="font-mono text-xs">CHECK_NEEDS</span> row (which gates the record, not the probe), the
+              <span class="font-mono text-xs">if step_enabled kernel</span> in probe_all, and branches inside the probes themselves. The disagreement is live:
+              browser mode still runs <span class="font-mono text-xs">probe_payload</span> to record <span class="font-mono text-xs">payload skipped</span> while its
+              check row is gated off.</p>
+            <p class="text-sm"><span class="font-semibold">Solution.</span>
+              One row per preflight question — the Probe that answers it, the gate that decides whether it runs, the Check record it produces, the dry-run/target policy and the
+              remedy — with preflight looping the rows. The check table already owns four of those five columns; the missing column is the question itself.</p>
+            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700">
+              <li>leverage: a new Fact is one row, not three regions</li>
+              <li>probe_all becomes the table's order, not a copy</li>
+              <li>locality: "why wasn't this asked?" has one answer</li>
+              <li>the third application of the repo's own idiom</li>
+              <li>deletion test: cutting it restores three authorities</li>
+              <li>verifiable by diffing dry-run output on both Ports</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- ─────────────────────────── 3 ─────────────────────────── -->
+        <article id="c3" class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <div class="px-6 pt-6 space-y-3">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600">in-process</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">deepens 12-14 #2</span>
+            </div>
+            <h2 class="font-serif text-2xl">The judge layer reads across the seam it claims to sit behind</h2>
+            <p class="font-mono text-xs text-slate-600 leading-relaxed">
+              src/flow.sh:680 judge_payload · :709 judge_kiosk_user · :622 judge_display_manager · :337 require_check_table ·
+              src/kiosk.sh:139 autologin_writers · tests/run.sh:445 case_judge_is_a_pure_reader
+            </p>
+          </div>
+
+          <div class="px-6 py-5 grid md:grid-cols-2 gap-5">
+            <div class="rounded-lg border border-slate-200 bg-white p-3">
+              <p class="lbl text-slate-500 mb-2">Before — three of thirteen judges reach past the store</p>
+              <pre class="mermaid">
+flowchart LR
+  JP["judge_payload"] --> OPT["APPIMAGE_REPO<br/>a parse_args global"]
+  JK["judge_kiosk_user"] --> SE["step_enabled<br/>a gate"]
+  JD["judge_display_manager"] --> AW["autologin_writers<br/>in kiosk.sh"]:::leak
+  G1["require_check_table proves one thing:<br/>judge_label exists"]
+  G1 -. blind spot .-> JD
+  classDef leak fill:#fef2f2,stroke:#dc2626,color:#7f1d1d;
+              </pre>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-white p-3">
+              <p class="lbl text-slate-500 mb-2">After — a verdict is a function of declared inputs</p>
+              <pre class="mermaid">
+flowchart LR
+  F["FACTS"] --> J["judge_label"]
+  C["one capability answer<br/>which managers this flow can drive"]:::deep --> J
+  J --> R["status + detail"]
+  guard["require_check_table proves<br/>the closure, not the name"]:::dark2 --> J
+  classDef deep fill:#0f172a,stroke:#0f172a,color:#f8fafc;
+  classDef dark2 fill:#eef2ff,stroke:#4338ca,color:#312e81;
+              </pre>
+            </div>
+          </div>
+
+          <div class="px-6 pb-6 space-y-3">
+            <p class="text-sm"><span class="font-semibold">Problem.</span>
+              The comment on the layer says a judge only reads facts; three of thirteen read an option global, a gate, and a function registry that
+              <span class="font-mono text-xs">build.sh</span> concatenates <em>after</em> the flow. <span class="font-mono text-xs">require_check_table</span> proves
+              <span class="font-mono text-xs">judge_&lt;label&gt;</span> exists and never that what the judge calls exists — delete both writers and the record still reads
+              <span class="font-mono text-xs">fail gdm3 is active; this flow writes autologin for </span> with every guard green. The suite's purity case exercises the three
+              judges that keep the property, so the claim is tested exactly where it holds.</p>
+            <p class="text-sm"><span class="font-semibold">Solution.</span>
+              A verdict becomes a function of the facts plus the one capability answer the display-manager module owns, and the table's guard proves that closure before preflight.</p>
+            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700">
+              <li>the interface is the test surface again</li>
+              <li>a dangling record reads impossible, not empty</li>
+              <li>locality: verdicts stop depending on module order</li>
+              <li>thirteen judges, one input shape</li>
+              <li>delete the guard's blind spot, not add a second guard</li>
+              <li>tests cover the judges that were written around</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- ─────────────────────────── 4 ─────────────────────────── -->
+        <article id="c4" class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <div class="px-6 pt-6 space-y-3">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600">ports &amp; adapters</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">deepens 12-14 #2</span>
+            </div>
+            <h2 class="font-serif text-2xl">The display-manager capability is discovered by reflection</h2>
+            <p class="font-mono text-xs text-slate-600 leading-relaxed">
+              src/flow.sh:50 KNOWN_DISPLAY_MANAGERS · :869 probe_display_manager · :622 judge_display_manager · src/kiosk.sh:114–153 write_autologin_* / autologin_writers / autologin_writer_exists
+            </p>
+          </div>
+
+          <div class="px-6 py-5 grid md:grid-cols-2 gap-5">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="lbl text-slate-500 mb-3">Before — one concept, two enumerations, joined by a string trick</p>
+              <div class="h-[300px] grid grid-cols-2 gap-3">
+                <div class="border border-slate-300 bg-white p-2">
+                  <p class="lbl text-slate-500">flow.sh:50</p>
+                  <p class="text-[11px] font-mono mt-1 leading-5">sddm<br/>lightdm<br/>gdm3<br/><span class="text-amber-700">xdm</span><br/><span class="text-amber-700">lxdm</span></p>
+                  <p class="text-[10px] text-slate-500 mt-2">"managers a machine can run" — for the installed list</p>
+                </div>
+                <div class="border border-slate-300 bg-white p-2">
+                  <p class="lbl text-slate-500">kiosk.sh — a naming convention</p>
+                  <p class="text-[11px] font-mono mt-1 leading-5">write_autologin_lightdm()<br/>write_autologin_sddm()<br/><span class="text-slate-400">compgen -A function</span><br/><span class="text-slate-400">sed 's/^write_autologin_//'</span><br/><span class="text-slate-400">${1//-/_}</span></p>
+                  <p class="text-[10px] text-slate-500 mt-2">"managers this flow can drive" — no data structure at all</p>
+                </div>
+                <div class="col-span-2 border border-dashed border-red-300 bg-red-50 px-2 py-2 text-[11px] text-red-900">
+                  A machine running xdm or lxdm is known, installed, active — and refused at preflight with
+                  <span class="font-mono">fail display-manager</span>, then given no entry. Nothing proves the two sets agree.
+                </div>
+                <div class="col-span-2 border border-slate-300 bg-white px-2 py-2 text-[11px] text-slate-600 font-mono">
+                  judge_display_manager (flow) → autologin_writer_exists (kiosk) — a check reading another module's registry
+                </div>
+              </div>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="lbl text-slate-500 mb-3">After — one module owns both answers</p>
+              <div class="h-[300px] flex flex-col gap-2">
+                <div class="deep text-slate-100 px-3 py-3">
+                  <p class="lbl text-slate-400">display manager (one module)</p>
+                  <p class="text-[11px] mt-1 text-slate-300">what this machine runs · which managers this flow can drive · what to write</p>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <div class="border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono">lightdm · active · writer</div>
+                  <div class="border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono">sddm · installed · writer</div>
+                  <div class="border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono">gdm3 · installed · no writer</div>
+                  <div class="border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono">xdm · absent · no writer</div>
+                </div>
+                <div class="border border-slate-300 bg-white px-2 py-2 text-[11px] text-slate-600">
+                  the check and the entry ask the same table, so "refused" and "no entry" are one answer instead of two branches
+                </div>
+                <div class="border border-slate-300 bg-white px-2 py-2 text-[11px] font-mono text-slate-600">autologin_writers() and the compgen reflection: gone</div>
+                <p class="text-[11px] text-slate-500 mt-auto">one row per manager: how this flow writes it, or nothing</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="px-6 pb-6 space-y-3">
+            <p class="text-sm"><span class="font-semibold">Problem.</span>
+              The set of managers a machine may run lives in the flow as data; the set the flow can drive lives in the kiosk module as the names of functions, recovered by
+              <span class="font-mono text-xs">compgen -A function</span> and a <span class="font-mono text-xs">sed</span> prefix. Two enumerations of one concept, in two modules,
+              related by naming convention — so the second one cannot be asserted, listed, or checked, and the check that reports on it reads it across the module seam.</p>
+            <p class="text-sm"><span class="font-semibold">Solution.</span>
+              One display-manager module owns both answers together: what the machine runs, and whether this flow can drive it — with the writers as declared rows, so the pair is one
+              table rather than a list plus a reflection trick.</p>
+            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700">
+              <li>leverage: one table answers three callers</li>
+              <li>capability becomes declared, not discovered</li>
+              <li>interface shrinks; the module absorbs the reflection</li>
+              <li>a fifth writer is one row, in one file</li>
+              <li>locality: the "this flow writes" list has a home</li>
+              <li>ADR-0001 honoured: still the active manager asked for</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- ─────────────────────────── 5 ─────────────────────────── -->
+        <article id="c5" class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <div class="px-6 pt-6 space-y-3">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600">in-process</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">deepens 12-14 #4</span>
+            </div>
+            <h2 class="font-serif text-2xl">Two copies of one failure policy, and a skip with no record shape</h2>
+            <p class="font-mono text-xs text-slate-600 leading-relaxed">
+              src/flow.sh:445 run · :485 plan_fails · :500 install_packages · :531 step_write · :406 plan · :431 skip · :723 report_check ·
+              tests/run.sh:2–4, 204, 396
+            </p>
+          </div>
+
+          <div class="px-6 py-5 grid md:grid-cols-2 gap-5">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="lbl text-slate-500 mb-2">Before — one seam, two bands of policy, one shape that records nothing</p>
+              <div class="h-[300px] flex flex-col justify-between">
+                <div>
+                  <div class="h-7 border-l-4 border-slate-700 bg-slate-200 flex items-center px-2 text-[11px] font-mono">run(): parse policy word</div>
+                  <div class="h-6 border-l-4 border-slate-700 bg-slate-100 flex items-center px-2 text-[11px] font-mono">--plan-fail match</div>
+                  <div class="h-6 border-l-4 border-slate-700 bg-slate-100 flex items-center px-2 text-[11px] font-mono">dry-run → plan exec</div>
+                  <div class="h-6 border-l-4 border-slate-700 bg-slate-100 flex items-center px-2 text-[11px] font-mono">fatal | warn | fallback</div>
+                </div>
+                <div>
+                  <div class="h-7 border-l-4 border-slate-700 bg-slate-200 flex items-center px-2 text-[11px] font-mono">step_write(): parse policy word</div>
+                  <div class="h-6 border-l-4 border-slate-700 bg-slate-100 flex items-center px-2 text-[11px] font-mono">--plan-fail match (again)</div>
+                  <div class="h-6 border-l-4 border-slate-700 bg-slate-100 flex items-center px-2 text-[11px] font-mono">dry-run → plan write + indent</div>
+                  <div class="h-6 border-l-4 border-slate-700 bg-slate-100 flex items-center px-2 text-[11px] font-mono">fatal | warn | fallback (again)</div>
+                </div>
+                <div>
+                  <div class="h-7 border-l-4 border-dashed border-amber-500 hatch flex items-center px-2 text-[11px] font-mono text-amber-900">skip(): record skip + log — no plan record</div>
+                  <div class="h-6 border-l-4 border-dashed border-amber-500 hatch flex items-center px-2 text-[11px] font-mono text-amber-900">report_check() skip branch: prose only</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="lbl text-slate-500 mb-2">After — one policy, three payload shapes, one record shape</p>
+              <div class="h-[300px] flex flex-col justify-between">
+                <div class="deep text-slate-100 px-3 py-3">
+                  <p class="lbl text-slate-400">the side effect</p>
+                  <p class="text-[11px] mt-1 text-slate-300">policy parsed once · --plan-fail matched once · one fail record · one error mode</p>
+                </div>
+                <div class="grid grid-cols-3 gap-2">
+                  <div class="border border-slate-300 bg-white px-1 py-2 text-[11px] text-center font-mono">argv</div>
+                  <div class="border border-slate-300 bg-white px-1 py-2 text-[11px] text-center font-mono">stdin content</div>
+                  <div class="border border-slate-300 bg-white px-1 py-2 text-[11px] text-center font-mono">declined</div>
+                </div>
+                <div class="border border-slate-300 bg-white px-2 py-2">
+                  <p class="text-[11px] font-mono text-slate-700">plan &nbsp;skip &nbsp;kernel &nbsp;--skip-kernel</p>
+                  <p class="text-[10px] text-slate-500 mt-1">a record like every other action, so the plan shows what the operator must do by hand</p>
+                </div>
+                <div class="grid grid-cols-3 gap-2 text-[10px] text-slate-600">
+                  <div class="border border-slate-200 bg-white px-1 py-1">summary counts records</div>
+                  <div class="border border-slate-200 bg-white px-1 py-1">CI asserts records</div>
+                  <div class="border border-slate-200 bg-white px-1 py-1">prose stops being a contract</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="px-6 pb-6 space-y-3">
+            <p class="text-sm"><span class="font-semibold">Problem.</span>
+              The policy word is re-parsed in three functions and the dry-run/plan-fail/plan-record/failure rule is written twice (<span class="font-mono text-xs">run</span> for argv,
+              <span class="font-mono text-xs">step_write</span> for stdin). Meanwhile <span class="font-mono text-xs">skip()</span> and the skipped-check branch write no plan record at all —
+              so the plan, the artifact the operator reads and CI diffs, omits exactly the actions the operator must do by hand, and 59 of the suite's assertions fall back to
+              sentences: <span class="font-mono text-xs">assert_contains "Summary:"</span>, <span class="font-mono text-xs">"reboot when convenient"</span>. File content is even
+              transported inside the record stream by an undocumented four-space indent whose only decoder is <span class="font-mono text-xs">grep -v '^    '</span> (tests/run.sh:204).</p>
+            <p class="text-sm"><span class="font-semibold">Solution.</span>
+              One side-effect module with three payload shapes — argv, stdin content, declined — behind one policy and one record shape, so a skip is plannable and assertable like every
+              other action.</p>
+            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700">
+              <li>locality: the failure rule, once</li>
+              <li>the plan stops hiding what it declined</li>
+              <li>59 prose assertions can become records</li>
+              <li>leverage: 30 duplicated lines absorbed</li>
+              <li>three shapes justify the seam</li>
+              <li>the indent becomes declared or disappears</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- ─────────────────────────── 6 ─────────────────────────── -->
+        <article id="c6" class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <div class="px-6 pt-6 space-y-3">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-xs font-semibold px-2 py-0.5 rounded bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600">ports &amp; adapters</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">deepens 12-13 #1</span>
+            </div>
+            <h2 class="font-serif text-2xl">The port interface is twice the guarded contract</h2>
+            <p class="font-mono text-xs text-slate-600 leading-relaxed">
+              src/flow.sh:363 require_adapter_contract · src/adapter-debian.sh · src/adapter-arch.sh:26–79 · .github/workflows/ci.yml:49–55 · tests/run.sh:252 case_arch_port
+            </p>
+          </div>
+
+          <div class="px-6 py-5 grid md:grid-cols-2 gap-5">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="lbl text-slate-500 mb-3">Before — a guarded ring, an unguarded outer field</p>
+              <div class="h-[300px] relative">
+                <svg class="absolute inset-0 w-full h-full" viewBox="0 0 400 300" preserveAspectRatio="none">
+                  <ellipse cx="200" cy="150" rx="185" ry="140" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="4 4"/>
+                  <ellipse cx="200" cy="150" rx="95" ry="62" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+                </svg>
+                <div class="absolute inset-0 flex items-center justify-center">
+                  <div class="text-center px-4">
+                    <p class="lbl text-emerald-800">checked by require_adapter_contract</p>
+                    <p class="text-[11px] font-mono text-emerald-900 mt-1">8 declarations + 3 procedures</p>
+                  </div>
+                </div>
+                <div class="absolute left-3 top-3 text-[10px] font-mono text-red-900 leading-4">
+                  run · install_packages · write_file<br/>append_file · log · machine · record_fact
+                </div>
+                <div class="absolute right-3 top-3 text-right text-[10px] font-mono text-red-900 leading-4">
+                  SURFACE_KEY_URL<br/>MOK_PACKAGE
+                </div>
+                <div class="absolute left-3 bottom-3 text-[10px] font-mono text-red-900 leading-4">
+                  policy words: fatal | warn | fallback
+                </div>
+                <div class="absolute right-3 bottom-3 text-right text-[10px] font-mono text-red-900 leading-4">
+                  mok_enrollment:<br/>password | manual
+                </div>
+              </div>
+              <p class="text-[11px] text-slate-500 mt-2">A Port records <span class="font-mono">mok_enrollment=generated</span> and passes every guard; the summary silently loses the MOK line.</p>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="lbl text-slate-500 mb-3">After — the seam declares a vocabulary, not a name list</p>
+              <div class="h-[300px] flex flex-col gap-2">
+                <div class="deep text-slate-100 px-3 py-3">
+                  <p class="lbl text-slate-400">the adapter seam</p>
+                  <p class="text-[11px] mt-1 text-slate-300">what a Port declares · what a Port may call · the words it may record</p>
+                </div>
+                <div class="border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono">declarations — checked as data</div>
+                <div class="border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono">procedures — checked as the flow's own words</div>
+                <div class="border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono">enums — one home, proved at preflight</div>
+                <div class="border border-dashed border-slate-300 bg-white px-2 py-1 text-[11px] font-mono text-slate-500">adapter_refresh_bootloader — in the contract, not private to Arch</div>
+                <div class="border border-slate-300 bg-white px-2 py-2 text-[11px] text-slate-600">
+                  a fixture Machine that can reach the paru and bootloader arms, which no case reaches today
+                </div>
+                <p class="text-[11px] text-slate-500 mt-auto">the guard proves shape, so a third Port cannot pass by name</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="px-6 pb-6 space-y-3">
+            <p class="text-sm"><span class="font-semibold">Problem.</span>
+              The contract proves eleven names exist. The interface a Port must actually know is about twice that: the adapters call seven flow procedures and read two flow
+              globals, pass an undeclared enum of policy words, and record an undeclared enum of MOK outcomes whose only reader is the summary. <span class="font-mono text-xs">adapter_refresh_bootloader</span>
+              (adapter-arch.sh:60) is a private fourth procedure no guard sees. The Port half is also barely exercised: <span class="font-mono text-xs">paru</span>,
+              <span class="font-mono text-xs">pacman-key</span>, <span class="font-mono text-xs">grub-mkconfig</span> and <span class="font-mono text-xs">limine-update</span> appear in
+              no assertion, and the AUR arm needs <span class="font-mono text-xs">SUDO_USER</span> and a fixture <span class="font-mono text-xs">bin/paru</span> that
+              <span class="font-mono text-xs">shape_arch</span> never writes.</p>
+            <p class="text-sm"><span class="font-semibold">Solution.</span>
+              Declare the seam as the vocabulary the Flow and a Port share — what a Port declares, what it may call, and the words it may record — and give the Port half a fixture
+              Machine capable of reaching its arms.</p>
+            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700">
+              <li>the guard proves the seam, not eleven strings</li>
+              <li>a third Port cannot pass by name</li>
+              <li>locality: the shared vocabulary has one home</li>
+              <li>Arch's procedures stop being unasserted</li>
+              <li>README stops documenting what no guard checks</li>
+              <li>two adapters justify the seam</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- ─────────────────────────── 7 ─────────────────────────── -->
+        <article id="c7" class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <div class="px-6 pt-6 space-y-3">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600">local-substitutable</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">deepens 12-14 #8</span>
+            </div>
+            <h2 class="font-serif text-2xl">The fixture Machine answers in a different shape</h2>
+            <p class="font-mono text-xs text-slate-600 leading-relaxed">
+              src/flow.sh:106 machine_real · :129 machine_fixture · tests/fixtures/machine/ · tests/run.sh:266 case_dry_run_changes_nothing · .github/workflows/ci.yml:49–55
+            </p>
+          </div>
+
+          <div class="px-6 py-5 space-y-4">
+            <div class="grid md:grid-cols-2 gap-4">
+              <div class="rounded-lg border border-slate-200 bg-white p-3">
+                <p class="lbl text-slate-500 mb-2">Same question, two answers</p>
+                <table class="w-full text-[11px] font-mono">
+                  <thead class="text-slate-500 text-left"><tr><th class="py-1">plan record</th><th>real</th><th>fixture</th></tr></thead>
+                  <tbody class="text-slate-700">
+                    <tr class="border-t border-slate-100"><td class="py-1">check ok curl</td><td class="text-slate-900">/usr/bin/curl</td><td class="text-red-700">curl</td></tr>
+                    <tr class="border-t border-slate-100"><td class="py-1">disk-payload</td><td>any path</td><td class="text-red-700">exact df row</td></tr>
+                    <tr class="border-t border-slate-100"><td class="py-1">kiosk-user</td><td>id lookup</td><td class="text-red-700">no users/ dir</td></tr>
+                    <tr class="border-t border-slate-100"><td class="py-1">fetch release</td><td>curl</td><td class="text-red-700">no http/ dir</td></tr>
+                  </tbody>
+                </table>
+                <p class="text-[11px] text-slate-600 mt-2">The suite asserts the fixture's shape, so a record no real machine produces is the normal case.</p>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-white p-3">
+                <p class="lbl text-slate-500 mb-2">Two runs, one flag apart</p>
+                <pre class="text-[10.5px] font-mono leading-5 text-slate-700 whitespace-pre-wrap">MACHINE_ROOT=$root ... disk-payload
+check ok   disk-payload  90000 MB free
+
+mkdir $root/opt   <span class="text-red-700"># the fixture now matches a real machine's layout</span>
+check warn disk-payload  could not measure free space</pre>
+                <p class="text-[11px] text-slate-600 mt-2">A create-the-directory step turns a green check into a warning: the fixture answers by string equality, not by filesystem.</p>
+              </div>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="lbl text-slate-500 mb-2">Before / after — the seam's two adapters</p>
+              <div class="grid grid-cols-2 gap-4 h-[190px]">
+                <div class="flex flex-col gap-2">
+                  <div class="flex gap-2 items-stretch">
+                    <div class="flex-1 border border-slate-300 bg-white px-2 py-2 text-[11px] font-mono">machine_real</div>
+                    <div class="flex-1 border border-slate-300 bg-white px-2 py-2 text-[11px] font-mono text-red-700">machine_fixture</div>
+                  </div>
+                  <div class="flex-1 border border-dashed border-red-300 bg-red-50 px-2 py-2 text-[11px] text-red-900">
+                    one question vocabulary, two answer shapes — a path or a bare name, a filesystem or a string match, content or nothing
+                  </div>
+                  <div class="border border-slate-300 bg-white px-2 py-2 text-[10.5px] text-slate-600">
+                    case_dry_run_changes_nothing reads the <span class="font-mono">host</span> with six hand-copied path literals; on a provisioned kiosk it fails.
+                  </div>
+                </div>
+                <div class="flex flex-col gap-2">
+                  <div class="deep text-slate-100 px-2 py-2">
+                    <p class="lbl text-slate-400">one Machine seam</p>
+                    <p class="text-[11px] mt-1 text-slate-300">each question has one answer shape, both adapters answer it</p>
+                  </div>
+                  <div class="flex-1 grid grid-cols-2 gap-2">
+                    <div class="border border-slate-300 bg-white px-2 py-2 text-[11px] font-mono">real</div>
+                    <div class="border border-slate-300 bg-white px-2 py-2 text-[11px] font-mono">fixture — complete: users/, http/, df by filesystem</div>
+                  </div>
+                  <div class="border border-slate-300 bg-white px-2 py-2 text-[10.5px] text-slate-600">
+                    "the run changed nothing" asks the fixture Machine, so the invariant is asserted, not hoped for.
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="px-6 pb-6 space-y-3">
+            <p class="text-sm"><span class="font-semibold">Problem.</span>
+              <span class="font-mono text-xs">machine</span> is a real seam with two adapters, and they are not interchangeable: <span class="font-mono text-xs">command</span> answers a path on one and
+              a bare name on the other, <span class="font-mono text-xs">free-mb</span> answers by exact match against a two-row <span class="font-mono text-xs">df</span> file while the real one
+              resolves any path to its filesystem, and <span class="font-mono text-xs">users/</span> and <span class="font-mono text-xs">http/</span> have no content at all — so
+              <span class="font-mono text-xs">kiosk-user</span>, <span class="font-mono text-xs">surface-repo</span> and <span class="font-mono text-xs">secure-boot</span> have zero
+              assertions. Meanwhile the case named after the invariant reads the host's own paths, reopening the seam it was written to close.</p>
+            <p class="text-sm"><span class="font-semibold">Solution.</span>
+              One answer shape per question, honoured by both adapters, with a fixture complete enough that every question has content — and the "changed nothing" case asks the fixture Machine.</p>
+            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-700">
+              <li>the interface is the test surface, at last</li>
+              <li>records the suite asserts can occur for real</li>
+              <li>locality: a question changes in two files, not three</li>
+              <li>three checks stop being unasserted</li>
+              <li>the invariant case stops depending on the host</li>
+              <li>leverage: 30 cases inherit the fix</li>
+            </ul>
+          </div>
+        </article>
+      </section>
+
+      <!-- ─────────────────────────── top ─────────────────────────── -->
+      <section id="top-recommendation">
+        <div class="rounded-xl border-2 border-indigo-700 bg-white shadow-sm overflow-hidden">
+          <div class="bg-indigo-700 px-6 py-3">
+            <p class="lbl text-indigo-200">Top recommendation</p>
+          </div>
+          <div class="px-6 py-5 space-y-3">
+            <h2 class="font-serif text-2xl"><a href="#c2" class="underline decoration-indigo-300 hover:decoration-indigo-700">2 — One row per preflight question</a></h2>
+            <p class="text-sm text-slate-700">
+              It is the third application of an idiom this repo has already proved twice, so the shape is not in doubt; it removes the one place where three authorities
+              disagree about what the run knows, which is the only spot in the codebase where a silent lie is still possible with every guard green. It is also the
+              cheapest to verify: the review surface is the plan, so both Ports' dry-run output across the flag matrix is a diff, not an argument.
+            </p>
+            <p class="text-sm text-slate-700">
+              It pulls <a href="#c1" class="underline decoration-slate-300 hover:decoration-slate-900">1</a> and
+              <a href="#c3" class="underline decoration-slate-300 hover:decoration-slate-900">3</a> behind it: a row that names its Probe gives each Fact an owner, and a row
+              that names its judge is the natural place to declare a judge's inputs. Take 1 second if you want the store's "may this be empty?" rule settled before the table is written;
+              take <a href="#c4" class="underline decoration-slate-300 hover:decoration-slate-900">4</a> first only if the display-manager module is being touched anyway.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <footer class="text-xs text-slate-500 border-t border-slate-200 pt-4 space-y-1">
+        <p>Evidence for every claim above was read from the working tree at <span class="font-mono">40542bd</span>, and where a claim concerns behaviour, run:
+          the suite is <span class="font-mono">161 passed, 0 failed</span>.</p>
+        <p>Not re-raised, still open from earlier passes and still outside this report: the summary's "prove the second run is a no-op" property, and
+          <span class="font-mono">--verify</span>. Both are now visible from candidate 7.</p>
+      </footer>
+    </main>
+  </body>
+</html>

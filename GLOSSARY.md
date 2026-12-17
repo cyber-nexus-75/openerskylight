@@ -21,6 +21,14 @@ The split between the **Flow** and one **Port**. A **Port** declares what varies
 and performs the steps that cannot be declared; the **Flow** does the rest.
 _Avoid_: Boundary, interface layer, backend
 
+**Machine**:
+The host a **Port** brings up, asked through one seam: what a file holds, whether a
+path exists, what a symlink points at, which commands are installed, how much
+space is free, whether an account exists, what a host answers. Two adapters
+answer it: the real machine, and a fixture machine a test assembles from a
+directory. A **Probe** asks the **Machine** and never reads the host itself.
+_Avoid_: Host, system, environment
+
 **Probe**:
 A read-only look at the machine that answers one **Fact** and changes nothing.
 _Avoid_: Check, detection, discovery
@@ -32,6 +40,13 @@ the firewall, the kiosk user), or what an install turns up (which FUSE runtime
 won, which browser package won). Every reader asks for a **Fact** by name, so no
 reader depends on the order of the run, and a **Fact** has one writer.
 _Avoid_: Result, finding, value
+
+**Check**:
+One question the run puts before it changes anything: the **Probe** that answers
+it, the step that has to be on for it to be asked, and the remedy a failure
+prints. Asked or not, it is the same declaration; a **Check record** is the
+report of one the run asked, and a **Check** the run did not ask has no record.
+_Avoid_: Test, assertion, validation
 
 **Check record**:
 The plan's report of one **Fact** as `ok`, `warn` or `fail`. A `fail` stops the
@@ -47,6 +62,14 @@ _Avoid_: Dry run output, transcript
 What the kiosk displays: an OpenSkyLight **AppImage**, or a server-hosted web app
 opened in a browser kiosk.
 _Avoid_: App, target, content
+
+**Self-update**:
+The app replacing its own **Payload** from GitHub Releases: the AppImage finds
+its next version through `latest-linux.yml`, downloads it, and overwrites
+`/opt/openskylight/openskylight.AppImage` in place, as the account running it.
+That is why the kiosk user owns the install directory, and why a release
+published without that metadata is a **Check record** rather than nothing.
+_Avoid_: Auto-update, upgrade, hotfix
 
 **Display manager**:
 The login service that starts the X session — lightdm, sddm, gdm3 — and where
