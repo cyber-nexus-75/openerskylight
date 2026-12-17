@@ -42,7 +42,9 @@ MOK_PACKAGE="linux-surface-secureboot-mok"
 INSTALL_DIR="/opt/openskylight"
 DEFAULT_KIOSK_USER="kiosk"
 DEFAULT_APPIMAGE_REPO="cyber-nexus-75/OpenSkyLight"
-GITHUB_API="https://api.github.com"
+# Overridable so a case can point the release lookup at an endpoint it controls
+# instead of depending on the state of a real repository.
+GITHUB_API="${GITHUB_API:-https://api.github.com}"
 # electron-builder's update metadata for the Linux AppImage: the file the app
 # reads to find its next version. A release that publishes the asset without it
 # installs a kiosk that cannot update itself.
@@ -1269,7 +1271,7 @@ install_appimage_runtime() {
 # no asset has nothing to fetch: it says so by name, and plans no download,
 # rather than inventing a URL the check record never reported.
 install_appimage() {
-  local url
+  local url tmp
   url="$(fact payload_url)"
   if [ -z "$url" ]; then
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -1286,8 +1288,16 @@ install_appimage() {
   log "Installing AppImage to $INSTALL_DIR"
   install_appimage_runtime
   run mkdir -p "$INSTALL_DIR"
-  run curl -fsSL "$url" -o "$INSTALL_DIR/openskylight.AppImage"
-  run chmod 755 "$INSTALL_DIR/openskylight.AppImage"
+  # The payload is replaced by rename, never by writing over the file. A running
+  # kiosk keeps its AppImage both executing and FUSE-mounted, and writing to a
+  # busy executable fails with ETXTBSY (curl: (23) client returned ERROR on
+  # write) — which is what a second run used to hit. A rename swaps the directory
+  # entry, so the running instance keeps the old inode and the next start, or the
+  # next boot, gets the new one.
+  tmp="$INSTALL_DIR/.openskylight.AppImage.download"
+  run curl -fsSL "$url" -o "$tmp"
+  run chmod 755 "$tmp"
+  run mv -f "$tmp" "$INSTALL_DIR/openskylight.AppImage"
 }
 
 # Ordered preference again, and the install is the same shape on both ports

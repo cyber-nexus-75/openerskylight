@@ -72,7 +72,7 @@ published without that metadata is a **Check record** rather than nothing.
 _Avoid_: Auto-update, upgrade, hotfix
 
 **Display manager**:
-The login service that starts the X session — lightdm, sddm, gdm3 — and where
+The login service that starts the X session — lightdm, sddm, gdm/gdm3 — and where
 autologin is configured. A machine runs at most one: the active one is the
 display-manager service the machine points at, and that, not the list of what is
 installed, is what the run asks for. A **Port** does not own one.
