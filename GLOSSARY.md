@@ -64,9 +64,18 @@ run before the first side effect.
 _Avoid_: Error, diagnostic, warning
 
 **Plan record**:
-The plan's report of one side effect — `exec` with its argv, or `write` / `append`
-with its path. CI asserts on these, never on log prose.
+The plan's report of one act — `exec` with its argv, `write` / `append` with its
+path, `skip` with the step it declined, `fail` with the step that failed. The
+suite asserts on these, never on log prose.
 _Avoid_: Dry run output, transcript
+
+**Run record**:
+The run's own memory of one act, written by the same call that prints its **Plan
+record** in a dry run and read by the sign-off, so a run reports what it did rather
+than what it meant to do. A dry run prints it verbatim, which is what makes the
+plan and the record one list; a record that a part of the run could lose would be
+a run that reports less than it did.
+_Avoid_: Log, audit trail, transcript
 
 **Payload**:
 What the kiosk displays: an OpenSkyLight **AppImage**, or a server-hosted web app

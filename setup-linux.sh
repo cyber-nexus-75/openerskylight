@@ -575,42 +575,85 @@ url_is_safe() {
 }
 
 # ── The run record ──────────────────────────────────────────────────────
-# One machine-readable record per action, so tests assert on argv not prose. A
-# dry run prints the record — that print is the plan — and every run keeps it, so
-# the summary at the end reads what the run actually did. Entries are
-# "kind<TAB>words": exec, write and append for work done, fail for a step that
-# failed, skip for one the run declined.
-declare -a RUN_RECORD=()
+# One machine-readable line per act, so tests assert on argv not prose. A dry run
+# prints the record — that print is the plan — and every run keeps it, so the
+# summary at the end reads what the run actually did. Lines are
+# "kind<TAB>words<TAB>...": exec, write and append for work done, fail for a step
+# that failed, skip for one the run declined.
+#
+# The record is a file rather than an array because a record must survive the
+# process that writes it: kiosk_write_launcher builds the launcher's content in a
+# pipeline, and an append there lands in a copy the run throws away. Where a
+# caller runs is not something a caller should have to know, so the store does not
+# care which process appends — only that every one of them means the same file.
+#
+# The name is decided once, when this module is read, so a subshell, a pipeline
+# element and a command substitution all inherit it: the record is one stream
+# rather than one per process, and any of them can name it for cleanup. RANDOM
+# keeps a file left by a crashed run from being appended to by the next one.
+RUN_RECORD_NAME="openskylight-record.$$-$RANDOM$RANDOM"
+RUN_RECORD_FILE=""
 
-record() { RUN_RECORD+=("$1"$'\t'"$2"); }
+run_record_path() { printf '%s/%s' "${TMPDIR:-/tmp}" "$RUN_RECORD_NAME"; }
 
-plan() {
-  local kind="$1"
-  shift
-  record "$kind" "$*"
-  [ "$DRY_RUN" -eq 1 ] || return 0
-  printf 'plan\t%s' "$kind"
-  printf '\t%s' "$@"
-  printf '\n'
+run_record_open() {
+  [ -n "$RUN_RECORD_FILE" ] && return 0
+  RUN_RECORD_FILE="$(run_record_path)"
+  : 2>/dev/null >> "$RUN_RECORD_FILE" || die "could not create the run record"
 }
 
-# Every recorded word sequence of one kind, one per line: the reader the summary
-# is built from. Empty under `set -u` before the first record, like fact.
-run_records_of() {
-  local prefix entry
-  prefix="$1"$'\t'
-  for entry in ${RUN_RECORD[@]+"${RUN_RECORD[@]}"}; do
-    case "$entry" in
-      "$prefix"*) printf '%s\n' "${entry:${#prefix}}" ;;
-    esac
+# One home for the file's lifetime, and it does not depend on having opened it: a
+# run whose only record came from a subshell still cleans up after itself.
+run_record_close() { rm -f "$(run_record_path)"; }
+
+trap run_record_close EXIT
+
+# One line per act, appended. The text is the plan record without its `plan`
+# prefix, so the plan a dry run prints is the record rather than a second
+# rendering of it: a caller that loses a line to a subshell loses it visibly.
+record() {
+  run_record_open
+  printf '%s\n' "$1" >> "$RUN_RECORD_FILE"
+}
+
+plan() {
+  local kind="$1" line word
+  shift
+  # One field per word, so the record is exactly the line a dry run prints with
+  # its `plan` prefix; run_records_of space-joins them again for prose.
+  line="$kind"
+  for word in "$@"; do
+    line="$line"$'\t'"$word"
   done
+  record "$line"
+  [ "$DRY_RUN" -eq 1 ] || return 0
+  printf 'plan\t%s\n' "$line"
+}
+
+# Every recorded word sequence of one kind, one per line, words space-joined: the
+# reader the summary is built from. Empty under `set -u` before the first record,
+# like fact.
+run_records_of() {
+  local prefix line rest
+  prefix="$1"$'\t'
+  [ -n "$RUN_RECORD_FILE" ] || return 0
+  while IFS= read -r line; do
+    case "$line" in
+      "$prefix"*)
+        rest="${line#"$prefix"}"
+        printf '%s\n' "${rest//$'\t'/ }"
+        ;;
+    esac
+  done < "$RUN_RECORD_FILE"
   return 0
 }
 
-# A step the run declined, by name: the line the operator reads and the record
-# the summary counts are the same act, so a skip cannot be logged and unrecorded.
+# A step the run declined, by name. It is an act like any other, so it goes
+# through plan: the operator reads it, the summary counts it, and a dry run prints
+# it with the rest — a plan that lists what a run would do and silently omits what
+# it would decline is a plan you cannot review.
 skip() {
-  record skip "$*"
+  plan skip "$*"
   log "Skipping $*"
 }
 
@@ -1612,6 +1655,9 @@ kiosk_authority_lines() {
 
 kiosk_write_launcher() {
   log "Writing kiosk launcher $KIOSK_LAUNCHER"
+  # The content is built in a subshell here, which is why the run record is a
+  # file: an append made on the right of a pipe lands in a copy the run discards,
+  # and the launcher is the one write the unit and the autostart entry both run.
   {
     printf '#!/bin/sh\n'
     kiosk_authority_lines

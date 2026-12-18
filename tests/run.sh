@@ -68,6 +68,29 @@ capture_arch() {
   capture bash "$PUBLISHED/setup-cachyos.sh" "$@"
 }
 
+# Run a port in the same shell as the case, so the run's record stream can be
+# read after main returns: the one thing a child process cannot show. The records
+# come back behind a `record` prefix, so they cannot be mistaken for the plan
+# lines the run printed.
+in_process() {
+  local script="$1" root shape
+  shift
+  root="$(mktemp -d)"
+  cp -a "$MACHINE_BASE"/. "$root"/
+  for shape in $MACHINE_SHAPE; do
+    "$shape" "$root"
+  done
+  MACHINE_SHAPE=""
+  rc=0
+  out="$(env MACHINE_ROOT="$root" bash -c '
+    source "$1" || exit 1
+    shift
+    main "$@"
+    while IFS= read -r line; do printf "record\t%s\n" "$line"; done < "$RUN_RECORD_FILE"
+  ' _ "$PUBLISHED/$script" "$@" 2>&1)" || rc=$?
+  rm -rf "$root"
+}
+
 # ── machine shapes ──────────────────────────────────────────────────────
 # The machines the cases need, each a rewrite of the base tree. A shape takes the
 # machine's root and changes only what its case is about.
@@ -242,6 +265,21 @@ assert_checks_before_actions() {
   fi
 }
 
+# The plan a dry run prints and the records it keeps are one list: same lines,
+# same order, same count. That equality is what lets the plan stand in for the
+# run, and it is the assertion the launcher write slipped past — the plan showed
+# the write while the record, built in a subshell, did not have it.
+assert_plan_is_the_record() {
+  local label="${1:-this run}" printed kept
+  printed="$(printf '%s\n' "$out" | grep -a '^plan' || true)"
+  kept="$(printf '%s\n' "$out" | sed -n "s/^record${TAB}/plan${TAB}/p")"
+  if [ "$printed" = "$kept" ]; then
+    pass
+  else
+    fail "$label: the plan and the run record disagree ($(printf '%s\n' "$printed" | grep -c . || true) printed, $(printf '%s\n' "$kept" | grep -c . || true) kept)"
+  fi
+}
+
 # ── cases ───────────────────────────────────────────────────────────────
 
 # The committed Published scripts are the ones a device downloads, so a stale one
@@ -299,6 +337,29 @@ case_the_machine_is_read_through_one_seam() {
       fail "'$pattern' appears $n time(s) outside machine_real under src/; only machine_real may ask the machine"
     fi
   done
+}
+
+# The plan and the run's own memory are the same list, for every invocation the
+# suite makes: both Ports, the payload mode that resolves a release, and a run
+# that declines two steps. A record that a subshell swallowed shows up here as a
+# missing line instead of a plan that quietly disagrees with the sign-off.
+case_the_plan_is_the_run_record() {
+  in_process setup-linux.sh --dry-run --kiosk-url http://127.0.0.1:8420/
+  assert_ok
+  assert_plan_is_the_record "kiosk-url on the debian port"
+
+  in_process setup-linux.sh --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
+  assert_ok
+  assert_plan_is_the_record "the appimage on the debian port"
+
+  MACHINE_SHAPE=shape_arch
+  in_process setup-cachyos.sh --dry-run --kiosk-url http://127.0.0.1:8420/
+  assert_ok
+  assert_plan_is_the_record "kiosk-url on the arch port"
+
+  in_process setup-linux.sh --dry-run --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-firewall
+  assert_ok
+  assert_plan_is_the_record "a run that declines two steps"
 }
 
 case_browser_kiosk() {

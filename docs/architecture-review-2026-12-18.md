@@ -25,7 +25,7 @@ in `/tmp`: the baseline was `bash tests/run.sh` → **218 passed, 0 failed**.
 
 | # | Candidate | Strength | State |
 |---|---|---|---|
-| 1 | The record loses the one write that matters | Strong | open |
+| 1 | The record loses the one write that matters | Strong | **landed** |
 | 2 | A failure the run recovered from is reported as a failure | Strong | open |
 | 3 | The suite tests a built artifact, and no case says so | Strong | **landed** |
 | 4 | A content assertion cannot say which file it means | Strong | open |
@@ -37,11 +37,13 @@ in `/tmp`: the baseline was `bash tests/run.sh` → **218 passed, 0 failed**.
 
 Candidates 1–5 were chosen for the design tree; 3 landed first because 1, 2 and 6
 all land in `src/`, so without it they would be verified against the previous
-commit. 6–9 are noted below and not designed.
+commit. 6–9 are noted below and not designed. The suite went `218 → 223` with 3 and
+`223 → 231` with 1, the extra assertions being the four invocations that compare a
+plan with the record it was printed from.
 
 ## Candidates
 
-### 1 — The record loses the one write that matters
+### 1 — The record loses the one write that matters — landed
 
 **Files** `src/kiosk.sh:64-73` (the pipeline is `:71`), `src/flow.sh:651-693`
 (`step_write`), `:524` (`record`), `:526-534` (`plan`), `:1428-1437` (`summary`).
@@ -66,9 +68,21 @@ The suite stays green at `218 passed, 0 failed`: every plan-asserting case is a 
 run, so it reads the print, and the only summary assertion is
 `assert_contains "Summary:"`, not the count.
 
-**Direction** Carry the content across the seam as a value instead of stdin, and
-make the plan and the run record provably the same list — that equality is what
-ADR-0002 and the sign-off both lean on.
+**Landed** The record is a file, and its name is decided once when the module is
+read, so a subshell, a pipeline element and a command substitution all append to
+one stream: where a caller runs is no longer something a caller has to know. The
+line is the plan record without its `plan` prefix, so the plan a dry run prints is
+the record rather than a second rendering of it, and a case compares the two for
+four invocations. Two things are visible in a dry run: the launcher write now
+counts in the sign-off (`24 → 25 planned`), and a declined step prints, because a
+skip is an act like any other and a plan that omits what it would decline is not
+reviewable. Nothing else in the output moved.
+
+The proof that the store was the right layer: a mutation that drops every `write`
+record makes the four comparisons fail at `37 printed, 33 kept`, and
+`( write_file … )` — a record opened for the first time inside a subshell — lands
+in the same file as the rest of the run, which the per-process version could not
+do.
 
 ### 2 — A failure the run recovered from is reported as a failure
 
@@ -252,17 +266,20 @@ a destination root and a policy — so a real run is testable.
 
 **3**, which landed, for the reason it was picked: every other candidate lands in
 `src/`, and until the suite's subject was the build, landing any of them meant
-proving it against the previous commit. **Next: 1.** The record and the plan
-disagreeing about the launcher is the one place the run's own report is wrong
-today, and candidate 5's whole-plan assertion would be built on that same record
-stream.
+proving it against the previous commit. **Next: 2**, then 5. A recovered
+failure still signs off as a failure, and candidate 5's whole-plan assertion can
+now be built on a record stream that is provably the plan.
 
 ## Notes for the next pass
 
 - Candidates 6, 7, 8, 9 are noted above and not designed. 7 and 9 are the two that
   change what a run *does* (the touch screen groups, the real side-effect branch);
   9 is also the precondition for the roadmap's "a second run is a no-op", which
-  cannot be asserted while the real branch is unreachable.
+  cannot be asserted while the real branch is unreachable — and that check now has
+  a record stream that survives the process that writes it.
+- The run record is one stream per run rather than one per process, which is what
+  makes `( … )` and a pipeline element safe. A second run's record is a different
+  file: nothing yet compares two runs, which is what "a no-op" would need.
 - The `STEP_MODE` words (`appimage` / `browser`) are proved against nothing and are
   spelled again in `payload_mode`: a rename there installs no payload and signs off
   `0 would fail`. That is the open step-table / reflection family, not a new card.
