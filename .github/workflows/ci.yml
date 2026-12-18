@@ -45,11 +45,19 @@ jobs:
       - name: the machine is read through the machine module
         # Every look at the host goes through `machine`, so a Probe cannot grow a
         # private seam. The two commands below belong to machine_real alone.
+        #
+        # The patterns stop before the argument, because 'command -v gsettings'
+        # reads the host as surely as 'command -v "$1"' does — that unquoted
+        # spelling is what a merged commit slipped past this guard. A line that
+        # builds generated shell text with printf is not the run asking the
+        # machine: the launcher's browser lookup happens on the target, which is
+        # the one place a value may be resolved there (ADR-0002).
         run: |
-          for pattern in 'command -v "' 'df -Pm "'; do
-            n="$(cat src/*.sh | grep -c -- "$pattern" || true)"
+          for pattern in 'command -v ' 'df -Pm '; do
+            n="$(cat src/*.sh | grep -- "$pattern" | grep -vc 'printf' || true)"
             if [ "$n" -ne 1 ]; then
-              echo "FAIL: '$pattern' appears $n time(s) under src/; only machine_real may ask the machine"
+              echo "FAIL: '$pattern' appears $n time(s) outside machine_real under src/; only machine_real may ask the machine"
+              cat src/*.sh | grep -n -- "$pattern" | grep -v 'printf' || true
               exit 1
             fi
           done

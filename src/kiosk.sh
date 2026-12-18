@@ -323,7 +323,11 @@ kiosk_write_autologin() {
 # sleep behaviour (its own sleep schedule and screensaver), not the desktop.
 kiosk_write_nolock_autostart() {
   local dir="/home/$KIOSK_USER/.config/autostart"
-  if ! command -v gsettings >/dev/null 2>&1; then
+  # The question goes through the machine seam like every other look at the host,
+  # so a fixture can answer it: `command -v` here reads the machine the run is
+  # running on rather than the one it is bringing up, which is green on a CI
+  # runner that happens to have gsettings and false on a fresh install.
+  if [ -z "$(machine command gsettings)" ]; then
     log "No gsettings on this machine; leaving the screen lock alone"
     return 0
   fi
