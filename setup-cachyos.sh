@@ -652,19 +652,18 @@ plan() {
   printf 'plan\t%s\n' "$line"
 }
 
-# Every recorded word sequence of one kind, one per line, words space-joined: the
-# reader the summary is built from. Empty under `set -u` before the first record,
-# like fact.
+# Every record of one kind, one per line, fields tab-separated: the reader the
+# summary is built from, faithful to the stream so a caller can name a field. A
+# reader that joins on the way out turns every record into one opaque string, and
+# the policy a failure carries is a field. Empty under `set -u` before the first
+# record, like fact.
 run_records_of() {
-  local prefix line rest
+  local prefix line
   prefix="$1"$'\t'
   [ -n "$RUN_RECORD_FILE" ] || return 0
   while IFS= read -r line; do
     case "$line" in
-      "$prefix"*)
-        rest="${line#"$prefix"}"
-        printf '%s\n' "${rest//$'\t'/ }"
-        ;;
+      "$prefix"*) printf '%s\n' "${line#"$prefix"}" ;;
     esac
   done < "$RUN_RECORD_FILE"
   return 0
@@ -701,7 +700,7 @@ run() {
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
     if plan_fails "$@"; then
-      plan fail "$@"
+      plan fail "$policy" "$@"
       if [ "$policy" = "warn" ]; then
         log "  warning: $* would fail (continuing)"
         return 0
@@ -715,7 +714,7 @@ run() {
     plan exec "$@"
     return 0
   fi
-  plan fail "$@"
+  plan fail "$policy" "$@"
   case "$policy" in
     warn)
       log "warning: $* failed (continuing)"
@@ -787,7 +786,7 @@ step_write() {
   [ -n "$dest" ] || die "a write step needs a destination path"
   if [ "$DRY_RUN" -eq 1 ]; then
     if plan_fails "$dest"; then
-      plan fail "$dest"
+      plan fail "$policy" "$dest"
       if [ "$policy" = "warn" ]; then
         log "  warning: $verb $dest would fail (continuing)"
         return 0
@@ -807,7 +806,7 @@ step_write() {
     plan "$verb" "$dest"
     return 0
   fi
-  plan fail "$dest"
+  plan fail "$policy" "$dest"
   case "$policy" in
     warn)
       log "warning: $verb $dest failed (continuing)"
@@ -1551,22 +1550,44 @@ install_browser_kiosk() {
 # operator to reboot to activate the kernel it had just declined to install, and
 # the MOK password was printed halfway up the output instead of where the
 # operator is looking when the run ends.
+# The sign-off reports outcomes, not attempts. A failure carries the policy that
+# produced it, and the policy is the outcome: `fallback` means the caller had an
+# alternative, so in a run that finished it is a recovery; `warn` means the run
+# went on without it; `fatal` stops the run, so seeing one here is a dry-run
+# finding. Counting all three as "failed" made a bring-up that worked sign off as
+# a bring-up that broke.
 summary() {
-  local acted failed skipped entry verb="performed" faillabel="failed"
+  local acted skipped entry policy counted
+  local failed=0 recovered=0 degraded=0
+  local verb="performed" faillabel="failed" recoverlabel="recovered" degradelabel="degraded"
   if [ "$DRY_RUN" -eq 1 ]; then
     verb="planned"
     faillabel="would fail"
+    recoverlabel="would recover"
+    degradelabel="would degrade"
   fi
   acted="$( { run_records_of exec; run_records_of write; run_records_of append; } | wc -l | tr -d ' ')"
-  failed="$(run_records_of fail | wc -l | tr -d ' ')"
   skipped="$(run_records_of skip | wc -l | tr -d ' ')"
-  log "Summary: $acted $verb, $failed $faillabel, $skipped skipped"
   while IFS= read -r entry; do
-    log "  skipped: $entry"
-  done < <(run_records_of skip)
-  while IFS= read -r entry; do
-    log "  $faillabel: $entry"
+    case "${entry%%$'\t'*}" in
+      fallback) recovered=$((recovered + 1)) ;;
+      warn) degraded=$((degraded + 1)) ;;
+      *) failed=$((failed + 1)) ;;
+    esac
   done < <(run_records_of fail)
+  log "Summary: $acted $verb, $failed $faillabel, $recovered $recoverlabel, $degraded $degradelabel, $skipped skipped"
+  while IFS= read -r entry; do
+    policy="${entry%%$'\t'*}"
+    entry="${entry#*$'\t'}"
+    case "$policy" in
+      fallback) log "  recovered: ${entry//$'\t'/ }" ;;
+      warn) log "  degraded: ${entry//$'\t'/ }" ;;
+      *) log "  $faillabel: ${entry//$'\t'/ }" ;;
+    esac
+  done < <(run_records_of fail)
+  while IFS= read -r entry; do
+    log "  skipped: ${entry//$'\t'/ }"
+  done < <(run_records_of skip)
   if step_enabled kernel; then
     log "Next: reboot to activate the surface kernel, then verify: uname -r   (output must contain 'surface')"
   elif step_enabled autologin; then

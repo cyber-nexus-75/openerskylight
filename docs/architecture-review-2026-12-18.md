@@ -26,7 +26,7 @@ in `/tmp`: the baseline was `bash tests/run.sh` → **218 passed, 0 failed**.
 | # | Candidate | Strength | State |
 |---|---|---|---|
 | 1 | The record loses the one write that matters | Strong | **landed** |
-| 2 | A failure the run recovered from is reported as a failure | Strong | open |
+| 2 | A failure the run recovered from is reported as a failure | Strong | **landed** |
 | 3 | The suite tests a built artifact, and no case says so | Strong | **landed** |
 | 4 | A content assertion cannot say which file it means | Strong | open |
 | 5 | Nothing asserts a plan, only fragments of one | Strong | open |
@@ -38,8 +38,9 @@ in `/tmp`: the baseline was `bash tests/run.sh` → **218 passed, 0 failed**.
 Candidates 1–5 were chosen for the design tree; 3 landed first because 1, 2 and 6
 all land in `src/`, so without it they would be verified against the previous
 commit. 6–9 are noted below and not designed. The suite went `218 → 223` with 3 and
-`223 → 231` with 1, the extra assertions being the four invocations that compare a
-plan with the record it was printed from.
+`223 → 231` with 1 and `231 → 239` with 2, the extra assertions being the four
+invocations that compare a plan with the record it was printed from, and the three
+outcomes the sign-off now reports.
 
 ## Candidates
 
@@ -84,7 +85,7 @@ record makes the four comparisons fail at `37 printed, 33 kept`, and
 in the same file as the rest of the run, which the per-process version could not
 do.
 
-### 2 — A failure the run recovered from is reported as a failure
+### 2 — A failure the run recovered from is reported as a failure — landed
 
 **Files** `src/flow.sh:565-601` (`run`), `:634-644` (`install_first`),
 `:1428-1437` (`summary`), `src/kiosk.sh:130-134` (two `run fallback`).
@@ -105,10 +106,18 @@ $ … --dry-run --plan-fail libfuse2
 [+] Summary: 29 planned, 1 would fail, 1 skipped      (exit 0)
 ```
 
-**Direction** Let the record say which step produced it and whether that step ended
-up done, so the sign-off counts outcomes and injection can name a step. Adjacent to
-2026-12-15 #5 (the policy implemented twice, `run` vs `step_write`); this is the
-outcome vocabulary, not the duplication.
+**Landed** A failure carries the policy that produced it — `fail<TAB>policy<TAB>argv` —
+and the policy is the outcome: `fallback` is a recovery, `warn` a degradation,
+`fatal` a stop. The sign-off counts all three and lists each by the argv it failed
+on, so a run that fell back to `libfuse2t64` signs off `0 would fail, 1 would
+recover` instead of `1 would fail`. `run` and `step_write` write the same word, so a
+write and an exec cannot disagree. `run_records_of` stopped space-joining its
+fields: a reader that joins on the way out turns every record into one opaque
+string, and the policy is a field.
+
+Injection by step — `--plan-fail curl` stops the run at the first of five steps
+that use curl — is the other half of the evidence and is **not** landed: it needs
+step identity on every record, which changes every plan line. Noted below.
 
 ### 3 — The suite tests a built artifact, and no case says so — landed
 
@@ -266,9 +275,9 @@ a destination root and a policy — so a real run is testable.
 
 **3**, which landed, for the reason it was picked: every other candidate lands in
 `src/`, and until the suite's subject was the build, landing any of them meant
-proving it against the previous commit. **Next: 2**, then 5. A recovered
-failure still signs off as a failure, and candidate 5's whole-plan assertion can
-now be built on a record stream that is provably the plan.
+proving it against the previous commit. **Next: 5.** The whole-plan
+assertion can now be built on a record stream that is provably the plan and whose
+fields mean something, which is the last thing that made a plan hard to assert.
 
 ## Notes for the next pass
 
@@ -280,6 +289,9 @@ now be built on a record stream that is provably the plan.
 - The run record is one stream per run rather than one per process, which is what
   makes `( … )` and a pipeline element safe. A second run's record is a different
   file: nothing yet compares two runs, which is what "a no-op" would need.
+- Injection by step, the other half of candidate 2's evidence: `--plan-fail` matches
+  argv words, so `curl` stops the run at the first of five steps that use it and no
+  test can fail the fifth. It wants step identity on every record.
 - The `STEP_MODE` words (`appimage` / `browser`) are proved against nothing and are
   spelled again in `payload_mode`: a rename there installs no payload and signs off
   `0 would fail`. That is the open step-table / reflection family, not a new card.

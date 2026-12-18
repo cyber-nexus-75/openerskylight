@@ -362,6 +362,30 @@ case_the_plan_is_the_run_record() {
   assert_plan_is_the_record "a run that declines two steps"
 }
 
+# The policy a failure carries decides how the sign-off reads it: `fallback` means
+# the caller had an alternative, so in a run that went on it is a recovery, and a
+# `warn` failure is a degradation the operator can act on. Counting all three as
+# "failed" signed off a working bring-up as a broken one.
+case_a_recovered_step_is_not_a_failure() {
+  capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage --plan-fail libfuse2
+  assert_ok
+  assert_contains "0 would fail, 1 would recover, 0 would degrade" \
+    'a step that fell back to its alternative was signed off as a failure'
+  assert_contains "  recovered: env DEBIAN_FRONTEND=noninteractive apt-get install -y libfuse2" \
+    'the recovery was not reported with the argv it failed on'
+
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail usermod
+  assert_ok
+  assert_contains "0 would fail, 0 would recover, 2 would degrade" \
+    'a step the run went on without was signed off as a failure'
+  assert_contains "  degraded: usermod -aG autologin kiosk" 'the degradation was not reported'
+
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail loginctl
+  assert_ok
+  assert_contains "0 would fail, 1 would recover, 0 would degrade" \
+    'the supervisor fallback was signed off as a failure'
+}
+
 case_browser_kiosk() {
   capture_linux --dry-run --kiosk-url http://127.0.0.1:8420/
   assert_ok
@@ -801,7 +825,7 @@ case_write_crosses_the_seam() {
   # in the generated file.
   capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail /usr/local/bin/openskylight-kiosk
   if [ "$rc" -ne 0 ]; then pass; else fail 'a fatal write failure did not stop the dry run'; fi
-  assert_planned "fail${TAB}/usr/local/bin/openskylight-kiosk" 'the failing write was not recorded'
+  assert_planned "fail${TAB}fatal${TAB}/usr/local/bin/openskylight-kiosk" 'the failing write was not recorded'
   assert_not_planned "write${TAB}/usr/local/bin/openskylight-kiosk" 'the plan claimed a write that failed'
 }
 
@@ -834,7 +858,7 @@ case_fuse_runtime_fallback() {
   # expanded as a scalar.
   capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage --plan-fail libfuse2
   assert_ok
-  assert_planned "fail${TAB}env${TAB}DEBIAN_FRONTEND=noninteractive${TAB}apt-get${TAB}install${TAB}-y${TAB}libfuse2" \
+  assert_planned "fail${TAB}fallback${TAB}env${TAB}DEBIAN_FRONTEND=noninteractive${TAB}apt-get${TAB}install${TAB}-y${TAB}libfuse2" \
     'the failing step was not recorded'
   assert_planned "exec${TAB}env${TAB}DEBIAN_FRONTEND=noninteractive${TAB}apt-get${TAB}install${TAB}-y${TAB}libfuse2t64" \
     'the declared alternative was never tried'
@@ -853,7 +877,7 @@ case_unit_fallback() {
   # twice.
   capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail loginctl
   assert_ok
-  assert_planned "fail${TAB}loginctl${TAB}enable-linger${TAB}kiosk" 'the failing step was not recorded'
+  assert_planned "fail${TAB}fallback${TAB}loginctl${TAB}enable-linger${TAB}kiosk" 'the failing step was not recorded'
   assert_planned "exec${TAB}rm${TAB}-f${TAB}/home/kiosk/.config/systemd/user/openskylight-kiosk.service" \
     'the unit was left behind beside the autostart entry'
   assert_planned "write${TAB}/home/kiosk/.config/autostart/openskylight.desktop" 'the fallback supervisor was not planned'
@@ -863,7 +887,7 @@ case_unit_fallback() {
 case_warn_step_carries_on() {
   capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail usermod
   assert_ok
-  assert_planned "fail${TAB}usermod${TAB}-aG${TAB}autologin${TAB}kiosk" 'the failing step was not recorded'
+  assert_planned "fail${TAB}warn${TAB}usermod${TAB}-aG${TAB}autologin${TAB}kiosk" 'the failing step was not recorded'
   assert_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
     'a warn step stopped the run'
 }

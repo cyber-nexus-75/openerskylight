@@ -65,8 +65,8 @@ _Avoid_: Error, diagnostic, warning
 
 **Plan record**:
 The plan's report of one act — `exec` with its argv, `write` / `append` with its
-path, `skip` with the step it declined, `fail` with the step that failed. The
-suite asserts on these, never on log prose.
+path, `skip` with the step it declined, `fail` with the policy that failed and the
+argv it failed on. The suite asserts on these, never on log prose.
 _Avoid_: Dry run output, transcript
 
 **Run record**:
@@ -74,7 +74,9 @@ The run's own memory of one act, written by the same call that prints its **Plan
 record** in a dry run and read by the sign-off, so a run reports what it did rather
 than what it meant to do. A dry run prints it verbatim, which is what makes the
 plan and the record one list; a record that a part of the run could lose would be
-a run that reports less than it did.
+a run that reports less than it did. A failure's policy is its outcome: **recovered**
+where the caller had an alternative and took it, **degraded** where the run went on
+without something it wanted, **failed** where it stopped.
 _Avoid_: Log, audit trail, transcript
 
 **Payload**:
