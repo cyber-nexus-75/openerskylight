@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Architecture review — openerskylight, 2026-12-17</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs'
+      mermaid.initialize({ startOnLoad: true, theme: 'neutral', securityLevel: 'loose' })
+    </script>
+    <style>
+      .seam { stroke-dasharray: 4 4; }
+      .deep { background: linear-gradient(135deg, #0f172a, #1e293b); }
+      .chip { font-variant-ligatures: none; }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans">
+    <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+      <header class="space-y-4">
+        <h1 class="font-serif text-4xl tracking-tight">Architecture review — <span class="font-mono text-3xl">openerskylight</span></h1>
+        <p class="text-sm text-slate-500">2026-12-17 · fifth pass · scoped by commit heat: <span class="font-mono">src/flow.sh</span> 17 of the last 40, <span class="font-mono">tests/run.sh</span> 10, <span class="font-mono">adapter-arch.sh</span> 7, <span class="font-mono">adapter-debian.sh</span> 6, <span class="font-mono">kiosk.sh</span> 3</p>
+        <div class="flex flex-wrap gap-4 text-xs text-slate-600 border-y border-slate-200 py-3">
+          <span class="flex items-center gap-2"><span class="inline-block w-5 h-3 border border-slate-400 bg-white"></span> module</span>
+          <span class="flex items-center gap-2"><svg width="34" height="8"><line x1="0" y1="4" x2="34" y2="4" stroke="#94a3b8" stroke-width="1.5" class="seam"/></svg> seam</span>
+          <span class="flex items-center gap-2"><svg width="34" height="8"><line x1="0" y1="4" x2="30" y2="4" stroke="#dc2626" stroke-width="2"/><path d="M30 1 L34 4 L30 7 Z" fill="#dc2626"/></svg> leakage / contradiction</span>
+          <span class="flex items-center gap-2"><span class="inline-block w-5 h-3 deep"></span> deep module</span>
+          <span class="flex items-center gap-2"><span class="inline-block px-2 py-0.5 bg-slate-200 text-slate-600 rounded text-[10px] uppercase tracking-wider">in-process</span> dependency category</span>
+        </div>
+        <p class="text-sm text-slate-600">Six new candidates. All are reproduced by running, not by reading: baseline <span class="font-mono">bash tests/run.sh</span> → <strong>184 passed, 0 failed</strong>. The six open candidates of the 2026-12-15 pass (fact-store ownership, the judge reading across the seam, display-manager reflection, the two failure policies, the port contract, the fixture Machine) are not repeated; where a new candidate touches one, it says so.</p>
+      </header>
+
+      <section id="candidates" class="space-y-14">
+
+        <!-- 1 -->
+        <article id="c1" class="rounded-xl border border-slate-200 bg-white p-7 space-y-5">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">1 — The check row's position is its dependency graph</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-1 rounded text-xs font-semibold bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2 py-1 rounded text-[10px] uppercase tracking-wider bg-slate-200 text-slate-600">in-process</span>
+            </div>
+          </div>
+          <p class="font-mono text-xs text-slate-500">src/flow.sh:175 CHECK_ORDER · :354 require_check_table · :926 probe_surface_repo · :995 probe_payload · :1026 probe_kiosk_url · :1055 probe_all</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-[10px] uppercase tracking-wider text-slate-400 mb-3">Before — order is the only statement of the edge</p>
+              <div class="space-y-1.5">
+                <div class="chip text-xs border border-slate-300 rounded px-2 py-1 bg-white">distro</div>
+                <div class="chip text-xs border border-slate-300 rounded px-2 py-1 bg-white">package-manager</div>
+                <div class="chip text-xs border border-slate-400 rounded px-2 py-1 bg-slate-100 font-semibold">curl <span class="text-slate-500">← must come before…</span></div>
+                <div class="chip text-xs border border-slate-300 rounded px-2 py-1 bg-white">x11-session</div>
+                <div class="chip text-xs border-2 border-red-400 rounded px-2 py-1 bg-red-50">payload <span class="text-red-700">reads fact curl</span></div>
+                <div class="chip text-xs border-2 border-red-400 rounded px-2 py-1 bg-red-50">kiosk-url <span class="text-red-700">reads fact curl</span></div>
+                <p class="text-[11px] text-slate-500 pt-2">The edge exists in a comment at :1052 — “a row may only read facts from rows above it” — and in nothing that runs.</p>
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-[10px] uppercase tracking-wider text-slate-400 mb-3">After — the row names what it reads</p>
+              <pre class="text-[11px] leading-relaxed bg-slate-900 text-slate-100 rounded p-3 overflow-x-auto">CHECK_ROW[payload]="
+  probe  probe_payload
+  gate   payload
+  needs  curl
+  dry    target
+  remedy pass --appimage &lt;url&gt; …"</pre>
+              <p class="text-[11px] text-slate-600 pt-2">The guard proves every <span class="font-mono">needs</span> names a row above it, so a list can be resorted and the run still reports one machine.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-5 text-sm">
+            <div><p class="text-[10px] uppercase tracking-wider text-slate-400">Problem</p>
+              <p>Three rows read a Fact another row records, and the only statement of that edge is prose; <span class="font-mono">require_check_table</span> proves names in both directions and proves no order.</p></div>
+            <div><p class="text-[10px] uppercase tracking-wider text-slate-400">Solution</p>
+              <p>A row declares the facts it reads; the guard proves each one is recorded by a row above it, and a Probe that asks the machine for it directly fails at start-up rather than mid-run.</p></div>
+          </div>
+
+          <div class="rounded-lg bg-slate-900 text-slate-100 p-4 font-mono text-[11px] leading-relaxed">
+            <p class="text-slate-400 mb-1"># curl moved to the end of CHECK_ORDER, dry run on the fixture machine</p>
+            plan\tcheck\twarn\tpayload\tnot checked (curl missing)<br/>
+            plan\tcheck\tok\tcurl\tcurl
+          </div>
+          <p class="text-sm text-slate-600">One plan saying curl is installed and that curl is missing. Suite: <span class="font-mono">178 passed, 6 failed</span> — and the failures name <span class="font-mono">check payload is ok</span>, never the order that broke it.</p>
+
+          <div class="flex flex-wrap gap-x-6 gap-y-1 text-sm text-slate-700">
+            <span>· locality: the edge lives in the row</span>
+            <span>· one list, still one list</span>
+            <span>· a resort cannot produce two machines</span>
+            <span>· tests assert the cause, not the symptom</span>
+          </div>
+          <p class="text-xs text-slate-500 border-l-4 border-amber-300 pl-3">Deletion test: the list cannot go — <span class="font-mono">probe_all</span> and <span class="font-mono">preflight</span> both loop it. Folding the three reads into <span class="font-mono">probe_curl</span> would move complexity and rebuild the third authority the 2026-12-15 pass deleted.</p>
+        </article>
+
+        <!-- 2 -->
+        <article id="c2" class="rounded-xl border border-slate-200 bg-white p-7 space-y-5">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">2 — Three of the row's five columns default silently</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-1 rounded text-xs font-semibold bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2 py-1 rounded text-[10px] uppercase tracking-wider bg-slate-200 text-slate-600">in-process</span>
+            </div>
+          </div>
+          <p class="font-mono text-xs text-slate-500">src/flow.sh:180 CHECK_DRY · :191 CHECK_NEEDS · :201 CHECK_REMEDY · :214 check_remedy · :219 check_enabled · :354 require_check_table · :749 judge_kiosk_user · :764 report_check · :1075 preflight</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-[10px] uppercase tracking-wider text-slate-400 mb-3">Before — a row is a key across four maps; the guard proves one</p>
+              <div class="space-y-2 text-xs">
+                <div class="flex gap-1 items-center"><span class="w-24 shrink-0 text-slate-500">probe</span><span class="flex-1 border border-slate-400 rounded px-2 py-1 bg-slate-100">derived</span><span class="text-emerald-700">proved</span></div>
+                <div class="flex gap-1 items-center"><span class="w-24 shrink-0 text-slate-500">judge</span><span class="flex-1 border border-slate-400 rounded px-2 py-1 bg-slate-100">derived</span><span class="text-emerald-700">proved</span></div>
+                <div class="flex gap-1 items-center"><span class="w-24 shrink-0 text-slate-500">dry</span><span class="flex-1 border border-slate-400 rounded px-2 py-1 bg-slate-100">CHECK_DRY</span><span class="text-emerald-700">proved</span></div>
+                <div class="flex gap-1 items-center"><span class="w-24 shrink-0 text-slate-500">gate</span><span class="flex-1 border border-dashed border-slate-300 rounded px-2 py-1 text-slate-500">absent = asked always</span><span class="text-amber-600">default</span></div>
+                <div class="flex gap-1 items-center"><span class="w-24 shrink-0 text-slate-500">remedy</span><span class="flex-1 border border-dashed border-slate-300 rounded px-2 py-1 text-slate-500">absent = “see the README”</span><span class="text-amber-600">default</span></div>
+                <div class="flex gap-1 items-center"><span class="w-24 shrink-0 text-slate-500">verdict</span><span class="flex-1 border border-red-300 rounded px-2 py-1 bg-red-50 text-red-800">printf 'ok\t…' × 13 judges</span><span class="text-red-600">protocol</span></div>
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-[10px] uppercase tracking-wider text-slate-400 mb-3">After — one row, five columns, proved</p>
+              <pre class="text-[11px] leading-relaxed bg-slate-900 text-slate-100 rounded p-3 overflow-x-auto">check_row distro
+  probe  probe_distro
+  judge  judge_distro
+  dry    local
+  needs  (none)
+  remedy (none)      # absence is declared
+
+status_of ok|warn|fail   # one vocabulary,
+                         # read by report_check</pre>
+              <p class="text-[11px] text-slate-600 pt-2">A sixth column is one addition, not a new map plus a new guard loop.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-5 text-sm">
+            <div><p class="text-[10px] uppercase tracking-wider text-slate-400">Problem</p>
+              <p>The guard proves three of five columns; the other two default, so a new row that forgot its gate is asked in every mode and a judge that fails prints <em>fix it: see the README</em>. The verdict is an unchecked string.</p></div>
+            <div><p class="text-[10px] uppercase tracking-wider text-slate-400">Solution</p>
+              <p>One row per Check holding all five columns, absence written down rather than implied, and the status words proved the way the names already are — the idiom <span class="font-mono">require_step_table</span> and <span class="font-mono">require_check_table</span> already are.</p></div>
+          </div>
+
+          <div class="rounded-lg bg-slate-900 text-slate-100 p-4 font-mono text-[11px] leading-relaxed">
+            <p class="text-slate-400 mb-1"># a new row added with probe + judge + dry, and no gate and no remedy</p>
+            plan\tcheck\twarn\tbattery\tno battery reading <span class="text-slate-500"># in both modes; no gate</span><br/>
+            [setup-linux.sh]   fix battery: see the README<br/>
+            <span class="text-slate-400"># then a judge answering OK instead of ok</span><br/>
+            plan\tcheck\tOK\tcurl\tcurl &nbsp;<span class="text-slate-500"># plan: 0 failures…</span><br/>
+            [setup-linux.sh]   FAIL  curl: curl &nbsp;<span class="text-slate-500"># …terminal: a failure</span>
+          </div>
+          <p class="text-sm text-slate-600">Both runs: <span class="font-mono">184 passed, 0 failed</span>. The plan and the terminal disagreeing about one verdict is a dry run that cannot be trusted as the review surface.</p>
+
+          <div class="rounded border-l-4 border-amber-400 bg-amber-50 p-3 text-xs text-amber-900">
+            <strong>ADR-0003 callout.</strong> Its consequence says a step that wants to pause a question does it by naming a step in <span class="font-mono">CHECK_NEEDS</span>, never by branching inside its Probe. <span class="font-mono">judge_kiosk_user</span> branches on <span class="font-mono">step_enabled autologin</span> and prints <span class="font-mono">ok kiosk-user (not used with --skip-autologin)</span> beside <span class="font-mono">skip x11-session (autologin step is off)</span> — the verdict ADR-0003 forbade, one column over, in the judge.
+          </div>
+
+          <div class="flex flex-wrap gap-x-6 gap-y-1 text-sm text-slate-700">
+            <span>· leverage: one row, every column</span>
+            <span>· a new Check is one row</span>
+            <span>· plan and terminal cannot disagree</span>
+            <span>· absence is declared, not defaulted</span>
+          </div>
+          <p class="text-xs text-slate-500 border-l-4 border-amber-300 pl-3">Overlaps the open candidate 3 of the 2026-12-15 pass (the judge reading across the seam) at exactly one row — <span class="font-mono">judge_kiosk_user</span> — and gives it its fix.</p>
+        </article>
+
+        <!-- 3 -->
+        <article id="c3" class="rounded-xl border border-slate-200 bg-white p-7 space-y-5">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">3 — The sign-off asks the step table what will happen</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-1 rounded text-xs font-semibold bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2 py-1 rounded text-[10px] uppercase tracking-wider bg-slate-200 text-slate-600">in-process</span>
+            </div>
+          </div>
+          <p class="font-mono text-xs text-slate-500">src/flow.sh:1329 summary · :1337-1341 the counts · :1345-1351 the Next chain · src/kiosk.sh:172-190 kiosk_write_autologin · src/flow.sh:428-435 skip / record</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-[10px] uppercase tracking-wider text-slate-400 mb-3">Before — two sources for one report</p>
+              <pre class="mermaid">
+flowchart TB
+  R[RUN_RECORD] -->|counts| S[summary]
+  T[STEP_ORDER / step_enabled] -->|Next: line| S
+  K[kiosk_write_autologin] -->|skip record| R
+  K -.->|not shown| S
+  classDef red stroke:#dc2626,stroke-width:2px;
+  class T red
+              </pre>
+              <p class="text-[11px] text-slate-600">The counts read the run; the advice beside them asks the table.</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-[10px] uppercase tracking-wider text-slate-400 mb-3">After — one source</p>
+              <pre class="mermaid">
+flowchart TB
+  R[RUN_RECORD] --> S[summary]
+  S --> A["advice from the records:<br/>autologin skipped → configure it by hand"]
+  S --> B["kernel installed → reboot to verify"]
+  classDef deep fill:#0f172a,color:#e2e8f0,stroke:#0f172a;
+  class R,S deep
+              </pre>
+              <p class="text-[11px] text-slate-600">The record that says the entry was not written is the fact the advice needs.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-5 text-sm">
+            <div><p class="text-[10px] uppercase tracking-wider text-slate-400">Problem</p>
+              <p>The module's comment says “the sign-off is a report, so it derives from the run”, then its last line asks <span class="font-mono">step_enabled</span> whether a session was configured.</p></div>
+            <div><p class="text-[10px] uppercase tracking-wider text-slate-400">Solution</p>
+              <p>The <span class="font-mono">Next:</span> line is chosen from the record stream — the same stream the counts four lines above already read.</p></div>
+          </div>
+
+          <div class="rounded-lg bg-slate-900 text-slate-100 p-4 font-mono text-[11px] leading-relaxed">
+            <p class="text-slate-400 mb-1"># fixture machine with usr/share/xsessions emptied, --skip-kernel</p>
+            [setup-linux.sh]   skipped: the autologin entry: no X11 session found<br/>
+            [setup-linux.sh] Next: reboot when convenient; the kiosk session starts on its own from the next boot
+          </div>
+          <p class="text-sm text-slate-600">Two adjacent lines, one report. No case asserts them together: <span class="font-mono">case_summary_reads_the_run</span> (tests/run.sh:670) asserts the second line on a machine that <em>has</em> a session.</p>
+
+          <div class="flex flex-wrap gap-x-6 gap-y-1 text-sm text-slate-700">
+            <span>· the sign-off cannot lie about the sign-off</span>
+            <span>· locality: advice and skip are one record</span>
+            <span>· a declined step names itself</span>
+          </div>
+          <p class="text-xs text-slate-500 border-l-4 border-amber-300 pl-3">Deletion test: deleting the chain leaves counts and no advice. Rebuilding the line from the stream concentrates it where the skip already is.</p>
+        </article>
+
+        <!-- 4 -->
+        <article id="c4" class="rounded-xl border border-slate-200 bg-white p-7 space-y-5">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">4 — A release question is answered from a text blob</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-1 rounded text-xs font-semibold bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2 py-1 rounded text-[10px] uppercase tracking-wider bg-slate-200 text-slate-600">in-process</span>
+            </div>
+          </div>
+          <p class="font-mono text-xs text-slate-500">src/flow.sh:986-1010 probe_payload · :711-737 judge_payload · tests/run.sh:106-120 shape_release · docs/adr/0004 · README “Keeping the kiosk current”</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-[10px] uppercase tracking-wider text-slate-400 mb-3">Before — one body, two substring claims</p>
+              <div class="space-y-2 text-[11px] font-mono">
+                <div class="border border-slate-300 rounded p-2 bg-white">GET /releases/latest → <span class="text-slate-500">one body, fetched once</span></div>
+                <svg width="100%" height="18"><line x1="50%" y1="0" x2="25%" y2="18" stroke="#94a3b8" class="seam"/><line x1="50%" y1="0" x2="75%" y2="18" stroke="#94a3b8" class="seam"/></svg>
+                <div class="grid grid-cols-2 gap-2">
+                  <div class="border border-slate-300 rounded p-2">grep -oE '…\.AppImage'<br/>head -n1 | sed<br/><span class="text-slate-500">→ payload_url</span></div>
+                  <div class="border-2 border-red-400 rounded p-2 bg-red-50">grep -qF latest-linux.yml<br/><span class="text-red-700">→ over the whole body</span></div>
+                </div>
+                <p class="text-[10px] text-slate-500 font-sans">Reads the <em>response</em>, not the <em>assets</em>.</p>
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-[10px] uppercase tracking-wider text-slate-400 mb-3">After — parse once, answer twice</p>
+              <pre class="text-[11px] leading-relaxed bg-slate-900 text-slate-100 rounded p-3 overflow-x-auto">release_load  &lt;body&gt;      # assets[] parsed once
+release_asset &lt;suffix&gt;    # the AppImage URL
+release_publishes &lt;name&gt;  # is it an asset?
+
+# one source, so the two answers
+# cannot disagree</pre>
+              <p class="text-[11px] text-slate-600 pt-2">The Probe records facts; the judge reads them. Neither greps a body.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-5 text-sm">
+            <div><p class="text-[10px] uppercase tracking-wider text-slate-400">Problem</p>
+              <p>“Does this release publish <span class="font-mono">latest-linux.yml</span>” is asked of the whole response with <span class="font-mono">grep -qF</span>, so a release that only <em>mentions</em> it — release notes, a changelog, a follow-up note — reads as self-updating.</p></div>
+            <div><p class="text-[10px] uppercase tracking-wider text-slate-400">Solution</p>
+              <p>A release module parses <span class="font-mono">assets[]</span> once and answers both questions from it; the Probe records, the judge reads.</p></div>
+          </div>
+
+          <div class="rounded-lg bg-slate-900 text-slate-100 p-4 font-mono text-[11px] leading-relaxed">
+            <p class="text-slate-400 mb-1"># fixture release: publishes only the AppImage, mentions the metadata in prose</p>
+            "body": "See the notes: this build also mentions latest-linux.yml in prose.",<br/>
+            "assets": [<span class="text-slate-400">OpenSkyLight-9.9.9.AppImage</span>]<br/><br/>
+            plan\tcheck\tok\tpayload\thttps://example.com/OpenSkyLight-9.9.9.AppImage
+          </div>
+          <p class="text-sm text-slate-600">ADR-0004 exists so that release is reported rather than installed silently. Here it is reported <span class="font-mono">ok</span>. The suite has no case for it because <span class="font-mono">shape_release_without_update_metadata</span> writes a body with no mention at all — the shaper and the reader share the assumption.</p>
+
+          <div class="flex flex-wrap gap-x-6 gap-y-1 text-sm text-slate-700">
+            <span>· one parse, two answers</span>
+            <span>· the fixture can express “publishes only the AppImage”</span>
+            <span>· locality: asset knowledge in one module</span>
+            <span>· ADR-0004 becomes provable</span>
+          </div>
+          <p class="text-xs text-slate-500 border-l-4 border-amber-300 pl-3">Deletion test: delete the Probe and both the download step and the verdict re-derive the URL and the metadata answer → concentrate. The asset list is what the caller was always asking about.</p>
+        </article>
+
+        <!-- 5 -->
+        <article id="c5" class="rounded-xl border border-slate-200 bg-white p-7 space-y-5">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">5 — The payload has no module</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-1 rounded text-xs font-semibold bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2 py-1 rounded text-[10px] uppercase tracking-wider bg-slate-200 text-slate-600">in-process</span>
+            </div>
+          </div>
+          <p class="font-mono text-xs text-slate-500">src/flow.sh:42 INSTALL_DIR · :956 payload_dir · :986-1010 probe_payload · :1271-1291 install_appimage · src/kiosk.sh:26 kiosk_exec_line · :59-63 kiosk_hand_over_payload · GLOSSARY payload / self-update</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-[10px] uppercase tracking-wider text-slate-400 mb-3">Before — one file named five ways, in two modules</p>
+              <div class="grid grid-cols-2 gap-3 text-[11px] font-mono">
+                <div class="space-y-1.5">
+                  <p class="text-[10px] uppercase tracking-wider text-slate-400 font-sans">flow.sh</p>
+                  <div class="border border-slate-300 rounded px-2 py-1">INSTALL_DIR</div>
+                  <div class="border border-slate-300 rounded px-2 py-1">"$INSTALL_DIR/…AppImage" <span class="text-slate-500">×2</span></div>
+                  <div class="border border-slate-300 rounded px-2 py-1">fact payload</div>
+                  <div class="border border-slate-300 rounded px-2 py-1">fact payload_url</div>
+                  <div class="border border-slate-300 rounded px-2 py-1">fact payload_update_metadata</div>
+                </div>
+                <div class="space-y-1.5">
+                  <p class="text-[10px] uppercase tracking-wider text-slate-400 font-sans">kiosk.sh</p>
+                  <div class="border-2 border-red-400 rounded px-2 py-1 bg-red-50">'exec %s/openskylight.AppImage'</div>
+                  <div class="border border-slate-300 rounded px-2 py-1">chown -R "$KIOSK_USER:" "$INSTALL_DIR"</div>
+                  <p class="text-[10px] text-red-600 font-sans pt-2">The launcher composes the path a second time.</p>
+                </div>
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-[10px] uppercase tracking-wider text-slate-400 mb-3">After — one module owns the file</p>
+              <div class="deep rounded-lg p-4 text-slate-200 text-[11px] font-mono space-y-1">
+                <p class="text-[10px] uppercase tracking-wider text-slate-400 font-sans">payload</p>
+                <p>payload_dir()      # /opt/openskylight</p>
+                <p>payload_path()     # …/openskylight.AppImage</p>
+                <p>payload_install &lt;url&gt;</p>
+                <p>payload_hand_over &lt;user&gt;</p>
+              </div>
+              <p class="text-[11px] text-slate-600 pt-2">The download, the launcher's exec line and ADR-0004's chown ask one interface.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-5 text-sm">
+            <div><p class="text-[10px] uppercase tracking-wider text-slate-400">Problem</p>
+              <p>The self-updating file is a global, a literal name, three Facts and a chown, spread across the two modules that must agree about it.</p></div>
+            <div><p class="text-[10px] uppercase tracking-wider text-slate-400">Solution</p>
+              <p>One payload module: where it lives, what it is called, how it is installed, who owns it. The handover stays in the session step — ADR-0004's reason still holds.</p></div>
+          </div>
+
+          <div class="rounded-lg bg-slate-900 text-slate-100 p-4 font-mono text-[11px] leading-relaxed">
+            <p class="text-slate-400 mb-1"># the installed file renamed in install_appimage only</p>
+            plan\texec\tcurl\t-fsSL\thttps://example.com/OpenSkyLight-1.0.0.AppImage\t-o\t/opt/openskylight/kiosk.bin<br/>
+            &nbsp;&nbsp;&nbsp;&nbsp;exec /opt/openskylight/openskylight.AppImage --kiosk<br/>
+            <span class="text-slate-400">184 passed, 0 failed</span>
+          </div>
+          <p class="text-sm text-slate-600">The run installs a file the kiosk never executes, in a plan that reads perfectly, with every guard green.</p>
+
+          <div class="flex flex-wrap gap-x-6 gap-y-1 text-sm text-slate-700">
+            <span>· locality: one path, one module</span>
+            <span>· launcher and download cannot drift</span>
+            <span>· ADR-0004 tested through one interface</span>
+          </div>
+        </article>
+
+        <!-- 6 -->
+        <article id="c6" class="rounded-xl border border-slate-200 bg-white p-7 space-y-5">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">6 — The machine seam's question list has four homes</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-1 rounded text-xs font-semibold bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2 py-1 rounded text-[10px] uppercase tracking-wider bg-slate-200 text-slate-600">ports &amp; adapters</span>
+            </div>
+          </div>
+          <p class="font-mono text-xs text-slate-500">src/flow.sh:88-107 the comment · :108 machine · :110-131 machine_real · :133-154 machine_fixture · .github/workflows/ci.yml:45-55 · tests/fixtures/machine/</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-[10px] uppercase tracking-wider text-slate-400 mb-3">Before — four homes, one guard on two of ten</p>
+              <div class="space-y-1.5 text-[11px]">
+                <div class="border border-slate-300 rounded px-2 py-1">the comment at :88 — ten questions, two answer kinds</div>
+                <div class="border border-slate-300 rounded px-2 py-1 font-mono">machine_real — ten case arms</div>
+                <div class="border border-slate-300 rounded px-2 py-1 font-mono">machine_fixture — the same ten, again</div>
+                <div class="border border-slate-300 rounded px-2 py-1 font-mono">tests/fixtures/machine/ — bin, df, http, users, network</div>
+                <div class="border-2 border-red-400 rounded px-2 py-1 bg-red-50 font-mono text-[10px]">ci.yml: two string patterns — 'command -v "', 'df -Pm "'</div>
+                <p class="text-[10px] text-slate-500">read, list, link, byte, user, fetch, reachable: no guard at all.</p>
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-4">
+              <p class="text-[10px] uppercase tracking-wider text-slate-400 mb-3">After — a question table, the idiom the repo has</p>
+              <pre class="text-[11px] leading-relaxed bg-slate-900 text-slate-100 rounded p-3 overflow-x-auto">MACHINE_QUESTION[read]="1 value"
+MACHINE_QUESTION[exists]="1 status"
+MACHINE_QUESTION[free-mb]="1 value"
+…
+
+require_machine_table   # both adapters answer
+                        # exactly these</pre>
+              <p class="text-[11px] text-slate-600 pt-2">A third adapter (a container, a mock) is a table and ten accessors, and the guard proves it.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-5 text-sm">
+            <div><p class="text-[10px] uppercase tracking-wider text-slate-400">Problem</p>
+              <p>The guard for the one seam every read crosses is two text patterns, so a Probe can bypass <span class="font-mono">machine</span> with one character of difference and CI stays green.</p></div>
+            <div><p class="text-[10px] uppercase tracking-wider text-slate-400">Solution</p>
+              <p>Declare the questions once, with their arity and answer kind; both adapters answer exactly that list; the guard proves it before the first side effect.</p></div>
+          </div>
+
+          <div class="rounded-lg bg-slate-900 text-slate-100 p-4 font-mono text-[11px] leading-relaxed">
+            <p class="text-slate-400 mb-1"># probe_curl rewritten to bypass the seam — one unquoted call</p>
+            record_fact curl "$(command -v curl)"<br/>
+            <span class="text-slate-400">184 passed, 0 failed · CI step locally: pattern [command -v "] -&gt; 1, [df -Pm "] -&gt; 1</span>
+          </div>
+
+          <div class="flex flex-wrap gap-x-6 gap-y-1 text-sm text-slate-700">
+            <span>· one home for the questions</span>
+            <span>· a third adapter becomes possible</span>
+            <span>· the guard proves the seam, not prose</span>
+          </div>
+          <p class="text-xs text-slate-500 border-l-4 border-amber-300 pl-3">Same shape as the open candidate 4 of the 2026-12-15 pass (display managers by reflection) and it does not fix it; it is the same disease in the seam everything else crosses.</p>
+        </article>
+
+      </section>
+
+      <section id="top-recommendation" class="rounded-xl border-2 border-slate-900 bg-white p-7 space-y-3">
+        <p class="text-[10px] uppercase tracking-wider text-slate-400">Top recommendation</p>
+        <h2 class="font-serif text-2xl"><a href="#c2" class="underline decoration-slate-300 underline-offset-4">2 — One row per Check, all five columns proved</a></h2>
+        <p class="text-sm text-slate-700">It is the third application of an idiom this repo has already proved twice, so the shape is not in doubt; it is the only place where the plan can print a verdict the terminal contradicts, which is the one thing that would make the review surface untrustworthy; and it pulls candidates 1 and 4 behind it — a row that names the facts it reads fixes the order, and a row whose verdict is a proved vocabulary is where “does this release publish its metadata” belongs as a Fact rather than a grep. Verification is a diff: dry-run output across the flag matrix on both Ports before and after, plus the six cases that today pass while the plan lies.</p>
+        <p class="text-xs text-slate-500">Cheapest first, if you want the smallest bite: <a class="underline" href="#c4">4</a> is one Probe and one fixture case, and it makes ADR-0004's guarantee provable.</p>
+      </section>
+
+      <footer class="text-xs text-slate-400 border-t border-slate-200 pt-6 space-y-1">
+        <p>One order to note: <span class="font-mono">build.sh</span> emits adapter → flow → kiosk → entry point, and that order is a cycle, not a dependency order — the flow calls <span class="font-mono">autologin_writer_exists</span> and the kiosk reads <span class="font-mono">INSTALL_DIR</span>. It is safe only because both halves are function definitions resolved at call time, and nothing guards it.</p>
+        <p>Notes for the next pass: the suite's only interface is <span class="font-mono">source setup-linux.sh</span> (7 cases) plus <span class="font-mono">sed</span> rewrites of the module text (4 more) — Speculative as a candidate, since the flow cannot lose those functions; <span class="font-mono">--verify</span> and “the second run is a no-op” remain the open roadmap properties; <span class="font-mono">shellcheck</span> is still CI-only on this machine.</p>
+      </footer>
+    </main>
+  </body>
+</html>
