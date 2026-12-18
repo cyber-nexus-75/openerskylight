@@ -91,6 +91,15 @@ in_process() {
   rm -rf "$root"
 }
 
+# The files a plan writes, named once so an assertion says which file it means.
+KIOSK_UNIT=/home/kiosk/.config/systemd/user/openskylight-kiosk.service
+KIOSK_LAUNCHER=/usr/local/bin/openskylight-kiosk
+LIGHTDM_CONF=/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf
+SDDM_CONF=/etc/sddm.conf.d/70-openskylight-kiosk.conf
+GDM_CONF=/etc/gdm/custom.conf
+ACCOUNTS_FILE=/var/lib/AccountsService/users/kiosk
+NOLOCK_ENTRY=/home/kiosk/.config/autostart/osl-disable-screen-lock.desktop
+
 # ── machine shapes ──────────────────────────────────────────────────────
 # The machines the cases need, each a rewrite of the base tree. A shape takes the
 # machine's root and changes only what its case is about.
@@ -194,9 +203,21 @@ fail() {
   printf '  FAIL  %s\n' "$*"
 }
 
+# Does this text contain that fragment, verbatim? Not `printf … | grep -q`: the
+# suite runs under `pipefail`, so a grep that leaves as soon as it matches makes
+# the pipeline report the writer's SIGPIPE as a failure. A run whose plan crossed
+# the pipe buffer failed once for exactly that reason, and no case could explain
+# it; the assertions are pure now, so a failure means the thing is missing.
+has() {
+  case "$1" in
+    *"$2"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 assert_planned() {
   local needle="$1" msg="${2:-a record matching [$1]}"
-  if records | grep -qF -- "$needle"; then
+  if has "$(records)" "$needle"; then
     pass
   else
     fail "$msg"
@@ -205,7 +226,7 @@ assert_planned() {
 
 assert_not_planned() {
   local needle="$1" msg="${2:-no record matching [$1]}"
-  if records | grep -qF -- "$needle"; then
+  if has "$(records)" "$needle"; then
     fail "$msg"
   else
     pass
@@ -221,7 +242,7 @@ assert_check() {
 
 assert_no_status() {
   local status="$1" msg="${2:-no $1 check record}"
-  if records | grep -q "${TAB}check${TAB}${status}${TAB}"; then
+  if has "$(records)" "${TAB}check${TAB}${status}${TAB}"; then
     fail "$msg"
   else
     pass
@@ -235,7 +256,7 @@ assert_ok() {
 
 assert_died() {
   local fragment="$1" msg="${2:-the run should refuse}"
-  if [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -qF -- "$fragment"; then
+  if [ "$rc" -ne 0 ] && has "$out" "$fragment"; then
     pass
   else
     fail "$msg (rc=$rc)"
@@ -244,12 +265,53 @@ assert_died() {
 
 assert_contains() {
   local fragment="$1" msg="${2:-output should mention [$1]}"
-  if printf '%s\n' "$out" | grep -qF -- "$fragment"; then pass; else fail "$msg"; fi
+  if has "$out" "$fragment"; then pass; else fail "$msg"; fi
 }
 
 assert_lacks() {
   local fragment="$1" msg="${2:-output should not mention [$1]}"
-  if printf '%s\n' "$out" | grep -qF -- "$fragment"; then fail "$msg"; else pass; fi
+  if has "$out" "$fragment"; then fail "$msg"; else pass; fi
+}
+
+# The content of one file, as a dry run prints it: the lines that follow the
+# file's write record, which step_write indents by four spaces, up to the first
+# line that is not content. $out is one merged string — prose, records and every
+# written file — so an assertion that does not name its file is satisfied by
+# whichever copy of the words survives, and two of them did.
+written_content() {
+  local verb="$1" path="$2" record line found=0
+  record="plan${TAB}${verb}${TAB}${path}"
+  while IFS= read -r line; do
+    if [ "$found" -eq 0 ]; then
+      [ "$line" = "$record" ] && found=1
+      continue
+    fi
+    case "$line" in
+      "    "*) printf '%s\n' "${line:4}" ;;
+      *) return 0 ;;
+    esac
+  done <<< "$out"
+  return 0
+}
+
+# assert_written <path> <fragment> [message]: the file this run would write says
+# this, and no other file or log line is allowed to answer for it.
+assert_written() {
+  local path="$1" fragment="$2" msg="${3:-$1 should contain [$2]}"
+  if has "$(written_content write "$path")" "$fragment"; then
+    pass
+  else
+    fail "$msg"
+  fi
+}
+
+assert_not_written() {
+  local path="$1" fragment="$2" msg="${3:-$1 should not contain [$2]}"
+  if has "$(written_content write "$path")" "$fragment"; then
+    fail "$msg"
+  else
+    pass
+  fi
 }
 
 # Nothing may be planned between the last preflight check and the first action:
@@ -394,20 +456,20 @@ case_browser_kiosk() {
   assert_planned "write${TAB}/usr/local/bin/openskylight-kiosk" 'kiosk launcher not planned'
   assert_planned "exec${TAB}chmod${TAB}755${TAB}/usr/local/bin/openskylight-kiosk" 'launcher not made executable'
   assert_planned "write${TAB}/home/kiosk/.config/systemd/user/openskylight-kiosk.service" 'systemd unit not planned'
-  assert_contains "Restart=always" 'unit lacks Restart=always'
+  assert_written "$KIOSK_UNIT" "Restart=always" 'unit lacks Restart=always'
   # A unit is not started by the session, so a display written into it is a
   # guess: on a Wayland session Xwayland's display is not :0 and its authority
   # file is randomly named. The unit waits for the session to publish one and
   # the launcher reads both from the user manager, so neither is written down.
-  assert_lacks "Environment=DISPLAY=:0" 'the unit hardcoded the :0 seat'
-  assert_lacks "Environment=XAUTHORITY=" 'the unit hardcoded an authority file'
-  assert_contains "show-environment" 'nothing waits for the session to publish a display'
+  assert_not_written "$KIOSK_UNIT" "Environment=DISPLAY=:0" 'the unit hardcoded the :0 seat'
+  assert_not_written "$KIOSK_UNIT" "Environment=XAUTHORITY=" 'the unit hardcoded an authority file'
+  assert_written "$KIOSK_UNIT" "show-environment" 'nothing waits for the session to publish a display'
   # The binary is resolved on the target at start time, not guessed in the plan.
-  assert_contains 'command -v chromium' 'the launcher does not resolve the browser on the target'
-  assert_lacks "/usr/bin/chromium" 'the plan invented a browser path'
+  assert_written "$KIOSK_LAUNCHER" 'command -v chromium' 'the launcher does not resolve the browser on the target'
+  assert_not_written "$KIOSK_LAUNCHER" "/usr/bin/chromium" 'the plan invented a browser path'
   assert_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" 'LightDM conf not planned'
-  assert_contains "autologin-user=kiosk" 'autologin user missing'
-  assert_contains "autologin-session=xfce" 'the probed session name did not reach the entry'
+  assert_written "$LIGHTDM_CONF" "autologin-user=kiosk" 'autologin user missing'
+  assert_written "$LIGHTDM_CONF" "autologin-session=xfce" 'the probed session name did not reach the entry'
   assert_check display-manager ok "lightdm (active)"
   # a browser kiosk installs no AppImage, so it must not be gated on one
   assert_not_planned "check${TAB}ok${TAB}payload" 'browser mode checked the payload it never installs'
@@ -422,7 +484,9 @@ case_token_stays_in_the_file() {
   # launcher needs it); never in a check record or a log line.
   capture_linux -n --kiosk-url 'http://127.0.0.1:8420/api/login?t=SECRET'
   assert_ok
-  if printf '%s\n' "$out" | grep -v '^    ' | grep -q 'SECRET'; then
+  local outside
+  outside="$(printf '%s\n' "$out" | grep -v '^    ' || true)"
+  if has "$outside" 'SECRET'; then
     fail 'the kiosk login token leaked outside written file content'
   else
     pass
@@ -541,8 +605,8 @@ case_no_x11_session_plans_no_autologin() {
     assert_not_planned "write${TAB}/etc/sddm.conf.d/70-openskylight-kiosk.conf" \
       "$port planned an autologin conf for a machine with no X11 session"
     assert_check x11-session warn
-    assert_lacks "lightdm-xsession" "$port invented a session name"
-    assert_lacks "plasma-x11" "$port invented a session name"
+    assert_not_written "$LIGHTDM_CONF" "lightdm-xsession" "$port invented a session name"
+    assert_not_written "$LIGHTDM_CONF" "plasma-x11" "$port invented a session name"
   done
 }
 
@@ -568,7 +632,7 @@ case_sddm_on_the_debian_port() {
   assert_ok
   assert_check display-manager ok "sddm (active)"
   assert_planned "write${TAB}/etc/sddm.conf.d/70-openskylight-kiosk.conf" 'sddm entry not planned'
-  assert_contains "User=kiosk" 'sddm autologin user missing'
+  assert_written "$SDDM_CONF" "User=kiosk" 'sddm autologin user missing'
   assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
     'planned an entry for a manager the machine is not running'
 }
@@ -1018,14 +1082,14 @@ case_gdm_autologin() {
   assert_ok
   assert_check display-manager ok "gdm3 (active)"
   assert_planned "write${TAB}/etc/gdm/custom.conf" 'GDM conf not planned'
-  assert_contains "AutomaticLogin=kiosk" 'GDM autologin user missing'
-  assert_contains "AutomaticLoginEnable=True" 'GDM autologin not enabled'
-  assert_lacks "AutomaticLoginEnable=False" 'the disabled key was not replaced'
-  assert_contains "FallbackSession=xfce" 'autologin is not pinned to the X11 session'
-  assert_lacks "FallbackSession=gnome" 'a stale FallbackSession was left behind'
-  assert_contains "[security]" 'the merge dropped a section that is not ours'
+  assert_written "$GDM_CONF" "AutomaticLogin=kiosk" 'GDM autologin user missing'
+  assert_written "$GDM_CONF" "AutomaticLoginEnable=True" 'GDM autologin not enabled'
+  assert_not_written "$GDM_CONF" "AutomaticLoginEnable=False" 'the disabled key was not replaced'
+  assert_written "$GDM_CONF" "FallbackSession=xfce" 'autologin is not pinned to the X11 session'
+  assert_not_written "$GDM_CONF" "FallbackSession=gnome" 'a stale FallbackSession was left behind'
+  assert_written "$GDM_CONF" "[security]" 'the merge dropped a section that is not ours'
   assert_planned "write${TAB}/var/lib/AccountsService/users/kiosk" 'GDM session not pinned'
-  assert_contains "XSession=xfce" 'the probed session name did not reach the pin'
+  assert_written "$ACCOUNTS_FILE" "XSession=xfce" 'the probed session name did not reach the pin'
   assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
     'planned a LightDM entry on a GDM machine'
   assert_not_planned "write${TAB}/etc/sddm.conf.d/70-openskylight-kiosk.conf" \
@@ -1041,9 +1105,9 @@ case_gdm_without_a_custom_conf() {
   assert_ok
   assert_check display-manager ok "gdm (active)"
   assert_planned "write${TAB}/etc/gdm/custom.conf" 'GDM conf not planned'
-  assert_contains "[daemon]" 'the missing file got no [daemon] section'
-  assert_contains "AutomaticLogin=kiosk" 'GDM autologin user missing'
-  assert_contains "FallbackSession=xfce" 'the new section did not pin the X11 session'
+  assert_written "$GDM_CONF" "[daemon]" 'the missing file got no [daemon] section'
+  assert_written "$GDM_CONF" "AutomaticLogin=kiosk" 'GDM autologin user missing'
+  assert_written "$GDM_CONF" "FallbackSession=xfce" 'the new section did not pin the X11 session'
 }
 
 case_launcher_finds_the_authority() {
@@ -1054,11 +1118,11 @@ case_launcher_finds_the_authority() {
   capture_arch --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
   assert_ok
   assert_planned "write${TAB}/usr/local/bin/openskylight-kiosk" 'launcher not planned'
-  assert_contains "show-environment" 'the launcher does not read the display from the user manager'
-  assert_contains "WAYLAND_DISPLAY" 'the launcher does not carry the Wayland display name'
-  assert_contains '$HOME/.Xauthority' 'the launcher does not keep the conventional authority fallback'
-  assert_contains "gdm/Xauthority" 'the launcher does not keep the GDM authority fallback'
-  assert_contains "openskylight.AppImage --kiosk" 'the launcher does not start the payload in kiosk mode'
+  assert_written "$KIOSK_LAUNCHER" "show-environment" 'the launcher does not read the display from the user manager'
+  assert_written "$KIOSK_LAUNCHER" "WAYLAND_DISPLAY" 'the launcher does not carry the Wayland display name'
+  assert_written "$KIOSK_LAUNCHER" '$HOME/.Xauthority' 'the launcher does not keep the conventional authority fallback'
+  assert_written "$KIOSK_LAUNCHER" "gdm/Xauthority" 'the launcher does not keep the GDM authority fallback'
+  assert_written "$KIOSK_LAUNCHER" "openskylight.AppImage --kiosk" 'the launcher does not start the payload in kiosk mode'
 }
 
 case_no_lock_autostart() {
@@ -1068,8 +1132,8 @@ case_no_lock_autostart() {
   assert_ok
   assert_planned "write${TAB}/home/kiosk/.config/autostart/osl-disable-screen-lock.desktop" \
     'the no-lock autostart entry is not planned'
-  assert_contains "disable-lock-screen true" 'the entry does not disable the lock screen'
-  assert_contains "idle-delay 0" 'the entry does not disable idle blanking'
+  assert_written "$NOLOCK_ENTRY" "disable-lock-screen true" 'the entry does not disable the lock screen'
+  assert_written "$NOLOCK_ENTRY" "idle-delay 0" 'the entry does not disable idle blanking'
 }
 
 # ── runner ──────────────────────────────────────────────────────────────

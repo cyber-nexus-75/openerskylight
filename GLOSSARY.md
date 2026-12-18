@@ -66,7 +66,9 @@ _Avoid_: Error, diagnostic, warning
 **Plan record**:
 The plan's report of one act — `exec` with its argv, `write` / `append` with its
 path, `skip` with the step it declined, `fail` with the policy that failed and the
-argv it failed on. The suite asserts on these, never on log prose.
+argv it failed on. A `write` or `append` record is followed by the content it would
+place, indented under it, so a case can assert what one file says rather than
+search the whole plan for the words. The suite asserts on these, never on log prose.
 _Avoid_: Dry run output, transcript
 
 **Run record**:

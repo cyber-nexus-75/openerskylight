@@ -28,7 +28,7 @@ in `/tmp`: the baseline was `bash tests/run.sh` → **218 passed, 0 failed**.
 | 1 | The record loses the one write that matters | Strong | **landed** |
 | 2 | A failure the run recovered from is reported as a failure | Strong | **landed** |
 | 3 | The suite tests a built artifact, and no case says so | Strong | **landed** |
-| 4 | A content assertion cannot say which file it means | Strong | open |
+| 4 | A content assertion cannot say which file it means | Strong | **landed** |
 | 5 | Nothing asserts a plan, only fragments of one | Strong | open |
 | 6 | Sixteen refusals, and no case asks the flow to refuse | Worth exploring | open |
 | 7 | Existence is not readiness: the kiosk account | Worth exploring | open |
@@ -40,7 +40,7 @@ all land in `src/`, so without it they would be verified against the previous
 commit. 6–9 are noted below and not designed. The suite went `218 → 223` with 3 and
 `223 → 231` with 1 and `231 → 239` with 2, the extra assertions being the four
 invocations that compare a plan with the record it was printed from, and the three
-outcomes the sign-off now reports.
+outcomes the sign-off now reports. 4 did not change the count.
 
 ## Candidates
 
@@ -146,7 +146,7 @@ shellcheck, `bash -n` and the two `-h` runs. `218 → 223` assertions.
 [`GLOSSARY.md`](../GLOSSARY.md) gained **Published script**, and "artifact" is gone
 from the repo's own prose.
 
-### 4 — A content assertion cannot say which file it means
+### 4 — A content assertion cannot say which file it means — landed
 
 **Files** `tests/run.sh:38` (`capture` merges `2>&1`), `:200-209`
 (`assert_contains`), `src/flow.sh:672` (`sed 's/^/    /'` inlines every written
@@ -163,8 +163,21 @@ words occur twice it is satisfied by whichever copy survives.
 218 passed, 0 failed       ← 'show-environment' matched the launcher, three lines away
 ```
 
-**Direction** An assertion that names its subject — the content belonging to one
-write record — so a case says which file it means.
+**Landed** `written_content <verb> <path>` slices the stream from a write record
+to the first line that is not its content, and `assert_written` /
+`assert_not_written` replace `assert_contains` / `assert_lacks` for the eighteen
+assertions that were about a file. Every content assertion now names its file, and
+the files themselves are named once (`$KIOSK_UNIT`, `$KIOSK_LAUNCHER`, `$GDM_CONF`,
+…). The proof is the case that slipped: deleting the unit's `ExecStartPre` line
+used to leave the suite green, because `show-environment` matched the launcher
+three lines below; it now fails.
+
+The migration also found a defect in the assertion layer. `printf … | grep -q`
+under `set -o pipefail` reports the writer's SIGPIPE as the pipeline's status, so
+a large plan could fail an assertion with nothing missing — which is the most
+likely explanation for a single unexplained failure seen during this pass.
+Assertions are pure now (`has` is a `case` match), so a failure means the thing is
+missing.
 
 ### 5 — Nothing asserts a plan, only fragments of one
 
