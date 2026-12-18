@@ -107,7 +107,7 @@ $ … --dry-run --plan-fail libfuse2
 [+] Summary: 29 planned, 1 would fail, 1 skipped      (exit 0)
 ```
 
-**Landed** A failure carries the policy that produced it — `fail<TAB>policy<TAB>argv` —
+**Landed** ([ADR-0007](adr/0007-a-failures-policy-is-its-outcome.md)) A failure carries the policy that produced it — `fail<TAB>policy<TAB>argv` —
 and the policy is the outcome: `fallback` is a recovery, `warn` a degradation,
 `fatal` a stop. The sign-off counts all three and lists each by the argv it failed
 on, so a run that fell back to `libfuse2t64` signs off `0 would fail, 1 would
@@ -137,7 +137,7 @@ $ bash tests/run.sh                  → 218 passed, 0 failed
 $ bash build.sh && bash tests/run.sh → 217 passed, 1 failed
 ```
 
-**Landed** `build.sh` takes `--tree <dir>` (build a copy a case has broken) and
+**Landed** ([ADR-0006](adr/0006-the-suite-tests-the-build.md)) `build.sh` takes `--tree <dir>` (build a copy a case has broken) and
 `--out <dir>` (write elsewhere, leaving the tree alone); the suite builds once per
 run and every case runs that build, so an edit to `src/` reaches all of them. One
 case checks the committed Published scripts are that same build, which replaces the
