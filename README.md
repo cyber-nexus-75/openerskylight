@@ -73,6 +73,24 @@ A release carries two files: the `.AppImage` and `latest-linux.yml`, which is ho
 
 A browser kiosk (`--kiosk-url`) updates by redeploying the server it points at; nothing on the device changes.
 
+## Reaching the wall over SSH
+
+A wall is a machine you do not want to stand in front of to read a log. `scripts/enable-ssh.sh` turns SSH on and authorizes a key, in one run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/cyber-nexus-75/openerskylight/main/scripts/enable-ssh.sh | sudo -E bash
+```
+
+It installs `openssh-server` if missing, enables it at boot, opens port 22 in whichever firewall is active, adds the given key to the invoking user's `authorized_keys`, and prints the addresses to connect to. It checks before it writes, so re-running it is a no-op.
+
+If the wall sits on a different network from the machine you want to reach it from, inbound SSH may not route. Then pass the hub and it also installs `wall-tunnel.service`, which keeps a reverse tunnel open so the wall dials out instead:
+
+```bash
+curl -fsSL …/enable-ssh.sh | sudo -E HUB=you@your-hub bash
+```
+
+The public key it prints has to be authorized on the hub; after that the wall is reachable there as `ssh -p 2222 <user>@127.0.0.1`. `DRY_RUN=1` prints every command instead of running it.
+
 ## Security
 
 The kiosk uses LightDM, SDDM or GDM autologin (physical access = session access) and, unless `--skip-firewall` is passed, opens TCP 8420 for the companion web app to the LAN. See [SECURITY.md](SECURITY.md) for the full threat model and hardening options.
