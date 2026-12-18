@@ -1,0 +1,4 @@
+linux-kiosk-url	linux	-n --kiosk-url http://127.0.0.1:8420/
+linux-appimage	linux	-n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
+arch-kiosk-url	arch	-n --kiosk-url http://127.0.0.1:8420/
+linux-kiosk-url-skips	linux	-n --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin --skip-firewall

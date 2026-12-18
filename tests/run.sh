@@ -35,7 +35,18 @@ build_the_subject() {
   export PUBLISHED
 }
 
+# Every invocation whose whole plan is pinned, one line each — name, port, args.
+# The case below and `--plans` read the same list, so a fixture cannot describe an
+# invocation nobody runs. Records only: prose is free to change, and the content of
+# a written file is pinned by assert_written.
+PLANS_LIST=tests/plans.list
+PLANS_DIR=tests/fixtures/plans
+
 FILTER="${1:-}"
+case "$FILTER" in
+  --plans) RECORD_PLANS=1; FILTER="" ;;
+esac
+RECORD_PLANS="${RECORD_PLANS:-0}"
 TAB=$'\t'
 PASSED=0
 FAILED=0
@@ -342,6 +353,42 @@ assert_plan_is_the_record() {
   fi
 }
 
+# The plan of the last capture, records only: what a fixture holds and what a case
+# compares. Same reader the summary uses on the run's own stream.
+plan_of() { printf '%s\n' "$out" | grep -a '^plan' || true; }
+
+# Run one line of the matrix. The port decides the machine and the Published
+# script; the rest are the invocation's own arguments.
+run_plan_row() {
+  local port="$1"
+  shift
+  case "$port" in
+    arch) capture_arch "$@" ;;
+    linux) capture_linux "$@" ;;
+    *) die_plan "$port" ;;
+  esac
+}
+
+die_plan() {
+  printf 'plans: unknown port %s in %s\n' "$1" "$PLANS_LIST" >&2
+  exit 2
+}
+
+# `--plans` rewrites every fixture from the tree as it is now, and exits. The
+# suite never writes one: recording is a decision somebody makes, and it prints
+# what it changed so the diff can be read before it is committed.
+record_plans() {
+  local name port args
+  mkdir -p "$PLANS_DIR"
+  while IFS=$TAB read -r name port args; do
+    [ -n "$name" ] || continue
+    # shellcheck disable=SC2086 # the row's arguments, one word each
+    run_plan_row "$port" $args
+    plan_of > "$PLANS_DIR/$name.plan"
+    printf 'recorded %s: %s record(s)\n' "$name" "$(wc -l < "$PLANS_DIR/$name.plan" | tr -d ' ')"
+  done < "$PLANS_LIST"
+}
+
 # ── cases ───────────────────────────────────────────────────────────────
 
 # The committed Published scripts are the ones a device downloads, so a stale one
@@ -446,6 +493,28 @@ case_a_recovered_step_is_not_a_failure() {
   assert_ok
   assert_contains "0 would fail, 1 would recover, 0 would degrade" \
     'the supervisor fallback was signed off as a failure'
+}
+
+# A plan is the review surface, so a whole one is asserted: for each invocation in
+# the matrix, the records it printed are the records pinned for it. A side effect
+# added anywhere is a diff here instead of a fact nobody wrote down — two were
+# added to install_browser with the suite green before this case existed.
+case_each_pinned_plan_is_the_plan() {
+  local name port args got want
+  while IFS=$TAB read -r name port args; do
+    [ -n "$name" ] || continue
+    # shellcheck disable=SC2086 # the row's arguments, one word each
+    run_plan_row "$port" $args
+    assert_ok "$name should plan"
+    got="$(plan_of)"
+    want="$(cat "$PLANS_DIR/$name.plan")"
+    if [ "$got" = "$want" ]; then
+      pass
+    else
+      fail "$name: the plan differs from $PLANS_DIR/$name.plan"
+      diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed 's/^/        /' || true
+    fi
+  done < "$PLANS_LIST"
 }
 
 case_browser_kiosk() {
@@ -1141,6 +1210,10 @@ case_no_lock_autostart() {
 main() {
   local name
   build_the_subject
+  if [ "$RECORD_PLANS" -eq 1 ]; then
+    record_plans
+    return 0
+  fi
   for name in $(compgen -A function | grep '^case_' | sort); do
     if [ -n "$FILTER" ]; then
       case "$name" in

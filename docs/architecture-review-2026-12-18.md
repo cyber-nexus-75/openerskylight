@@ -29,7 +29,7 @@ in `/tmp`: the baseline was `bash tests/run.sh` → **218 passed, 0 failed**.
 | 2 | A failure the run recovered from is reported as a failure | Strong | **landed** |
 | 3 | The suite tests a built artifact, and no case says so | Strong | **landed** |
 | 4 | A content assertion cannot say which file it means | Strong | **landed** |
-| 5 | Nothing asserts a plan, only fragments of one | Strong | open |
+| 5 | Nothing asserts a plan, only fragments of one | Strong | **landed** |
 | 6 | Sixteen refusals, and no case asks the flow to refuse | Worth exploring | open |
 | 7 | Existence is not readiness: the kiosk account | Worth exploring | open |
 | 8 | The package index is owned by the kernel step | Worth exploring | open |
@@ -40,7 +40,8 @@ all land in `src/`, so without it they would be verified against the previous
 commit. 6–9 are noted below and not designed. The suite went `218 → 223` with 3 and
 `223 → 231` with 1 and `231 → 239` with 2, the extra assertions being the four
 invocations that compare a plan with the record it was printed from, and the three
-outcomes the sign-off now reports. 4 did not change the count.
+outcomes the sign-off now reports. 4 did not change the count; 5 added the eight
+that pin four whole plans.
 
 ## Candidates
 
@@ -179,7 +180,7 @@ likely explanation for a single unexplained failure seen during this pass.
 Assertions are pure now (`has` is a `case` match), so a failure means the thing is
 missing.
 
-### 5 — Nothing asserts a plan, only fragments of one
+### 5 — Nothing asserts a plan, only fragments of one — landed
 
 **Files** `tests/run.sh:143` (`records`), `:152-176` (the fragment vocabulary),
 `:212-222` (`assert_checks_before_actions`, the only whole-plan case),
@@ -198,8 +199,19 @@ step that no command performs.
 plan exec chmod 777 /etc/shadow      ← plan grew 36 → 38 records, suite unmoved
 ```
 
-**Direction** One assertion whose subject is a whole plan for a named invocation;
-the fragments then defend exceptions instead of the shape.
+**Landed** `tests/plans.list` names the invocations whose whole plan is pinned —
+both Ports in kiosk-url mode, the Debian Port in appimage mode, and a run that
+declines three steps — and `tests/fixtures/plans/<name>.plan` holds the records,
+not the written content (candidate 4 pins that per file, and content in a fixture
+would be a 200-line churn per invocation). One case re-runs each row and compares;
+`bash tests/run.sh --plans` re-records and prints what changed, so regenerating a
+fixture is a decision with a diff. The matrix is data rather than a second list in
+the suite, so the checker and the recorder cannot disagree about what runs.
+
+The review's own procedure — "diff dry-run output across the flag matrix" — is now
+a command. Adding `run chmod 777 /etc/shadow` to `install_browser` fails three of
+the four fixtures with the added line and its number; before, it cost nothing.
+`239 → 247` assertions.
 
 ### 6 — Sixteen refusals, and no case asks the flow to refuse
 
@@ -288,9 +300,10 @@ a destination root and a policy — so a real run is testable.
 
 **3**, which landed, for the reason it was picked: every other candidate lands in
 `src/`, and until the suite's subject was the build, landing any of them meant
-proving it against the previous commit. **Next: 5.** The whole-plan
-assertion can now be built on a record stream that is provably the plan and whose
-fields mean something, which is the last thing that made a plan hard to assert.
+proving it against the previous commit. **All of 1–5 have landed.** What is left is 6–9, and the first of those worth
+taking is **9** — the side-effect seam has one adapter, so a real run is
+unreachable — because it is the last thing standing between the suite and the
+roadmap's "a second run is a no-op", which now has a record stream to compare.
 
 ## Notes for the next pass
 
