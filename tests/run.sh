@@ -6,12 +6,34 @@
 #   bash tests/run.sh            # every case
 #   bash tests/run.sh fuse       # only cases whose name contains "fuse"
 #
+# The subject is the Published scripts, built from src/ once per run, so an edit
+# to src/ reaches every case whether or not anybody remembered to run build.sh.
 # Nothing here needs root, a Surface, or a network: the machine comes from a
 # fixture tree under tests/fixtures/machine, and a dry run cannot fail a step
 # unless --plan-fail names it.
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+
+# ── the subject ─────────────────────────────────────────────────────────
+# One suite, one subject. The alternative — running the committed file — is a
+# green run that describes the last commit: nine cases built from src/ and the
+# rest did not. A build that fails stops the run, because every case below is
+# meaningless against a file that does not exist.
+PUBLISHED=""
+
+cleanup_published() { [ -z "$PUBLISHED" ] || rm -rf "$PUBLISHED"; }
+trap cleanup_published EXIT
+
+build_the_subject() {
+  PUBLISHED="$(mktemp -d)"
+  if ! bash build.sh --out "$PUBLISHED" >/dev/null; then
+    printf 'the build failed, so there is nothing to test\n' >&2
+    exit 1
+  fi
+  # Exported, so a case that runs `bash -c 'source ...'` can name the same file.
+  export PUBLISHED
+}
 
 FILTER="${1:-}"
 TAB=$'\t'
@@ -40,10 +62,10 @@ capture() {
   rm -rf "$root"
 }
 
-capture_linux() { capture bash setup-linux.sh "$@"; }
+capture_linux() { capture bash "$PUBLISHED/setup-linux.sh" "$@"; }
 capture_arch() {
   MACHINE_SHAPE="${MACHINE_SHAPE:+$MACHINE_SHAPE }shape_arch"
-  capture bash setup-cachyos.sh "$@"
+  capture bash "$PUBLISHED/setup-cachyos.sh" "$@"
 }
 
 # ── machine shapes ──────────────────────────────────────────────────────
@@ -221,6 +243,63 @@ assert_checks_before_actions() {
 }
 
 # ── cases ───────────────────────────────────────────────────────────────
+
+# The committed Published scripts are the ones a device downloads, so a stale one
+# is a defect: the same build the cases just ran produced these bytes.
+case_the_published_scripts_are_current() {
+  local name stale=""
+  for name in setup-linux.sh setup-cachyos.sh; do
+    cmp -s "$PUBLISHED/$name" "$name" || stale="$stale $name"
+  done
+  if [ -z "$stale" ]; then
+    pass
+  else
+    fail "stale Published script(s):$stale — run build.sh and commit the result"
+  fi
+}
+
+# A side effect is an argv, never a string handed to eval, so nothing in the seam
+# can run code that a probe did not choose. The equality case above means src/ is
+# the whole surface.
+case_the_side_effect_seam_takes_argv() {
+  local hits
+  hits="$(grep -rn 'eval' src/*.sh || true)"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "eval in the side-effect seam: $hits"
+  fi
+}
+
+# A release file is machine text. Sourced, a line that reads as shell would run
+# before the first check record exists; read with os_release_value it is a string
+# that matches no distro.
+case_a_release_file_is_read_not_sourced() {
+  local hits
+  hits="$(grep -rnE '(^|[[:space:]])(\.|source)[[:space:]]+[^[:space:]]*os.release' src/*.sh || true)"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "a release file is sourced: $hits"
+  fi
+}
+
+# Every look at the host crosses the machine seam, so a Probe cannot grow a
+# private one. Exactly one occurrence of each of these two commands belongs to
+# machine_real; a line that builds generated shell text with printf is not the
+# run asking the machine — the launcher's browser lookup happens on the target,
+# where a value may be resolved ([ADR-0002](../docs/adr/0002-a-plan-never-invents-a-value.md)).
+case_the_machine_is_read_through_one_seam() {
+  local pattern n
+  for pattern in 'command -v ' 'df -Pm '; do
+    n="$(cat src/*.sh | grep -- "$pattern" | grep -vc 'printf' || true)"
+    if [ "$n" -eq 1 ]; then
+      pass
+    else
+      fail "'$pattern' appears $n time(s) outside machine_real under src/; only machine_real may ask the machine"
+    fi
+  done
+}
 
 case_browser_kiosk() {
   capture_linux --dry-run --kiosk-url http://127.0.0.1:8420/
@@ -475,10 +554,10 @@ case_a_release_that_cannot_update_itself_says_so() {
 case_incomplete_adapter() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   # Drop one procedure and one declaration from the Debian adapter.
   sed -i '/^adapter_install_surface_kernel() {/,/^}/d; /^ADAPTER_SUPPORTED_IDS=/d' "$tmp/src/adapter-debian.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "adapter_install_surface_kernel" 'an incomplete adapter did not stop the run'
@@ -491,9 +570,9 @@ case_empty_install_command() {
   # words would plan a step that installs nothing.
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/^ADAPTER_INSTALL_COMMAND=(.*)$/ADAPTER_INSTALL_COMMAND=()/' "$tmp/src/adapter-debian.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "ADAPTER_INSTALL_COMMAND" 'an empty install command was accepted'
@@ -503,9 +582,9 @@ case_check_table_guard() {
   # A check with no judge would put a record in the plan that means nothing.
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/^judge_curl() {/judge_curl_gone() {/' "$tmp/src/flow.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "judge_curl" 'a check with no judge was accepted'
@@ -518,9 +597,9 @@ case_probe_table_guard() {
   # would ask a question nothing reports.
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/^probe_firewall() {/probe_firewall_gone() {/' "$tmp/src/flow.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "probe_firewall" 'a row with no Probe was accepted'
@@ -533,7 +612,7 @@ case_gate_reaches_the_probe() {
   # record prints: a gated-off Probe leaves its Facts undiscovered, where it used
   # to record a `skipped` state that no judge reported.
   capture bash -c '
-    source setup-linux.sh
+    source "$PUBLISHED/setup-linux.sh"
     KIOSK_URL=http://127.0.0.1:8420/
     probe_all
     printf "browser-payload=[%s]\n" "$(fact payload)"
@@ -543,7 +622,7 @@ case_gate_reaches_the_probe() {
   assert_contains 'browser-payload=[]' 'browser mode asked about an AppImage payload it never installs'
   assert_contains 'browser-kiosk=[reachable]' 'browser mode did not ask about the kiosk URL it was given'
   capture bash -c '
-    source setup-linux.sh
+    source "$PUBLISHED/setup-linux.sh"
     APPIMAGE_URL=https://example.com/OpenSkyLight-1.0.0.AppImage
     probe_all
     printf "appimage-payload=[%s]\n" "$(fact payload)"
@@ -584,9 +663,9 @@ case_step_table_guard() {
   # after the kernel and the payload are installed.
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/\[kernel\]=run_kernel_step /[kernel]=run_kernel_step_gone /' "$tmp/src/flow.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "run_kernel_step_gone" 'a step row with no procedure was accepted'
@@ -595,7 +674,7 @@ case_step_table_guard() {
 
 case_fact_store() {
   capture bash -c '
-    source setup-linux.sh
+    source "$PUBLISHED/setup-linux.sh"
     printf "absent=[%s]\n" "$(fact never_probed)"
     record_fact x11_session "xfce session"
     printf "read=[%s]\n" "$(fact x11_session)"
@@ -613,7 +692,7 @@ case_judge_is_a_pure_reader() {
   # The verdict for a check is a function of the fact store, so it can be
   # exercised without a machine and without a plan.
   capture bash -c '
-    source setup-linux.sh
+    source "$PUBLISHED/setup-linux.sh"
     record_fact distro_support supported
     record_fact distro_name "Debian GNU/Linux 13 (trixie)"
     printf "distro=[%s]\n" "$(judge_distro)"
@@ -642,7 +721,7 @@ case_judge_is_a_pure_reader() {
 case_run_policy() {
   # warn carries on, fallback reports to the caller, fatal stops the run.
   capture bash -c '
-    source setup-linux.sh
+    source "$PUBLISHED/setup-linux.sh"
     DRY_RUN=0
     run warn false; printf "warn=%s\n" "$?"
     if run fallback false; then printf "fallback=0\n"; else printf "fallback=1\n"; fi
@@ -669,7 +748,7 @@ case_write_failure_mode() {
   # The error mode is the seam's, so it names the script and the step; a warn
   # write carries on, which is what a policy word at the call buys.
   capture bash -c '
-    source setup-linux.sh
+    source "$PUBLISHED/setup-linux.sh"
     DRY_RUN=0
     ( write_file /nonexistent-dir/x <<<content ) 2>&1 | sed "s/^/fatal: /" || true
     write_file warn /nonexistent-dir/x <<<content
@@ -758,7 +837,7 @@ case_summary_prints_the_mok_password() {
   # The password is a fact the install turns up, so the summary prints it where
   # the operator is looking when the run ends — and only where there is one.
   capture bash -c '
-    source setup-linux.sh
+    source "$PUBLISHED/setup-linux.sh"
     WITH_KERNEL=0
     record_fact mok_enrollment password
     record_fact mok_password SECRETPW
@@ -778,9 +857,9 @@ case_summary_prints_the_mok_password() {
 case_check_row_needs_every_column() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/^check_row firewall local firewall firewall - -/check_row firewall local firewall/' "$tmp/src/flow.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "check_row needs label, dry policy, gate, records, reads and remedy" \
@@ -804,9 +883,9 @@ case_skipped_step_asks_nothing() {
 case_a_row_may_only_read_above_itself() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/^check_row curl local - curl - /check_row curl local - curl payload_url /' "$tmp/src/flow.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "CHECK_READS[curl] reads 'payload_url', recorded by no row above it" \
@@ -818,9 +897,9 @@ case_a_row_may_only_read_above_itself() {
 case_verdict_vocabulary() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/^    verdict ok "\$bin"$/    verdict OK "$bin"/' "$tmp/src/flow.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "unknown verdict 'OK'" 'a judge printed a status the report does not know'
@@ -832,9 +911,9 @@ case_verdict_vocabulary() {
 case_a_failure_needs_a_remedy() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/^    verdict ok "\$fw"$/    verdict fail "firewall broke"/' "$tmp/src/flow.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   # a firewall the run would open, so the Check has a verdict to fail
   MACHINE_SHAPE=shape_ufw capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
@@ -912,6 +991,7 @@ case_no_lock_autostart() {
 
 main() {
   local name
+  build_the_subject
   for name in $(compgen -A function | grep '^case_' | sort); do
     if [ -n "$FILTER" ]; then
       case "$name" in

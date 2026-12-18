@@ -11,6 +11,13 @@ One distribution family the repo can bring up, published as a single script:
 Debian/Ubuntu as `setup-linux.sh`, CachyOS/Arch as `setup-cachyos.sh`.
 _Avoid_: Distro, target, variant
 
+**Published script**:
+The one file a **Port** ships as: the **Flow** and that **Port**'s declarations and
+procedures in a single text, with the entry point last so it can be sourced
+without being run. It is what a user downloads and executes, and it is what the
+suite tests.
+_Avoid_: Artifact, bundle, generated file, output
+
 **Flow**:
 Everything a **Port** does the same way: argument policy, probing, the plan, the
 kiosk session and the firewall. Platform-neutral by definition.
