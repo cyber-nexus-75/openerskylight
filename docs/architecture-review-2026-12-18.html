@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Architecture review for OpenerSkyLight bring-up</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+    </script>
+    <style>
+      .seam { stroke-dasharray: 4 4; }
+      .leak { stroke: #dc2626; }
+      .deep { background: linear-gradient(135deg, #0f172a, #1e293b); }
+      .lbl { font-size: 0.65rem; letter-spacing: 0.08em; text-transform: uppercase; }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans">
+    <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+      <header class="space-y-4">
+        <p class="lbl text-slate-500">Architecture review · sixth pass</p>
+        <h1 class="font-serif text-4xl">OpenerSkyLight bring-up</h1>
+        <p class="text-slate-600">2026-12-18 · nine candidates, all reproduced by running</p>
+        <div class="flex flex-wrap gap-4 text-xs text-slate-600 border-t border-slate-200 pt-4">
+          <span class="flex items-center gap-2"><span class="inline-block w-6 h-3 border border-slate-400 bg-white"></span> module</span>
+          <span class="flex items-center gap-2"><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="#64748b" stroke-width="1.5" class="seam"/></svg> seam</span>
+          <span class="flex items-center gap-2"><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="#dc2626" stroke-width="2"/></svg> leakage</span>
+          <span class="flex items-center gap-2"><span class="inline-block w-6 h-3 deep"></span> deep module</span>
+          <span class="ml-auto font-mono text-[11px] text-slate-400">baseline: 218 passed, 0 failed</span>
+        </div>
+      </header>
+
+      <section id="candidates" class="space-y-10">
+
+        <!-- ================= 1 ================= -->
+        <article id="c1" class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">1 · The record loses the one write that matters</h2>
+            <span class="shrink-0 text-[11px] font-semibold px-2 py-1 rounded bg-emerald-100 text-emerald-800">Strong</span>
+          </div>
+          <p class="font-mono text-xs text-slate-500">src/kiosk.sh:64-73 · src/flow.sh:651-693 step_write · :524 record · :1428-1437 summary</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4 bg-slate-50">
+              <p class="lbl text-slate-500 mb-3">before · content as stdin</p>
+              <div class="space-y-1">
+                <div class="border border-slate-300 bg-white rounded px-2 py-1 text-xs font-mono">{ printf …; kiosk_exec_line; }</div>
+                <div class="text-center text-slate-400 text-xs">| pipe → new process</div>
+                <div class="border-2 border-red-300 bg-red-50 rounded p-2">
+                  <div class="text-xs font-mono">write_file /usr/local/bin/openskylight-kiosk</div>
+                  <div class="mt-2 border border-dashed border-red-400 rounded px-2 py-1 text-[11px] font-mono text-red-700">
+                    record write ← appended to a discarded copy
+                  </div>
+                  <div class="mt-1 text-[11px] text-slate-500 font-mono">plan print → inherited stdout, survives</div>
+                </div>
+              </div>
+            </div>
+            <div class="rounded-lg border border-emerald-200 p-4 bg-emerald-50/40">
+              <p class="lbl text-emerald-700 mb-3">after · content as a value</p>
+              <div class="deep text-white rounded p-3 space-y-2">
+                <div class="text-xs font-mono">write_file &lt;dest&gt; &lt;&lt;EOF …</div>
+                <div class="border-t border-white/20 pt-2 text-[11px] text-white/70">
+                  one shell: indents the content, prints the plan record, appends the run record
+                </div>
+                <div class="font-mono text-[11px] text-emerald-300">plan == RUN_RECORD</div>
+              </div>
+              <div class="mt-3 text-[11px] text-slate-600">No subprocess boundary a caller must know about.</div>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-4 text-sm">
+            <div><span class="font-semibold">Problem.</span> <code class="font-mono text-xs">write_file</code> keeps half its interface in another process: it eats stdin and appends to <code class="font-mono text-xs">RUN_RECORD</code>, so a caller that pipes into it records into a dead copy.</div>
+            <div><span class="font-semibold">Solution.</span> Carry the content across the seam as an argument-shaped interface (heredoc/argument) so the record is written by the shell that owns it, and assert plan == record.</div>
+          </div>
+
+          <div class="rounded bg-slate-900 text-slate-100 text-xs font-mono p-3 overflow-x-auto">
+<pre class="whitespace-pre">$ … --dry-run | grep -c '^plan\twrite'                        → 4
+$ source setup-linux.sh; main …; ${RUN_RECORD[@]} | grep write → 3   (launcher missing)
+$ shopt -s lastpipe; …                                        → 4     (the missing one returns)</pre>
+          </div>
+
+          <ul class="text-sm grid md:grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>locality: the record has one writer</li>
+            <li>leverage: 9 call sites, one rule</li>
+            <li>“second run is a no-op” becomes provable</li>
+            <li>summary stops miscounting by one</li>
+          </ul>
+          <p class="text-xs text-slate-500">Deletion test: <code class="font-mono">step_write</code> earns its keep (nine callers, one policy); the fix is depth at its interface.</p>
+        </article>
+
+        <!-- ================= 2 ================= -->
+        <article id="c2" class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">2 · A failure the run recovered from is reported as a failure</h2>
+            <span class="shrink-0 text-[11px] font-semibold px-2 py-1 rounded bg-emerald-100 text-emerald-800">Strong</span>
+          </div>
+          <p class="font-mono text-xs text-slate-500">src/flow.sh:565-601 run · :634-644 install_first · :1428-1437 summary · src/kiosk.sh:130-134</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4 bg-slate-50">
+              <p class="lbl text-slate-500 mb-3">before · 3 policies, 2 record kinds</p>
+              <table class="w-full text-[11px] font-mono">
+                <tr class="text-slate-500 text-left"><th class="py-1">policy</th><th>record</th><th>summary</th></tr>
+                <tr><td>fatal</td><td>fail</td><td>failed ☠ stop</td></tr>
+                <tr><td>warn</td><td>fail</td><td class="text-red-600">failed ✗ carried on</td></tr>
+                <tr><td>fallback</td><td>fail</td><td class="text-red-600">failed ✗ alternative worked</td></tr>
+              </table>
+              <p class="mt-3 text-[11px] text-slate-500">The sign-off counts <span class="font-mono">fail</span> records, so recovery reads as damage.</p>
+            </div>
+            <div class="rounded-lg border border-emerald-200 p-4 bg-emerald-50/40">
+              <p class="lbl text-emerald-700 mb-3">after · the record names step and outcome</p>
+              <div class="deep text-white rounded p-3 text-[11px] font-mono space-y-1">
+                <div>kernel &nbsp; attempt exec &nbsp; done</div>
+                <div>payload attempt exec &nbsp; recovered</div>
+                <div>mok &nbsp;&nbsp;&nbsp;&nbsp; attempt exec &nbsp; failed</div>
+              </div>
+              <p class="mt-3 text-[11px] text-slate-600">“performed / recovered / failed” — three outcomes, counted once each.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-4 text-sm">
+            <div><span class="font-semibold">Problem.</span> <code class="font-mono text-xs">fallback</code> means “the caller has an alternative”, yet it records the same kind as an unrecoverable step; both live sites therefore sign off a successful run as failed.</div>
+            <div><span class="font-semibold">Solution.</span> Let the record carry the step that produced it and whether that step ended up done, so the sign-off counts outcomes and failure injection can name a step instead of an argv word.</div>
+          </div>
+
+          <div class="rounded bg-slate-900 text-slate-100 text-xs font-mono p-3 overflow-x-auto">
+<pre class="whitespace-pre">$ … --dry-run --plan-fail libfuse2
+[+] FUSE 2 runtime: libfuse2t64
+[+] Summary: 29 planned, 1 would fail, 1 skipped     ← exit 0, kiosk fine
+[+]   would fail: env DEBIAN_FRONTEND=noninteractive apt-get install -y libfuse2</pre>
+          </div>
+
+          <ul class="text-sm grid md:grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>one vocabulary: policy → outcome</li>
+            <li>verification can name a step</li>
+            <li>sign-off stops contradicting itself</li>
+            <li>leverage: every <span class="font-mono">run</span> call site</li>
+          </ul>
+          <p class="text-xs text-slate-500">Touches the open “two copies of one failure policy” candidate, from the reporting side rather than the duplication side.</p>
+        </article>
+
+        <!-- ================= 3 ================= -->
+        <article id="c3" class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">3 · The suite tests a built artifact, and no case says so</h2>
+            <span class="shrink-0 text-[11px] font-semibold px-2 py-1 rounded bg-emerald-100 text-emerald-800">Strong</span>
+          </div>
+          <p class="font-mono text-xs text-slate-500">build.sh:7-26 · tests/run.sh:43-47 capture · the 9 rebuild cases (:481-:837) · .github/workflows/ci.yml:19-25</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4 bg-slate-50">
+              <p class="lbl text-slate-500 mb-3">before · one suite, two subjects</p>
+              <div class="flex h-24 rounded overflow-hidden border border-slate-300">
+                <div class="w-[66%] bg-slate-200 flex items-center justify-center text-[11px] text-slate-600">35 cases → setup-linux.sh</div>
+                <div class="w-[34%] bg-indigo-200 flex items-center justify-center text-[11px] text-indigo-900 text-center px-1">9 cases → build.sh(src)</div>
+              </div>
+              <div class="mt-3 text-[11px] text-slate-500">
+                <span class="font-mono">src/*.sh</span> ──▶ build.sh ──▶ <span class="font-mono">setup-*.sh</span>
+                <div class="text-red-600">an edit to src/ reaches 9 of 44 cases; the other 35 test the last commit.</div>
+              </div>
+            </div>
+            <div class="rounded-lg border border-emerald-200 p-4 bg-emerald-50/40">
+              <p class="lbl text-emerald-700 mb-3">after · one subject, named</p>
+              <div class="flex h-24 rounded border border-emerald-400 overflow-hidden deep text-white">
+                <div class="w-full flex flex-col items-center justify-center">
+                  <div class="text-[11px] lbl text-white/60">suite entry</div>
+                  <div class="font-mono text-xs mt-1">build → run → assert</div>
+                  <div class="text-[11px] text-white/70 mt-1">all 44 cases see src/</div>
+                </div>
+              </div>
+              <div class="mt-3 text-[11px] text-slate-600">The structural claims (no <span class="font-mono">eval</span>, release is data, machine seam) move into cases the suite can run.</div>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-4 text-sm">
+            <div><span class="font-semibold">Problem.</span> “green” does not say which file it proved, and the only statement that the artifact equals <span class="font-mono text-xs">src/</span> is a <span class="font-mono text-xs">git diff</span> in CI that nothing local runs.</div>
+            <div><span class="font-semibold">Solution.</span> Make the suite’s subject explicit — one act that builds and then runs against the built script — and give the four CI greps a home a case can execute.</div>
+          </div>
+
+          <div class="rounded bg-slate-900 text-slate-100 text-xs font-mono p-3 overflow-x-auto">
+<pre class="whitespace-pre">$ sed -i 's/^ADAPTER_BROWSER_PACKAGES=.*/(chromium-fork chromium)/' src/adapter-debian.sh
+$ bash tests/run.sh                 → 218 passed, 0 failed     (tests setup-linux.sh)
+$ bash build.sh && bash tests/run.sh → 217 passed, 1 failed    (tests src/)</pre>
+          </div>
+
+          <ul class="text-sm grid md:grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>green means green against src/</li>
+            <li>locality: freshness has a caller</li>
+            <li>CI-only claims become cases</li>
+            <li>no second command to remember</li>
+          </ul>
+          <p class="text-xs text-slate-500">Deletion test: the CI freshness step earns its keep — moving it to where the suite runs concentrates it rather than deleting it.</p>
+        </article>
+
+        <!-- ================= 4 ================= -->
+        <article id="c4" class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">4 · A content assertion cannot say which file it means</h2>
+            <span class="shrink-0 text-[11px] font-semibold px-2 py-1 rounded bg-emerald-100 text-emerald-800">Strong</span>
+          </div>
+          <p class="font-mono text-xs text-slate-500">tests/run.sh:38 capture ($out, 2&gt;&amp;1) · :200-209 assert_contains · src/flow.sh:672 sed indent · src/kiosk.sh:104-125</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4 bg-slate-50">
+              <p class="lbl text-slate-500 mb-3">before · one merged stream</p>
+              <div class="rounded border border-slate-300 overflow-hidden text-[11px]">
+                <div class="bg-slate-100 px-2 py-2 font-mono">[setup-linux.sh] Kiosk supervised … (Restart=always)</div>
+                <div class="bg-indigo-50 px-2 py-2 font-mono">plan &nbsp;write &nbsp;/usr/local/bin/openskylight-kiosk</div>
+                <div class="bg-amber-50 px-2 py-2 font-mono">    ; Restart=always covers a run … / ExecStartPre=… show-environment …</div>
+                <div class="bg-amber-50 px-2 py-2 font-mono">    Restart=always</div>
+                <div class="bg-indigo-50 px-2 py-2 font-mono">plan &nbsp;write &nbsp;/home/kiosk/.config/systemd/…service</div>
+                <div class="bg-amber-50 px-2 py-2 font-mono">    _osl_val="$(systemctl --user show-environment …)"</div>
+              </div>
+              <p class="mt-3 text-[11px] text-red-600"><span class="font-mono">assert_contains "show-environment"</span> is satisfied by the launcher text, three lines away from the unit.</p>
+            </div>
+            <div class="rounded-lg border border-emerald-200 p-4 bg-emerald-50/40">
+              <p class="lbl text-emerald-700 mb-3">after · the assertion names its subject</p>
+              <div class="space-y-2">
+                <div class="rounded bg-white border border-emerald-300 px-2 py-1 font-mono text-[11px]">write &nbsp;/home/kiosk/.config/systemd/user/…service</div>
+                <div class="ml-4 rounded bg-white border border-slate-200 px-2 py-1 font-mono text-[11px] text-slate-600">content: ExecStartPre=… show-environment …</div>
+                <div class="ml-4 text-[11px] text-emerald-700 font-mono">assert_file_contains &lt;that write&gt; "show-environment"</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-4 text-sm">
+            <div><span class="font-semibold">Problem.</span> <span class="font-mono text-xs">$out</span> is prose, records and every written file in one string, so an assertion cannot name the file it is about and is satisfied by whichever copy survives.</div>
+            <div><span class="font-semibold">Solution.</span> Give the suite a way to read the content belonging to one write record, so a case says “the unit’s content” instead of “somewhere in the output”.</div>
+          </div>
+
+          <div class="rounded bg-slate-900 text-slate-100 text-xs font-mono p-3 overflow-x-auto">
+<pre class="whitespace-pre">$ # delete the unit's ExecStartPre line, rebuild, run
+218 passed, 0 failed        ← 'show-environment' matched the launcher instead</pre>
+          </div>
+
+          <ul class="text-sm grid md:grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>a case states its subject</li>
+            <li>no cross-stream coincidence</li>
+            <li>locality: the failure names the file</li>
+            <li>59 fragments become checkable claims</li>
+          </ul>
+        </article>
+
+        <!-- ================= 5 ================= -->
+        <article id="c5" class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">5 · Nothing asserts a plan, only fragments of one</h2>
+            <span class="shrink-0 text-[11px] font-semibold px-2 py-1 rounded bg-emerald-100 text-emerald-800">Strong</span>
+          </div>
+          <p class="font-mono text-xs text-slate-500">tests/run.sh:143 records · :152-176 assert_planned / assert_check · :212-222 the one whole-plan case · src/flow.sh:526-536 plan</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4 bg-slate-50">
+              <p class="lbl text-slate-500 mb-3">before · 75 needles, no shape</p>
+              <div class="flex flex-wrap gap-1">
+                <span class="text-[10px] font-mono border border-slate-300 bg-white rounded px-1">useradd</span>
+                <span class="text-[10px] font-mono border border-slate-300 bg-white rounded px-1">libfuse2</span>
+                <span class="text-[10px] font-mono border border-slate-300 bg-white rounded px-1">apt-get update</span>
+                <span class="text-[10px] font-mono border border-slate-300 bg-white rounded px-1">chown</span>
+                <span class="text-[10px] font-mono border border-slate-300 bg-white rounded px-1">loginctl</span>
+                <span class="text-[10px] font-mono border border-slate-300 bg-white rounded px-1">gdm</span>
+                <span class="text-[10px] font-mono border border-dashed border-red-400 text-red-600 bg-red-50 rounded px-1">chmod 777 /etc/shadow?</span>
+              </div>
+              <p class="mt-3 text-[11px] text-slate-500">Every assertion names a record somebody thought of. Membership of the plan is pinned nowhere.</p>
+            </div>
+            <div class="rounded-lg border border-emerald-200 p-4 bg-emerald-50/40">
+              <p class="lbl text-emerald-700 mb-3">after · the plan is the subject</p>
+              <div class="deep text-white rounded p-3 font-mono text-[11px] space-y-0.5">
+                <div>check ok distro debian 13</div>
+                <div>exec useradd -m -s /bin/bash kiosk</div>
+                <div>write /opt/openskylight/…</div>
+                <div class="text-white/40">… 36 records for one invocation</div>
+              </div>
+              <p class="mt-3 text-[11px] text-slate-600">A new side effect is a diff, not an absence.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-4 text-sm">
+            <div><span class="font-semibold">Problem.</span> The glossary says the plan is the review surface, but no case asserts that a plan <em>is</em> these records in this order — so an added side effect is unobservable and the reviews’ own “diff the flag matrix” is a human step.</div>
+            <div><span class="font-semibold">Solution.</span> One assertion whose subject is a whole plan for a named invocation; the 218 fragments then defend exceptions instead of the shape.</div>
+          </div>
+
+          <div class="rounded bg-slate-900 text-slate-100 text-xs font-mono p-3 overflow-x-auto">
+<pre class="whitespace-pre">$ # add two side effects to install_browser: run chmod 777 /etc/shadow ; install wget
+218 passed, 0 failed
+$ … -n --kiosk-url http://127.0.0.1:8420/ | grep -c '^plan'
+38        (baseline 36)</pre>
+          </div>
+
+          <ul class="text-sm grid md:grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>the plan becomes the interface</li>
+            <li>a diff replaces a reading</li>
+            <li>leverage: one case per invocation</li>
+            <li>the review procedure becomes a command</li>
+          </ul>
+        </article>
+
+        <!-- ================= 6 ================= -->
+        <article id="c6" class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">6 · Sixteen refusals, and no case asks the flow to refuse</h2>
+            <span class="shrink-0 text-[11px] font-semibold px-2 py-1 rounded bg-amber-100 text-amber-800">Worth exploring</span>
+          </div>
+          <p class="font-mono text-xs text-slate-500">src/flow.sh:1209-1294 parse_args (16 die arms) · :1296-1302 require_root · tests/run.sh:191-197 assert_died · :35-47 capture</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4 bg-slate-50">
+              <p class="lbl text-slate-500 mb-3">before · deep module, unentered</p>
+              <div class="space-y-1">
+                <div class="deep text-white rounded px-2 py-3 text-center text-[11px] font-mono">parse_args &nbsp;·&nbsp; 16 refusals behind one call</div>
+                <svg height="34" class="w-full"><line x1="50%" y1="0" x2="50%" y2="34" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="4 4"/></svg>
+                <div class="border border-dashed border-red-400 bg-red-50 rounded px-2 py-2 text-[11px] text-red-700 text-center">
+                  no case crosses it: 11 <span class="font-mono">assert_died</span> sites all name table guards
+                </div>
+              </div>
+            </div>
+            <div class="rounded-lg border border-emerald-200 p-4 bg-emerald-50/40">
+              <p class="lbl text-emerald-700 mb-3">after · refusals are behaviour</p>
+              <div class="rounded bg-white border border-emerald-300 p-2 font-mono text-[11px] text-slate-700">
+                assert_refused --kiosk-user 'kiosk;id' \ <br />
+                &nbsp;&nbsp;"a plain lowercase account name"
+              </div>
+              <p class="mt-3 text-[11px] text-slate-600">The invocation is a value the suite can hand to the flow, and a deletion fails.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-4 text-sm">
+            <div><span class="font-semibold">Problem.</span> The run’s one input interface has sixteen ways to refuse and the suite exercises none of them — it passes valid invocations, or sets the globals directly.</div>
+            <div><span class="font-semibold">Solution.</span> A home for invocation-level cases, so an input the flow is supposed to reject is a proved behaviour instead of a code path only a reader sees.</div>
+          </div>
+
+          <div class="rounded bg-slate-900 text-slate-100 text-xs font-mono p-3 overflow-x-auto">
+<pre class="whitespace-pre">$ # delete the --kiosk-user refusal, rebuild, run
+218 passed, 0 failed
+$ … -n --kiosk-url … --kiosk-user 'kiosk;id'
+plan	exec	useradd	-m	-s	/bin/bash	kiosk;id
+plan	exec	chown	-R	kiosk;id:	/home/kiosk;id/.config</pre>
+          </div>
+
+          <ul class="text-sm grid md:grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>the input interface gets a test surface</li>
+            <li>a security refusal cannot vanish quietly</li>
+            <li>locality: one home for invocations</li>
+            <li>depends on candidate 3’s subject</li>
+          </ul>
+        </article>
+
+        <!-- ================= 7 ================= -->
+        <article id="c7" class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">7 · Existence is not readiness: the kiosk account</h2>
+            <span class="shrink-0 text-[11px] font-semibold px-2 py-1 rounded bg-amber-100 text-amber-800">Worth exploring</span>
+          </div>
+          <p class="font-mono text-xs text-slate-500">src/flow.sh:1141-1147 probe_kiosk_user · :844-849 judge_kiosk_user · src/kiosk.sh:30-37 kiosk_ensure_user · :102,125,140,148,325 the home</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4 bg-slate-50">
+              <p class="lbl text-slate-500 mb-3">before · one boolean, two branches</p>
+              <div class="rounded border border-slate-300 bg-white p-3">
+                <pre class="mermaid">
+flowchart TD
+  M[machine user kiosk] -->|exists| R[kiosk_ensure_user returns early]
+  M -->|missing| C[useradd -m · usermod -aG video,audio,input]
+  R --> V[check ok kiosk-user]
+  C --> V
+  V --> H["mkdir /home/$KIOSK_USER/… ×5"]
+  classDef leak stroke:#dc2626,stroke-width:2px,fill:#fef2f2;
+  class H,R leak
+                </pre>
+              </div>
+            </div>
+            <div class="rounded-lg border border-emerald-200 p-4 bg-emerald-50/40">
+              <p class="lbl text-emerald-700 mb-3">after · the account is the module</p>
+              <div class="deep text-white rounded p-4">
+                <div class="text-xs font-mono">kiosk_account</div>
+                <ul class="mt-2 text-[11px] space-y-1 text-white/80">
+                  <li>exists? groups? home? shell?</li>
+                  <li>created or brought up to the same state</li>
+                  <li>one answer: ready / not ready</li>
+                </ul>
+              </div>
+              <p class="mt-3 text-[11px] text-slate-600">An account the run did not create is treated as one it must prepare.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-4 text-sm">
+            <div><span class="font-semibold">Problem.</span> The run asks one boolean and treats “exists” as “usable”: the device groups and the home are only set on the branch that creates the account, and the home is composed in five places no question can answer.</div>
+            <div><span class="font-semibold">Solution.</span> Deepen the question to the fact the session needs — the account is ready — owned by the kiosk module, with the home and groups part of the answer.</div>
+          </div>
+
+          <div class="rounded bg-slate-900 text-slate-100 text-xs font-mono p-3 overflow-x-auto">
+<pre class="whitespace-pre">$ # fixture machine with users/kiosk present
+plan	check	ok	kiosk-user	kiosk (existing account)
+plan	exec	mkdir	-p	/home/kiosk/.config/systemd/user
+plan	exec	chown	-R	kiosk:	/home/kiosk/.config
+        ← no usermod -aG video,audio,input: no touch screen on a Surface</pre>
+          </div>
+
+          <ul class="text-sm grid md:grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>one owner for the account</li>
+            <li>home stops being a convention</li>
+            <li>leverage: five call sites, one answer</li>
+            <li>a green plan stops hiding it</li>
+          </ul>
+        </article>
+
+        <!-- ================= 8 ================= -->
+        <article id="c8" class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">8 · The package index is owned by the kernel step</h2>
+            <span class="shrink-0 text-[11px] font-semibold px-2 py-1 rounded bg-amber-100 text-amber-800">Worth exploring</span>
+          </div>
+          <p class="font-mono text-xs text-slate-500">src/adapter-debian.sh:25-39 · src/adapter-arch.sh:46-60 · src/flow.sh:305-346 step table · :1349-1407 the later installs</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4 bg-slate-50">
+              <p class="lbl text-slate-500 mb-3">before · an invariant born by luck</p>
+              <div class="rounded border border-slate-300 bg-white p-3">
+                <pre class="mermaid">
+flowchart LR
+  K["kernel step<br/>adapter_add_surface_repo"] -->|side effect| U["apt-get update"]
+  P["payload step<br/>libfuse2"] -.->|relies on| U
+  B["browser step<br/>chromium"] -.->|relies on| U
+  S["--skip-kernel"] -->|removes| U
+  classDef leak stroke:#dc2626,stroke-width:2px,fill:#fef2f2;
+  class S,U leak
+                </pre>
+              </div>
+            </div>
+            <div class="rounded-lg border border-emerald-200 p-4 bg-emerald-50/40">
+              <p class="lbl text-emerald-700 mb-3">after · a declared fact and a record</p>
+              <div class="deep text-white rounded p-3 space-y-2">
+                <div class="font-mono text-[11px]">index &nbsp;·&nbsp; current for this Port</div>
+                <div class="border-t border-white/20 pt-2 text-[11px] text-white/75">Every install reads it; nothing inherits it from whichever step ran first.</div>
+              </div>
+              <p class="mt-3 text-[11px] text-slate-600">On Arch the system upgrade becomes a decision, not a passenger of the kernel install.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-4 text-sm">
+            <div><span class="font-semibold">Problem.</span> Both Ports refresh the package index inside a procedure named for the kernel; no row, check or contract line mentions it, so “the index is current” holds only while the kernel step runs.</div>
+            <div><span class="font-semibold">Solution.</span> Give the Port’s package state one owner and one record, so the invariant is declared once and a Port’s system upgrade is its own decision.</div>
+          </div>
+
+          <div class="rounded bg-slate-900 text-slate-100 text-xs font-mono p-3 overflow-x-auto">
+<pre class="whitespace-pre">$ … --dry-run              | grep -c '^plan\texec\tapt-get\tupdate'  → 2
+$ … --dry-run --skip-kernel | grep -c '^plan\texec\tapt-get\tupdate'  → 0
+$ … --dry-run --skip-kernel | grep -c '^plan\texec\tenv\tDEBIAN'      → 1   (installs anyway)</pre>
+          </div>
+
+          <ul class="text-sm grid md:grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>ordering stated, not inherited</li>
+            <li>one record for one side effect</li>
+            <li>Arch upgrade becomes explicit</li>
+            <li>neighbours the open Port-contract candidate</li>
+          </ul>
+        </article>
+
+        <!-- ================= 9 ================= -->
+        <article id="c9" class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="font-serif text-2xl">9 · The side-effect seam has one adapter: the plan</h2>
+            <span class="shrink-0 text-[11px] font-semibold px-2 py-1 rounded bg-amber-100 text-amber-800">Worth exploring</span>
+          </div>
+          <p class="font-mono text-xs text-slate-500">src/flow.sh:110-165 the Machine seam · :565-604 run · :651-693 step_write · :1296-1302 require_root · tests/run.sh:646,673</p>
+
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4 bg-slate-50">
+              <p class="lbl text-slate-500 mb-3">before · two seams, one with two adapters</p>
+              <div class="rounded border border-slate-300 bg-white p-3">
+                <pre class="mermaid">
+flowchart TD
+  R[reads] --> MS{{Machine seam}}
+  MS --> MR[machine_real]
+  MS --> MF[machine_fixture]
+  W[side effects] --> SS{{run / step_write}}
+  SS --> SD["dry run · plan"]
+  SS --> SR["real · sudo required"]
+  SR --> X[unreachable]
+  classDef leak stroke:#dc2626,stroke-width:2px,fill:#fef2f2;
+  class SR,X leak
+                </pre>
+              </div>
+            </div>
+            <div class="rounded-lg border border-emerald-200 p-4 bg-emerald-50/40">
+              <p class="lbl text-emerald-700 mb-3">after · two adapters, both reachable</p>
+              <div class="deep text-white rounded p-3 space-y-2">
+                <div class="font-mono text-[11px]">side-effect seam</div>
+                <div class="text-[11px] text-white/80">plan adapter &nbsp;·&nbsp; staged-tree adapter</div>
+                <div class="text-[11px] text-emerald-300">a real run against a root, in the suite</div>
+              </div>
+              <p class="mt-3 text-[11px] text-slate-600">The half of <span class="font-mono">run</span> behind <span class="font-mono">DRY_RUN=0</span> becomes testable at all.</p>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-4 text-sm">
+            <div><span class="font-semibold">Problem.</span> <span class="font-mono text-xs">MACHINE_ROOT</span> bounds every read, but the writes take absolute paths and <span class="font-mono text-xs">require_root</span> refuses before the first step — so 218 assertions describe the planning half of one module.</div>
+            <div><span class="font-semibold">Solution.</span> Give the side-effect seam the adapter the Machine already has — a destination root and a policy — so the real branch is reachable.</div>
+          </div>
+
+          <div class="rounded bg-slate-900 text-slate-100 text-xs font-mono p-3 overflow-x-auto">
+<pre class="whitespace-pre">$ … --kiosk-url http://127.0.0.1:8420/          (no --dry-run)
+[+] Preflight: 3 warning(s), 0 failure(s)
+[+] ERROR: run with sudo (or pass --dry-run to preview changes)
+$ grep -c 'DRY_RUN=0' tests/run.sh   → 2, both on a path that cannot exist</pre>
+          </div>
+
+          <ul class="text-sm grid md:grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>the real branch gets a test surface</li>
+            <li>one shape for both halves</li>
+            <li>“second run is a no-op” becomes possible</li>
+            <li>precedent: the Machine seam</li>
+          </ul>
+        </article>
+      </section>
+
+      <section id="top-recommendation" class="space-y-3">
+        <h2 class="font-serif text-2xl">Top recommendation</h2>
+        <div class="deep text-white rounded-xl p-6 space-y-3">
+          <p class="text-emerald-300 font-mono text-xs">candidate 3</p>
+          <p class="font-serif text-xl">Make the suite’s subject explicit.</p>
+          <p class="text-white/80 text-sm">
+            It is the cheapest card here and it decides what every other landing is verified against: today a change to
+            <span class="font-mono text-[11px]">src/</span> reaches nine of forty-four cases, and the only statement that the published script equals
+            <span class="font-mono text-[11px]">src/</span> is a <span class="font-mono text-[11px]">git diff</span> in CI. Candidates 1, 2 and 6 all land in
+            <span class="font-mono text-[11px]">src/</span>, so landing them first means proving them against the previous commit.
+          </p>
+          <p class="text-white/60 text-xs">
+            Next: 1 — the record and the plan disagreeing about the launcher is the one place the run’s own report is wrong today,
+            and candidate 5’s whole-plan assertion would be built on that same record stream.
+          </p>
+        </div>
+      </section>
+
+      <section id="notes" class="space-y-3 text-sm text-slate-600">
+        <h2 class="font-serif text-2xl text-slate-900">Not reported, and why</h2>
+        <ul class="list-disc list-inside space-y-1">
+          <li>The STEP_MODE words (<span class="font-mono text-xs">appimage</span>/<span class="font-mono text-xs">browser</span>) are proved against nothing and spelled again in <span class="font-mono text-xs">payload_mode</span> — that is the open step-table / reflection family, not a new card.</li>
+          <li>Three remedy strings can never print, because their judges only answer <span class="font-mono text-xs">ok</span>/<span class="font-mono text-xs">warn</span>. That extends ADR-0005 rather than opening a seam.</li>
+          <li><span class="font-mono text-xs">detect_distro</span> is a one-line body whose name claims work <span class="font-mono text-xs">probe_distro</span> did: a name to fix, not a module to deepen.</li>
+          <li>Still open from earlier passes and still not repeated here: the Fact store with no owner; the judge layer reading across the seam; display-manager capability by reflection; two copies of the failure policy; the Port interface twice the guarded contract; the fixture Machine’s shape; the sign-off asking the step table; a release question answered from a text blob; the Payload with no module; the machine question list with four homes; the step table’s six-column disease; the suite reaching the flow by source+sed.</li>
+        </ul>
+        <p class="text-xs text-slate-500">
+          Every claim above was reproduced in a copy of the tree under <span class="font-mono">/tmp</span>; the working tree was not written to.
+          Verification here is <span class="font-mono">bash -n</span>, <span class="font-mono">bash build.sh</span> and <span class="font-mono">bash tests/run.sh</span> on this machine — no Surface, no display, no root.
+        </p>
+      </section>
+    </main>
+  </body>
+</html>

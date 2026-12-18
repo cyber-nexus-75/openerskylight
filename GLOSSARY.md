@@ -11,6 +11,13 @@ One distribution family the repo can bring up, published as a single script:
 Debian/Ubuntu as `setup-linux.sh`, CachyOS/Arch as `setup-cachyos.sh`.
 _Avoid_: Distro, target, variant
 
+**Published script**:
+The one file a **Port** ships as: the **Flow** and that **Port**'s declarations and
+procedures in a single text, with the entry point last so it can be sourced
+without being run. It is what a user downloads and executes, and it is what the
+suite tests.
+_Avoid_: Artifact, bundle, generated file, output
+
 **Flow**:
 Everything a **Port** does the same way: argument policy, probing, the plan, the
 kiosk session and the firewall. Platform-neutral by definition.
@@ -57,9 +64,22 @@ run before the first side effect.
 _Avoid_: Error, diagnostic, warning
 
 **Plan record**:
-The plan's report of one side effect — `exec` with its argv, or `write` / `append`
-with its path. CI asserts on these, never on log prose.
+The plan's report of one act — `exec` with its argv, `write` / `append` with its
+path, `skip` with the step it declined, `fail` with the policy that failed and the
+argv it failed on. A `write` or `append` record is followed by the content it would
+place, indented under it, so a case can assert what one file says rather than
+search the whole plan for the words. The suite asserts on these, never on log prose.
 _Avoid_: Dry run output, transcript
+
+**Run record**:
+The run's own memory of one act, written by the same call that prints its **Plan
+record** in a dry run and read by the sign-off, so a run reports what it did rather
+than what it meant to do. A dry run prints it verbatim, which is what makes the
+plan and the record one list; a record that a part of the run could lose would be
+a run that reports less than it did. A failure's policy is its outcome: **recovered**
+where the caller had an alternative and took it, **degraded** where the run went on
+without something it wanted, **failed** where it stopped.
+_Avoid_: Log, audit trail, transcript
 
 **Payload**:
 What the kiosk displays: an OpenSkyLight **AppImage**, or a server-hosted web app

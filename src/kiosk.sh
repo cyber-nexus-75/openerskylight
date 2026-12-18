@@ -63,6 +63,9 @@ kiosk_authority_lines() {
 
 kiosk_write_launcher() {
   log "Writing kiosk launcher $KIOSK_LAUNCHER"
+  # The content is built in a subshell here, which is why the run record is a
+  # file: an append made on the right of a pipe lands in a copy the run discards,
+  # and the launcher is the one write the unit and the autostart entry both run.
   {
     printf '#!/bin/sh\n'
     kiosk_authority_lines

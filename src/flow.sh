@@ -514,42 +514,84 @@ url_is_safe() {
 }
 
 # ── The run record ──────────────────────────────────────────────────────
-# One machine-readable record per action, so tests assert on argv not prose. A
-# dry run prints the record — that print is the plan — and every run keeps it, so
-# the summary at the end reads what the run actually did. Entries are
-# "kind<TAB>words": exec, write and append for work done, fail for a step that
-# failed, skip for one the run declined.
-declare -a RUN_RECORD=()
+# One machine-readable line per act, so tests assert on argv not prose. A dry run
+# prints the record — that print is the plan — and every run keeps it, so the
+# summary at the end reads what the run actually did. Lines are
+# "kind<TAB>words<TAB>...": exec, write and append for work done, fail for a step
+# that failed, skip for one the run declined.
+#
+# The record is a file rather than an array because a record must survive the
+# process that writes it: kiosk_write_launcher builds the launcher's content in a
+# pipeline, and an append there lands in a copy the run throws away. Where a
+# caller runs is not something a caller should have to know, so the store does not
+# care which process appends — only that every one of them means the same file.
+#
+# The name is decided once, when this module is read, so a subshell, a pipeline
+# element and a command substitution all inherit it: the record is one stream
+# rather than one per process, and any of them can name it for cleanup. RANDOM
+# keeps a file left by a crashed run from being appended to by the next one.
+RUN_RECORD_NAME="openskylight-record.$$-$RANDOM$RANDOM"
+RUN_RECORD_FILE=""
 
-record() { RUN_RECORD+=("$1"$'\t'"$2"); }
+run_record_path() { printf '%s/%s' "${TMPDIR:-/tmp}" "$RUN_RECORD_NAME"; }
 
-plan() {
-  local kind="$1"
-  shift
-  record "$kind" "$*"
-  [ "$DRY_RUN" -eq 1 ] || return 0
-  printf 'plan\t%s' "$kind"
-  printf '\t%s' "$@"
-  printf '\n'
+run_record_open() {
+  [ -n "$RUN_RECORD_FILE" ] && return 0
+  RUN_RECORD_FILE="$(run_record_path)"
+  : 2>/dev/null >> "$RUN_RECORD_FILE" || die "could not create the run record"
 }
 
-# Every recorded word sequence of one kind, one per line: the reader the summary
-# is built from. Empty under `set -u` before the first record, like fact.
-run_records_of() {
-  local prefix entry
-  prefix="$1"$'\t'
-  for entry in ${RUN_RECORD[@]+"${RUN_RECORD[@]}"}; do
-    case "$entry" in
-      "$prefix"*) printf '%s\n' "${entry:${#prefix}}" ;;
-    esac
+# One home for the file's lifetime, and it does not depend on having opened it: a
+# run whose only record came from a subshell still cleans up after itself.
+run_record_close() { rm -f "$(run_record_path)"; }
+
+trap run_record_close EXIT
+
+# One line per act, appended. The text is the plan record without its `plan`
+# prefix, so the plan a dry run prints is the record rather than a second
+# rendering of it: a caller that loses a line to a subshell loses it visibly.
+record() {
+  run_record_open
+  printf '%s\n' "$1" >> "$RUN_RECORD_FILE"
+}
+
+plan() {
+  local kind="$1" line word
+  shift
+  # One field per word, so the record is exactly the line a dry run prints with
+  # its `plan` prefix; run_records_of space-joins them again for prose.
+  line="$kind"
+  for word in "$@"; do
+    line="$line"$'\t'"$word"
   done
+  record "$line"
+  [ "$DRY_RUN" -eq 1 ] || return 0
+  printf 'plan\t%s\n' "$line"
+}
+
+# Every record of one kind, one per line, fields tab-separated: the reader the
+# summary is built from, faithful to the stream so a caller can name a field. A
+# reader that joins on the way out turns every record into one opaque string, and
+# the policy a failure carries is a field. Empty under `set -u` before the first
+# record, like fact.
+run_records_of() {
+  local prefix line
+  prefix="$1"$'\t'
+  [ -n "$RUN_RECORD_FILE" ] || return 0
+  while IFS= read -r line; do
+    case "$line" in
+      "$prefix"*) printf '%s\n' "${line#"$prefix"}" ;;
+    esac
+  done < "$RUN_RECORD_FILE"
   return 0
 }
 
-# A step the run declined, by name: the line the operator reads and the record
-# the summary counts are the same act, so a skip cannot be logged and unrecorded.
+# A step the run declined, by name. It is an act like any other, so it goes
+# through plan: the operator reads it, the summary counts it, and a dry run prints
+# it with the rest — a plan that lists what a run would do and silently omits what
+# it would decline is a plan you cannot review.
 skip() {
-  record skip "$*"
+  plan skip "$*"
   log "Skipping $*"
 }
 
@@ -575,7 +617,7 @@ run() {
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
     if plan_fails "$@"; then
-      plan fail "$@"
+      plan fail "$policy" "$@"
       if [ "$policy" = "warn" ]; then
         log "  warning: $* would fail (continuing)"
         return 0
@@ -589,7 +631,7 @@ run() {
     plan exec "$@"
     return 0
   fi
-  plan fail "$@"
+  plan fail "$policy" "$@"
   case "$policy" in
     warn)
       log "warning: $* failed (continuing)"
@@ -661,7 +703,7 @@ step_write() {
   [ -n "$dest" ] || die "a write step needs a destination path"
   if [ "$DRY_RUN" -eq 1 ]; then
     if plan_fails "$dest"; then
-      plan fail "$dest"
+      plan fail "$policy" "$dest"
       if [ "$policy" = "warn" ]; then
         log "  warning: $verb $dest would fail (continuing)"
         return 0
@@ -681,7 +723,7 @@ step_write() {
     plan "$verb" "$dest"
     return 0
   fi
-  plan fail "$dest"
+  plan fail "$policy" "$dest"
   case "$policy" in
     warn)
       log "warning: $verb $dest failed (continuing)"
@@ -1425,22 +1467,44 @@ install_browser_kiosk() {
 # operator to reboot to activate the kernel it had just declined to install, and
 # the MOK password was printed halfway up the output instead of where the
 # operator is looking when the run ends.
+# The sign-off reports outcomes, not attempts. A failure carries the policy that
+# produced it, and the policy is the outcome: `fallback` means the caller had an
+# alternative, so in a run that finished it is a recovery; `warn` means the run
+# went on without it; `fatal` stops the run, so seeing one here is a dry-run
+# finding. Counting all three as "failed" made a bring-up that worked sign off as
+# a bring-up that broke.
 summary() {
-  local acted failed skipped entry verb="performed" faillabel="failed"
+  local acted skipped entry policy counted
+  local failed=0 recovered=0 degraded=0
+  local verb="performed" faillabel="failed" recoverlabel="recovered" degradelabel="degraded"
   if [ "$DRY_RUN" -eq 1 ]; then
     verb="planned"
     faillabel="would fail"
+    recoverlabel="would recover"
+    degradelabel="would degrade"
   fi
   acted="$( { run_records_of exec; run_records_of write; run_records_of append; } | wc -l | tr -d ' ')"
-  failed="$(run_records_of fail | wc -l | tr -d ' ')"
   skipped="$(run_records_of skip | wc -l | tr -d ' ')"
-  log "Summary: $acted $verb, $failed $faillabel, $skipped skipped"
   while IFS= read -r entry; do
-    log "  skipped: $entry"
-  done < <(run_records_of skip)
-  while IFS= read -r entry; do
-    log "  $faillabel: $entry"
+    case "${entry%%$'\t'*}" in
+      fallback) recovered=$((recovered + 1)) ;;
+      warn) degraded=$((degraded + 1)) ;;
+      *) failed=$((failed + 1)) ;;
+    esac
   done < <(run_records_of fail)
+  log "Summary: $acted $verb, $failed $faillabel, $recovered $recoverlabel, $degraded $degradelabel, $skipped skipped"
+  while IFS= read -r entry; do
+    policy="${entry%%$'\t'*}"
+    entry="${entry#*$'\t'}"
+    case "$policy" in
+      fallback) log "  recovered: ${entry//$'\t'/ }" ;;
+      warn) log "  degraded: ${entry//$'\t'/ }" ;;
+      *) log "  $faillabel: ${entry//$'\t'/ }" ;;
+    esac
+  done < <(run_records_of fail)
+  while IFS= read -r entry; do
+    log "  skipped: ${entry//$'\t'/ }"
+  done < <(run_records_of skip)
   if step_enabled kernel; then
     log "Next: reboot to activate the surface kernel, then verify: uname -r   (output must contain 'surface')"
   elif step_enabled autologin; then

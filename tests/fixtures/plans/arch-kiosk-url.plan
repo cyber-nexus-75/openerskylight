@@ -1,0 +1,38 @@
+plan	check	ok	distro	CachyOS Linux (dry-run fixture)
+plan	check	ok	package-manager	pacman
+plan	check	ok	curl	curl
+plan	check	ok	x11-session	xfce
+plan	check	ok	display-manager	sddm (active)
+plan	check	warn	surface-repo	the linux-surface mirror did not answer
+plan	check	warn	secure-boot	unreadable (no efivars); verify after reboot
+plan	check	ok	disk-boot	5000 MB free
+plan	check	ok	kiosk-url	http://127.0.0.1:8420/ answered
+plan	check	warn	firewall	no ufw or firewalld; nothing to open for TCP 8420
+plan	check	ok	kiosk-user	kiosk (will be created)
+plan	append	/etc/pacman.conf
+plan	exec	curl	-fsSL	https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc	-o	/tmp/linux-surface-key.asc
+plan	exec	pacman-key	--add	/tmp/linux-surface-key.asc
+plan	exec	rm	-f	/tmp/linux-surface-key.asc
+plan	exec	pacman-key	--finger	56C464BAAC421453
+plan	exec	pacman-key	--lsign-key	56C464BAAC421453
+plan	exec	pacman	-Syu	--noconfirm
+plan	exec	pacman	-S	--needed	--noconfirm	linux-surface	linux-surface-headers	iptsd	intel-microcode	linux-firmware-marvell
+plan	exec	pacman	-S	--needed	--noconfirm	linux-firmware-intel
+plan	skip	AppImage installation (browser mode)
+plan	exec	pacman	-S	--needed	--noconfirm	chromium
+plan	exec	useradd	-m	-s	/bin/bash	kiosk
+plan	exec	usermod	-aG	video,audio,input	kiosk
+plan	write	/usr/local/bin/openskylight-kiosk
+plan	exec	chmod	755	/usr/local/bin/openskylight-kiosk
+plan	exec	mkdir	-p	/home/kiosk/.config/systemd/user
+plan	write	/home/kiosk/.config/systemd/user/openskylight-kiosk.service
+plan	exec	chown	-R	kiosk:	/home/kiosk/.config
+plan	exec	loginctl	enable-linger	kiosk
+plan	exec	systemctl	--user	--machine=kiosk@.host	enable	openskylight-kiosk.service
+plan	exec	mkdir	-p	/home/kiosk/.config/autostart
+plan	write	/home/kiosk/.config/autostart/osl-disable-screen-lock.desktop
+plan	exec	chown	-R	kiosk:	/home/kiosk/.config/autostart
+plan	exec	mkdir	-p	/etc/sddm.conf.d
+plan	write	/etc/sddm.conf.d/70-openskylight-kiosk.conf
+plan	exec	groupadd	-f	autologin
+plan	exec	usermod	-aG	autologin	kiosk

@@ -1,0 +1,11 @@
+plan	check	ok	distro	Debian GNU/Linux 13 (trixie)
+plan	check	ok	package-manager	apt-get
+plan	check	ok	curl	curl
+plan	check	warn	secure-boot	unreadable (no efivars); verify after reboot
+plan	check	ok	kiosk-url	http://127.0.0.1:8420/ answered
+plan	skip	kernel installation (--skip-kernel)
+plan	skip	mok (kernel step is off)
+plan	skip	AppImage installation (browser mode)
+plan	exec	env	DEBIAN_FRONTEND=noninteractive	apt-get	install	-y	chromium
+plan	skip	autologin and autostart (--skip-autologin)
+plan	skip	firewall configuration (--skip-firewall)

@@ -16,51 +16,18 @@ jobs:
         uses: ludeeus/action-shellcheck@00b27aa7cb85167568cb48a3838b75f4265f2bca # master, 2024-06-20
         with:
           severity: error
-      - name: published scripts match src/
-        run: |
-          bash build.sh
-          if ! git diff --exit-code; then
-            echo 'FAIL: setup-*.sh are stale; run build.sh and commit the result'
-            exit 1
-          fi
       - name: bash syntax check
+        # Only the shell's own parse: every claim about what the scripts do —
+        # a Published script being current, the side-effect seam taking argv, a
+        # release file being read, the machine crossing one seam — is a case in
+        # tests/run.sh, so it runs here (in the smoke job) and on a maintainer's
+        # machine from the same file.
         run: |
           for f in setup-linux.sh setup-cachyos.sh build.sh tests/run.sh .github/scripts/feature-watch.sh; do
             bash -n "$f"
           done
           bash setup-linux.sh -h >/dev/null
           bash setup-cachyos.sh -h >/dev/null
-      - name: side-effect seam takes argv, never a string to eval
-        run: |
-          if grep -rn 'eval' setup-linux.sh setup-cachyos.sh src/; then
-            echo 'FAIL: eval reintroduced in the side-effect seam (pass argv to run)'
-            exit 1
-          fi
-      - name: machine text is read, never sourced
-        run: |
-          if grep -rnE '(^|[[:space:]])(\.|source)[[:space:]]+[^[:space:]]*os.release' setup-linux.sh setup-cachyos.sh src/; then
-            echo 'FAIL: a release file is sourced; parse it with os_release_value'
-            exit 1
-          fi
-      - name: the machine is read through the machine module
-        # Every look at the host goes through `machine`, so a Probe cannot grow a
-        # private seam. The two commands below belong to machine_real alone.
-        #
-        # The patterns stop before the argument, because 'command -v gsettings'
-        # reads the host as surely as 'command -v "$1"' does — that unquoted
-        # spelling is what a merged commit slipped past this guard. A line that
-        # builds generated shell text with printf is not the run asking the
-        # machine: the launcher's browser lookup happens on the target, which is
-        # the one place a value may be resolved there (ADR-0002).
-        run: |
-          for pattern in 'command -v ' 'df -Pm '; do
-            n="$(cat src/*.sh | grep -- "$pattern" | grep -vc 'printf' || true)"
-            if [ "$n" -ne 1 ]; then
-              echo "FAIL: '$pattern' appears $n time(s) outside machine_real under src/; only machine_real may ask the machine"
-              cat src/*.sh | grep -n -- "$pattern" | grep -v 'printf' || true
-              exit 1
-            fi
-          done
       - name: shellcheck availability sanity
         run: shellcheck --version
 
@@ -70,5 +37,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: the suite
         # Every assertion lives in tests/run.sh, one case per behaviour, so a
-        # failure reproduces locally: bash tests/run.sh [case-name]
+        # failure reproduces locally: bash tests/run.sh [case-name]. The suite
+        # builds the Published scripts from src/ itself, and fails on the one
+        # case that checks the committed ones are that same build.
         run: bash tests/run.sh

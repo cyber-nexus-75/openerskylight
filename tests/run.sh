@@ -6,6 +6,8 @@
 #   bash tests/run.sh            # every case
 #   bash tests/run.sh fuse       # only cases whose name contains "fuse"
 #
+# The subject is the Published scripts, built from src/ once per run, so an edit
+# to src/ reaches every case whether or not anybody remembered to run build.sh.
 # Nothing here needs root, a Surface, or a network: the machine comes from a
 # fixture tree under tests/fixtures/machine, and a dry run cannot fail a step
 # unless --plan-fail names it.
@@ -13,7 +15,38 @@ set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
+# ── the subject ─────────────────────────────────────────────────────────
+# One suite, one subject. The alternative — running the committed file — is a
+# green run that describes the last commit: nine cases built from src/ and the
+# rest did not. A build that fails stops the run, because every case below is
+# meaningless against a file that does not exist.
+PUBLISHED=""
+
+cleanup_published() { [ -z "$PUBLISHED" ] || rm -rf "$PUBLISHED"; }
+trap cleanup_published EXIT
+
+build_the_subject() {
+  PUBLISHED="$(mktemp -d)"
+  if ! bash build.sh --out "$PUBLISHED" >/dev/null; then
+    printf 'the build failed, so there is nothing to test\n' >&2
+    exit 1
+  fi
+  # Exported, so a case that runs `bash -c 'source ...'` can name the same file.
+  export PUBLISHED
+}
+
+# Every invocation whose whole plan is pinned, one line each — name, port, args.
+# The case below and `--plans` read the same list, so a fixture cannot describe an
+# invocation nobody runs. Records only: prose is free to change, and the content of
+# a written file is pinned by assert_written.
+PLANS_LIST=tests/plans.list
+PLANS_DIR=tests/fixtures/plans
+
 FILTER="${1:-}"
+case "$FILTER" in
+  --plans) RECORD_PLANS=1; FILTER="" ;;
+esac
+RECORD_PLANS="${RECORD_PLANS:-0}"
 TAB=$'\t'
 PASSED=0
 FAILED=0
@@ -40,11 +73,43 @@ capture() {
   rm -rf "$root"
 }
 
-capture_linux() { capture bash setup-linux.sh "$@"; }
+capture_linux() { capture bash "$PUBLISHED/setup-linux.sh" "$@"; }
 capture_arch() {
   MACHINE_SHAPE="${MACHINE_SHAPE:+$MACHINE_SHAPE }shape_arch"
-  capture bash setup-cachyos.sh "$@"
+  capture bash "$PUBLISHED/setup-cachyos.sh" "$@"
 }
+
+# Run a port in the same shell as the case, so the run's record stream can be
+# read after main returns: the one thing a child process cannot show. The records
+# come back behind a `record` prefix, so they cannot be mistaken for the plan
+# lines the run printed.
+in_process() {
+  local script="$1" root shape
+  shift
+  root="$(mktemp -d)"
+  cp -a "$MACHINE_BASE"/. "$root"/
+  for shape in $MACHINE_SHAPE; do
+    "$shape" "$root"
+  done
+  MACHINE_SHAPE=""
+  rc=0
+  out="$(env MACHINE_ROOT="$root" bash -c '
+    source "$1" || exit 1
+    shift
+    main "$@"
+    while IFS= read -r line; do printf "record\t%s\n" "$line"; done < "$RUN_RECORD_FILE"
+  ' _ "$PUBLISHED/$script" "$@" 2>&1)" || rc=$?
+  rm -rf "$root"
+}
+
+# The files a plan writes, named once so an assertion says which file it means.
+KIOSK_UNIT=/home/kiosk/.config/systemd/user/openskylight-kiosk.service
+KIOSK_LAUNCHER=/usr/local/bin/openskylight-kiosk
+LIGHTDM_CONF=/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf
+SDDM_CONF=/etc/sddm.conf.d/70-openskylight-kiosk.conf
+GDM_CONF=/etc/gdm/custom.conf
+ACCOUNTS_FILE=/var/lib/AccountsService/users/kiosk
+NOLOCK_ENTRY=/home/kiosk/.config/autostart/osl-disable-screen-lock.desktop
 
 # ── machine shapes ──────────────────────────────────────────────────────
 # The machines the cases need, each a rewrite of the base tree. A shape takes the
@@ -149,9 +214,21 @@ fail() {
   printf '  FAIL  %s\n' "$*"
 }
 
+# Does this text contain that fragment, verbatim? Not `printf … | grep -q`: the
+# suite runs under `pipefail`, so a grep that leaves as soon as it matches makes
+# the pipeline report the writer's SIGPIPE as a failure. A run whose plan crossed
+# the pipe buffer failed once for exactly that reason, and no case could explain
+# it; the assertions are pure now, so a failure means the thing is missing.
+has() {
+  case "$1" in
+    *"$2"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 assert_planned() {
   local needle="$1" msg="${2:-a record matching [$1]}"
-  if records | grep -qF -- "$needle"; then
+  if has "$(records)" "$needle"; then
     pass
   else
     fail "$msg"
@@ -160,7 +237,7 @@ assert_planned() {
 
 assert_not_planned() {
   local needle="$1" msg="${2:-no record matching [$1]}"
-  if records | grep -qF -- "$needle"; then
+  if has "$(records)" "$needle"; then
     fail "$msg"
   else
     pass
@@ -176,7 +253,7 @@ assert_check() {
 
 assert_no_status() {
   local status="$1" msg="${2:-no $1 check record}"
-  if records | grep -q "${TAB}check${TAB}${status}${TAB}"; then
+  if has "$(records)" "${TAB}check${TAB}${status}${TAB}"; then
     fail "$msg"
   else
     pass
@@ -190,7 +267,7 @@ assert_ok() {
 
 assert_died() {
   local fragment="$1" msg="${2:-the run should refuse}"
-  if [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -qF -- "$fragment"; then
+  if [ "$rc" -ne 0 ] && has "$out" "$fragment"; then
     pass
   else
     fail "$msg (rc=$rc)"
@@ -199,12 +276,53 @@ assert_died() {
 
 assert_contains() {
   local fragment="$1" msg="${2:-output should mention [$1]}"
-  if printf '%s\n' "$out" | grep -qF -- "$fragment"; then pass; else fail "$msg"; fi
+  if has "$out" "$fragment"; then pass; else fail "$msg"; fi
 }
 
 assert_lacks() {
   local fragment="$1" msg="${2:-output should not mention [$1]}"
-  if printf '%s\n' "$out" | grep -qF -- "$fragment"; then fail "$msg"; else pass; fi
+  if has "$out" "$fragment"; then fail "$msg"; else pass; fi
+}
+
+# The content of one file, as a dry run prints it: the lines that follow the
+# file's write record, which step_write indents by four spaces, up to the first
+# line that is not content. $out is one merged string — prose, records and every
+# written file — so an assertion that does not name its file is satisfied by
+# whichever copy of the words survives, and two of them did.
+written_content() {
+  local verb="$1" path="$2" record line found=0
+  record="plan${TAB}${verb}${TAB}${path}"
+  while IFS= read -r line; do
+    if [ "$found" -eq 0 ]; then
+      [ "$line" = "$record" ] && found=1
+      continue
+    fi
+    case "$line" in
+      "    "*) printf '%s\n' "${line:4}" ;;
+      *) return 0 ;;
+    esac
+  done <<< "$out"
+  return 0
+}
+
+# assert_written <path> <fragment> [message]: the file this run would write says
+# this, and no other file or log line is allowed to answer for it.
+assert_written() {
+  local path="$1" fragment="$2" msg="${3:-$1 should contain [$2]}"
+  if has "$(written_content write "$path")" "$fragment"; then
+    pass
+  else
+    fail "$msg"
+  fi
+}
+
+assert_not_written() {
+  local path="$1" fragment="$2" msg="${3:-$1 should not contain [$2]}"
+  if has "$(written_content write "$path")" "$fragment"; then
+    fail "$msg"
+  else
+    pass
+  fi
 }
 
 # Nothing may be planned between the last preflight check and the first action:
@@ -220,7 +338,184 @@ assert_checks_before_actions() {
   fi
 }
 
+# The plan a dry run prints and the records it keeps are one list: same lines,
+# same order, same count. That equality is what lets the plan stand in for the
+# run, and it is the assertion the launcher write slipped past — the plan showed
+# the write while the record, built in a subshell, did not have it.
+assert_plan_is_the_record() {
+  local label="${1:-this run}" printed kept
+  printed="$(printf '%s\n' "$out" | grep -a '^plan' || true)"
+  kept="$(printf '%s\n' "$out" | sed -n "s/^record${TAB}/plan${TAB}/p")"
+  if [ "$printed" = "$kept" ]; then
+    pass
+  else
+    fail "$label: the plan and the run record disagree ($(printf '%s\n' "$printed" | grep -c . || true) printed, $(printf '%s\n' "$kept" | grep -c . || true) kept)"
+  fi
+}
+
+# The plan of the last capture, records only: what a fixture holds and what a case
+# compares. Same reader the summary uses on the run's own stream.
+plan_of() { printf '%s\n' "$out" | grep -a '^plan' || true; }
+
+# Run one line of the matrix. The port decides the machine and the Published
+# script; the rest are the invocation's own arguments.
+run_plan_row() {
+  local port="$1"
+  shift
+  case "$port" in
+    arch) capture_arch "$@" ;;
+    linux) capture_linux "$@" ;;
+    *) die_plan "$port" ;;
+  esac
+}
+
+die_plan() {
+  printf 'plans: unknown port %s in %s\n' "$1" "$PLANS_LIST" >&2
+  exit 2
+}
+
+# `--plans` rewrites every fixture from the tree as it is now, and exits. The
+# suite never writes one: recording is a decision somebody makes, and it prints
+# what it changed so the diff can be read before it is committed.
+record_plans() {
+  local name port args
+  mkdir -p "$PLANS_DIR"
+  while IFS=$TAB read -r name port args; do
+    [ -n "$name" ] || continue
+    # shellcheck disable=SC2086 # the row's arguments, one word each
+    run_plan_row "$port" $args
+    plan_of > "$PLANS_DIR/$name.plan"
+    printf 'recorded %s: %s record(s)\n' "$name" "$(wc -l < "$PLANS_DIR/$name.plan" | tr -d ' ')"
+  done < "$PLANS_LIST"
+}
+
 # ── cases ───────────────────────────────────────────────────────────────
+
+# The committed Published scripts are the ones a device downloads, so a stale one
+# is a defect: the same build the cases just ran produced these bytes.
+case_the_published_scripts_are_current() {
+  local name stale=""
+  for name in setup-linux.sh setup-cachyos.sh; do
+    cmp -s "$PUBLISHED/$name" "$name" || stale="$stale $name"
+  done
+  if [ -z "$stale" ]; then
+    pass
+  else
+    fail "stale Published script(s):$stale — run build.sh and commit the result"
+  fi
+}
+
+# A side effect is an argv, never a string handed to eval, so nothing in the seam
+# can run code that a probe did not choose. The equality case above means src/ is
+# the whole surface.
+case_the_side_effect_seam_takes_argv() {
+  local hits
+  hits="$(grep -rn 'eval' src/*.sh || true)"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "eval in the side-effect seam: $hits"
+  fi
+}
+
+# A release file is machine text. Sourced, a line that reads as shell would run
+# before the first check record exists; read with os_release_value it is a string
+# that matches no distro.
+case_a_release_file_is_read_not_sourced() {
+  local hits
+  hits="$(grep -rnE '(^|[[:space:]])(\.|source)[[:space:]]+[^[:space:]]*os.release' src/*.sh || true)"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "a release file is sourced: $hits"
+  fi
+}
+
+# Every look at the host crosses the machine seam, so a Probe cannot grow a
+# private one. Exactly one occurrence of each of these two commands belongs to
+# machine_real; a line that builds generated shell text with printf is not the
+# run asking the machine — the launcher's browser lookup happens on the target,
+# where a value may be resolved ([ADR-0002](../docs/adr/0002-a-plan-never-invents-a-value.md)).
+case_the_machine_is_read_through_one_seam() {
+  local pattern n
+  for pattern in 'command -v ' 'df -Pm '; do
+    n="$(cat src/*.sh | grep -- "$pattern" | grep -vc 'printf' || true)"
+    if [ "$n" -eq 1 ]; then
+      pass
+    else
+      fail "'$pattern' appears $n time(s) outside machine_real under src/; only machine_real may ask the machine"
+    fi
+  done
+}
+
+# The plan and the run's own memory are the same list, for every invocation the
+# suite makes: both Ports, the payload mode that resolves a release, and a run
+# that declines two steps. A record that a subshell swallowed shows up here as a
+# missing line instead of a plan that quietly disagrees with the sign-off.
+case_the_plan_is_the_run_record() {
+  in_process setup-linux.sh --dry-run --kiosk-url http://127.0.0.1:8420/
+  assert_ok
+  assert_plan_is_the_record "kiosk-url on the debian port"
+
+  in_process setup-linux.sh --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
+  assert_ok
+  assert_plan_is_the_record "the appimage on the debian port"
+
+  MACHINE_SHAPE=shape_arch
+  in_process setup-cachyos.sh --dry-run --kiosk-url http://127.0.0.1:8420/
+  assert_ok
+  assert_plan_is_the_record "kiosk-url on the arch port"
+
+  in_process setup-linux.sh --dry-run --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-firewall
+  assert_ok
+  assert_plan_is_the_record "a run that declines two steps"
+}
+
+# The policy a failure carries decides how the sign-off reads it: `fallback` means
+# the caller had an alternative, so in a run that went on it is a recovery, and a
+# `warn` failure is a degradation the operator can act on. Counting all three as
+# "failed" signed off a working bring-up as a broken one.
+case_a_recovered_step_is_not_a_failure() {
+  capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage --plan-fail libfuse2
+  assert_ok
+  assert_contains "0 would fail, 1 would recover, 0 would degrade" \
+    'a step that fell back to its alternative was signed off as a failure'
+  assert_contains "  recovered: env DEBIAN_FRONTEND=noninteractive apt-get install -y libfuse2" \
+    'the recovery was not reported with the argv it failed on'
+
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail usermod
+  assert_ok
+  assert_contains "0 would fail, 0 would recover, 2 would degrade" \
+    'a step the run went on without was signed off as a failure'
+  assert_contains "  degraded: usermod -aG autologin kiosk" 'the degradation was not reported'
+
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail loginctl
+  assert_ok
+  assert_contains "0 would fail, 1 would recover, 0 would degrade" \
+    'the supervisor fallback was signed off as a failure'
+}
+
+# A plan is the review surface, so a whole one is asserted: for each invocation in
+# the matrix, the records it printed are the records pinned for it. A side effect
+# added anywhere is a diff here instead of a fact nobody wrote down — two were
+# added to install_browser with the suite green before this case existed.
+case_each_pinned_plan_is_the_plan() {
+  local name port args got want
+  while IFS=$TAB read -r name port args; do
+    [ -n "$name" ] || continue
+    # shellcheck disable=SC2086 # the row's arguments, one word each
+    run_plan_row "$port" $args
+    assert_ok "$name should plan"
+    got="$(plan_of)"
+    want="$(cat "$PLANS_DIR/$name.plan")"
+    if [ "$got" = "$want" ]; then
+      pass
+    else
+      fail "$name: the plan differs from $PLANS_DIR/$name.plan"
+      diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed 's/^/        /' || true
+    fi
+  done < "$PLANS_LIST"
+}
 
 case_browser_kiosk() {
   capture_linux --dry-run --kiosk-url http://127.0.0.1:8420/
@@ -230,20 +525,20 @@ case_browser_kiosk() {
   assert_planned "write${TAB}/usr/local/bin/openskylight-kiosk" 'kiosk launcher not planned'
   assert_planned "exec${TAB}chmod${TAB}755${TAB}/usr/local/bin/openskylight-kiosk" 'launcher not made executable'
   assert_planned "write${TAB}/home/kiosk/.config/systemd/user/openskylight-kiosk.service" 'systemd unit not planned'
-  assert_contains "Restart=always" 'unit lacks Restart=always'
+  assert_written "$KIOSK_UNIT" "Restart=always" 'unit lacks Restart=always'
   # A unit is not started by the session, so a display written into it is a
   # guess: on a Wayland session Xwayland's display is not :0 and its authority
   # file is randomly named. The unit waits for the session to publish one and
   # the launcher reads both from the user manager, so neither is written down.
-  assert_lacks "Environment=DISPLAY=:0" 'the unit hardcoded the :0 seat'
-  assert_lacks "Environment=XAUTHORITY=" 'the unit hardcoded an authority file'
-  assert_contains "show-environment" 'nothing waits for the session to publish a display'
+  assert_not_written "$KIOSK_UNIT" "Environment=DISPLAY=:0" 'the unit hardcoded the :0 seat'
+  assert_not_written "$KIOSK_UNIT" "Environment=XAUTHORITY=" 'the unit hardcoded an authority file'
+  assert_written "$KIOSK_UNIT" "show-environment" 'nothing waits for the session to publish a display'
   # The binary is resolved on the target at start time, not guessed in the plan.
-  assert_contains 'command -v chromium' 'the launcher does not resolve the browser on the target'
-  assert_lacks "/usr/bin/chromium" 'the plan invented a browser path'
+  assert_written "$KIOSK_LAUNCHER" 'command -v chromium' 'the launcher does not resolve the browser on the target'
+  assert_not_written "$KIOSK_LAUNCHER" "/usr/bin/chromium" 'the plan invented a browser path'
   assert_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" 'LightDM conf not planned'
-  assert_contains "autologin-user=kiosk" 'autologin user missing'
-  assert_contains "autologin-session=xfce" 'the probed session name did not reach the entry'
+  assert_written "$LIGHTDM_CONF" "autologin-user=kiosk" 'autologin user missing'
+  assert_written "$LIGHTDM_CONF" "autologin-session=xfce" 'the probed session name did not reach the entry'
   assert_check display-manager ok "lightdm (active)"
   # a browser kiosk installs no AppImage, so it must not be gated on one
   assert_not_planned "check${TAB}ok${TAB}payload" 'browser mode checked the payload it never installs'
@@ -258,7 +553,9 @@ case_token_stays_in_the_file() {
   # launcher needs it); never in a check record or a log line.
   capture_linux -n --kiosk-url 'http://127.0.0.1:8420/api/login?t=SECRET'
   assert_ok
-  if printf '%s\n' "$out" | grep -v '^    ' | grep -q 'SECRET'; then
+  local outside
+  outside="$(printf '%s\n' "$out" | grep -v '^    ' || true)"
+  if has "$outside" 'SECRET'; then
     fail 'the kiosk login token leaked outside written file content'
   else
     pass
@@ -377,8 +674,8 @@ case_no_x11_session_plans_no_autologin() {
     assert_not_planned "write${TAB}/etc/sddm.conf.d/70-openskylight-kiosk.conf" \
       "$port planned an autologin conf for a machine with no X11 session"
     assert_check x11-session warn
-    assert_lacks "lightdm-xsession" "$port invented a session name"
-    assert_lacks "plasma-x11" "$port invented a session name"
+    assert_not_written "$LIGHTDM_CONF" "lightdm-xsession" "$port invented a session name"
+    assert_not_written "$LIGHTDM_CONF" "plasma-x11" "$port invented a session name"
   done
 }
 
@@ -404,7 +701,7 @@ case_sddm_on_the_debian_port() {
   assert_ok
   assert_check display-manager ok "sddm (active)"
   assert_planned "write${TAB}/etc/sddm.conf.d/70-openskylight-kiosk.conf" 'sddm entry not planned'
-  assert_contains "User=kiosk" 'sddm autologin user missing'
+  assert_written "$SDDM_CONF" "User=kiosk" 'sddm autologin user missing'
   assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
     'planned an entry for a manager the machine is not running'
 }
@@ -475,10 +772,10 @@ case_a_release_that_cannot_update_itself_says_so() {
 case_incomplete_adapter() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   # Drop one procedure and one declaration from the Debian adapter.
   sed -i '/^adapter_install_surface_kernel() {/,/^}/d; /^ADAPTER_SUPPORTED_IDS=/d' "$tmp/src/adapter-debian.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "adapter_install_surface_kernel" 'an incomplete adapter did not stop the run'
@@ -491,9 +788,9 @@ case_empty_install_command() {
   # words would plan a step that installs nothing.
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/^ADAPTER_INSTALL_COMMAND=(.*)$/ADAPTER_INSTALL_COMMAND=()/' "$tmp/src/adapter-debian.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "ADAPTER_INSTALL_COMMAND" 'an empty install command was accepted'
@@ -503,9 +800,9 @@ case_check_table_guard() {
   # A check with no judge would put a record in the plan that means nothing.
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/^judge_curl() {/judge_curl_gone() {/' "$tmp/src/flow.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "judge_curl" 'a check with no judge was accepted'
@@ -518,9 +815,9 @@ case_probe_table_guard() {
   # would ask a question nothing reports.
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/^probe_firewall() {/probe_firewall_gone() {/' "$tmp/src/flow.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "probe_firewall" 'a row with no Probe was accepted'
@@ -533,7 +830,7 @@ case_gate_reaches_the_probe() {
   # record prints: a gated-off Probe leaves its Facts undiscovered, where it used
   # to record a `skipped` state that no judge reported.
   capture bash -c '
-    source setup-linux.sh
+    source "$PUBLISHED/setup-linux.sh"
     KIOSK_URL=http://127.0.0.1:8420/
     probe_all
     printf "browser-payload=[%s]\n" "$(fact payload)"
@@ -543,7 +840,7 @@ case_gate_reaches_the_probe() {
   assert_contains 'browser-payload=[]' 'browser mode asked about an AppImage payload it never installs'
   assert_contains 'browser-kiosk=[reachable]' 'browser mode did not ask about the kiosk URL it was given'
   capture bash -c '
-    source setup-linux.sh
+    source "$PUBLISHED/setup-linux.sh"
     APPIMAGE_URL=https://example.com/OpenSkyLight-1.0.0.AppImage
     probe_all
     printf "appimage-payload=[%s]\n" "$(fact payload)"
@@ -584,9 +881,9 @@ case_step_table_guard() {
   # after the kernel and the payload are installed.
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/\[kernel\]=run_kernel_step /[kernel]=run_kernel_step_gone /' "$tmp/src/flow.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "run_kernel_step_gone" 'a step row with no procedure was accepted'
@@ -595,7 +892,7 @@ case_step_table_guard() {
 
 case_fact_store() {
   capture bash -c '
-    source setup-linux.sh
+    source "$PUBLISHED/setup-linux.sh"
     printf "absent=[%s]\n" "$(fact never_probed)"
     record_fact x11_session "xfce session"
     printf "read=[%s]\n" "$(fact x11_session)"
@@ -613,7 +910,7 @@ case_judge_is_a_pure_reader() {
   # The verdict for a check is a function of the fact store, so it can be
   # exercised without a machine and without a plan.
   capture bash -c '
-    source setup-linux.sh
+    source "$PUBLISHED/setup-linux.sh"
     record_fact distro_support supported
     record_fact distro_name "Debian GNU/Linux 13 (trixie)"
     printf "distro=[%s]\n" "$(judge_distro)"
@@ -642,7 +939,7 @@ case_judge_is_a_pure_reader() {
 case_run_policy() {
   # warn carries on, fallback reports to the caller, fatal stops the run.
   capture bash -c '
-    source setup-linux.sh
+    source "$PUBLISHED/setup-linux.sh"
     DRY_RUN=0
     run warn false; printf "warn=%s\n" "$?"
     if run fallback false; then printf "fallback=0\n"; else printf "fallback=1\n"; fi
@@ -661,7 +958,7 @@ case_write_crosses_the_seam() {
   # in the generated file.
   capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail /usr/local/bin/openskylight-kiosk
   if [ "$rc" -ne 0 ]; then pass; else fail 'a fatal write failure did not stop the dry run'; fi
-  assert_planned "fail${TAB}/usr/local/bin/openskylight-kiosk" 'the failing write was not recorded'
+  assert_planned "fail${TAB}fatal${TAB}/usr/local/bin/openskylight-kiosk" 'the failing write was not recorded'
   assert_not_planned "write${TAB}/usr/local/bin/openskylight-kiosk" 'the plan claimed a write that failed'
 }
 
@@ -669,7 +966,7 @@ case_write_failure_mode() {
   # The error mode is the seam's, so it names the script and the step; a warn
   # write carries on, which is what a policy word at the call buys.
   capture bash -c '
-    source setup-linux.sh
+    source "$PUBLISHED/setup-linux.sh"
     DRY_RUN=0
     ( write_file /nonexistent-dir/x <<<content ) 2>&1 | sed "s/^/fatal: /" || true
     write_file warn /nonexistent-dir/x <<<content
@@ -694,7 +991,7 @@ case_fuse_runtime_fallback() {
   # expanded as a scalar.
   capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage --plan-fail libfuse2
   assert_ok
-  assert_planned "fail${TAB}env${TAB}DEBIAN_FRONTEND=noninteractive${TAB}apt-get${TAB}install${TAB}-y${TAB}libfuse2" \
+  assert_planned "fail${TAB}fallback${TAB}env${TAB}DEBIAN_FRONTEND=noninteractive${TAB}apt-get${TAB}install${TAB}-y${TAB}libfuse2" \
     'the failing step was not recorded'
   assert_planned "exec${TAB}env${TAB}DEBIAN_FRONTEND=noninteractive${TAB}apt-get${TAB}install${TAB}-y${TAB}libfuse2t64" \
     'the declared alternative was never tried'
@@ -713,7 +1010,7 @@ case_unit_fallback() {
   # twice.
   capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail loginctl
   assert_ok
-  assert_planned "fail${TAB}loginctl${TAB}enable-linger${TAB}kiosk" 'the failing step was not recorded'
+  assert_planned "fail${TAB}fallback${TAB}loginctl${TAB}enable-linger${TAB}kiosk" 'the failing step was not recorded'
   assert_planned "exec${TAB}rm${TAB}-f${TAB}/home/kiosk/.config/systemd/user/openskylight-kiosk.service" \
     'the unit was left behind beside the autostart entry'
   assert_planned "write${TAB}/home/kiosk/.config/autostart/openskylight.desktop" 'the fallback supervisor was not planned'
@@ -723,7 +1020,7 @@ case_unit_fallback() {
 case_warn_step_carries_on() {
   capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail usermod
   assert_ok
-  assert_planned "fail${TAB}usermod${TAB}-aG${TAB}autologin${TAB}kiosk" 'the failing step was not recorded'
+  assert_planned "fail${TAB}warn${TAB}usermod${TAB}-aG${TAB}autologin${TAB}kiosk" 'the failing step was not recorded'
   assert_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
     'a warn step stopped the run'
 }
@@ -758,7 +1055,7 @@ case_summary_prints_the_mok_password() {
   # The password is a fact the install turns up, so the summary prints it where
   # the operator is looking when the run ends — and only where there is one.
   capture bash -c '
-    source setup-linux.sh
+    source "$PUBLISHED/setup-linux.sh"
     WITH_KERNEL=0
     record_fact mok_enrollment password
     record_fact mok_password SECRETPW
@@ -778,9 +1075,9 @@ case_summary_prints_the_mok_password() {
 case_check_row_needs_every_column() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/^check_row firewall local firewall firewall - -/check_row firewall local firewall/' "$tmp/src/flow.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "check_row needs label, dry policy, gate, records, reads and remedy" \
@@ -804,9 +1101,9 @@ case_skipped_step_asks_nothing() {
 case_a_row_may_only_read_above_itself() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/^check_row curl local - curl - /check_row curl local - curl payload_url /' "$tmp/src/flow.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "CHECK_READS[curl] reads 'payload_url', recorded by no row above it" \
@@ -818,9 +1115,9 @@ case_a_row_may_only_read_above_itself() {
 case_verdict_vocabulary() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/^    verdict ok "\$bin"$/    verdict OK "$bin"/' "$tmp/src/flow.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "unknown verdict 'OK'" 'a judge printed a status the report does not know'
@@ -832,9 +1129,9 @@ case_verdict_vocabulary() {
 case_a_failure_needs_a_remedy() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src build.sh "$tmp"/
+  cp -r src "$tmp"/
   sed -i 's/^    verdict ok "\$fw"$/    verdict fail "firewall broke"/' "$tmp/src/flow.sh"
-  ( cd "$tmp" && bash build.sh >/dev/null )
+  bash build.sh --tree "$tmp" >/dev/null
   # a firewall the run would open, so the Check has a verdict to fail
   MACHINE_SHAPE=shape_ufw capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
@@ -854,14 +1151,14 @@ case_gdm_autologin() {
   assert_ok
   assert_check display-manager ok "gdm3 (active)"
   assert_planned "write${TAB}/etc/gdm/custom.conf" 'GDM conf not planned'
-  assert_contains "AutomaticLogin=kiosk" 'GDM autologin user missing'
-  assert_contains "AutomaticLoginEnable=True" 'GDM autologin not enabled'
-  assert_lacks "AutomaticLoginEnable=False" 'the disabled key was not replaced'
-  assert_contains "FallbackSession=xfce" 'autologin is not pinned to the X11 session'
-  assert_lacks "FallbackSession=gnome" 'a stale FallbackSession was left behind'
-  assert_contains "[security]" 'the merge dropped a section that is not ours'
+  assert_written "$GDM_CONF" "AutomaticLogin=kiosk" 'GDM autologin user missing'
+  assert_written "$GDM_CONF" "AutomaticLoginEnable=True" 'GDM autologin not enabled'
+  assert_not_written "$GDM_CONF" "AutomaticLoginEnable=False" 'the disabled key was not replaced'
+  assert_written "$GDM_CONF" "FallbackSession=xfce" 'autologin is not pinned to the X11 session'
+  assert_not_written "$GDM_CONF" "FallbackSession=gnome" 'a stale FallbackSession was left behind'
+  assert_written "$GDM_CONF" "[security]" 'the merge dropped a section that is not ours'
   assert_planned "write${TAB}/var/lib/AccountsService/users/kiosk" 'GDM session not pinned'
-  assert_contains "XSession=xfce" 'the probed session name did not reach the pin'
+  assert_written "$ACCOUNTS_FILE" "XSession=xfce" 'the probed session name did not reach the pin'
   assert_not_planned "write${TAB}/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
     'planned a LightDM entry on a GDM machine'
   assert_not_planned "write${TAB}/etc/sddm.conf.d/70-openskylight-kiosk.conf" \
@@ -877,9 +1174,9 @@ case_gdm_without_a_custom_conf() {
   assert_ok
   assert_check display-manager ok "gdm (active)"
   assert_planned "write${TAB}/etc/gdm/custom.conf" 'GDM conf not planned'
-  assert_contains "[daemon]" 'the missing file got no [daemon] section'
-  assert_contains "AutomaticLogin=kiosk" 'GDM autologin user missing'
-  assert_contains "FallbackSession=xfce" 'the new section did not pin the X11 session'
+  assert_written "$GDM_CONF" "[daemon]" 'the missing file got no [daemon] section'
+  assert_written "$GDM_CONF" "AutomaticLogin=kiosk" 'GDM autologin user missing'
+  assert_written "$GDM_CONF" "FallbackSession=xfce" 'the new section did not pin the X11 session'
 }
 
 case_launcher_finds_the_authority() {
@@ -890,11 +1187,11 @@ case_launcher_finds_the_authority() {
   capture_arch --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
   assert_ok
   assert_planned "write${TAB}/usr/local/bin/openskylight-kiosk" 'launcher not planned'
-  assert_contains "show-environment" 'the launcher does not read the display from the user manager'
-  assert_contains "WAYLAND_DISPLAY" 'the launcher does not carry the Wayland display name'
-  assert_contains '$HOME/.Xauthority' 'the launcher does not keep the conventional authority fallback'
-  assert_contains "gdm/Xauthority" 'the launcher does not keep the GDM authority fallback'
-  assert_contains "openskylight.AppImage --kiosk" 'the launcher does not start the payload in kiosk mode'
+  assert_written "$KIOSK_LAUNCHER" "show-environment" 'the launcher does not read the display from the user manager'
+  assert_written "$KIOSK_LAUNCHER" "WAYLAND_DISPLAY" 'the launcher does not carry the Wayland display name'
+  assert_written "$KIOSK_LAUNCHER" '$HOME/.Xauthority' 'the launcher does not keep the conventional authority fallback'
+  assert_written "$KIOSK_LAUNCHER" "gdm/Xauthority" 'the launcher does not keep the GDM authority fallback'
+  assert_written "$KIOSK_LAUNCHER" "openskylight.AppImage --kiosk" 'the launcher does not start the payload in kiosk mode'
 }
 
 case_no_lock_autostart() {
@@ -904,14 +1201,19 @@ case_no_lock_autostart() {
   assert_ok
   assert_planned "write${TAB}/home/kiosk/.config/autostart/osl-disable-screen-lock.desktop" \
     'the no-lock autostart entry is not planned'
-  assert_contains "disable-lock-screen true" 'the entry does not disable the lock screen'
-  assert_contains "idle-delay 0" 'the entry does not disable idle blanking'
+  assert_written "$NOLOCK_ENTRY" "disable-lock-screen true" 'the entry does not disable the lock screen'
+  assert_written "$NOLOCK_ENTRY" "idle-delay 0" 'the entry does not disable idle blanking'
 }
 
 # ── runner ──────────────────────────────────────────────────────────────
 
 main() {
   local name
+  build_the_subject
+  if [ "$RECORD_PLANS" -eq 1 ]; then
+    record_plans
+    return 0
+  fi
   for name in $(compgen -A function | grep '^case_' | sort); do
     if [ -n "$FILTER" ]; then
       case "$name" in
