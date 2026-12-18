@@ -162,63 +162,122 @@ WITH_FIREWALL=1
 DRY_RUN=0
 PLAN_FAIL_WORDS="${OSL_PLAN_FAIL:-}"
 
-# ── The check table ─────────────────────────────────────────────────────
-# A preflight report is a list of named checks, one plan record each. A check
-# is written down once, keyed by the label the record prints: the question the
-# run asks is probe_<label>, the verdict it reaches is judge_<label>, the step
-# whose gate decides whether it is asked at all, how it behaves in a dry run,
-# and the remedy a failure prints. Both functions are named after the label, so
-# the table has one list rather than three; a judge reads the facts it needs and
-# prints "<status><TAB><detail>", so a test can exercise a check without running
-# a preflight. require_check_table proves the members agree before the run
-# starts.
-CHECK_ORDER="distro package-manager curl x11-session display-manager surface-repo secure-boot disk-boot disk-payload payload kiosk-url firewall kiosk-user"
+log() { printf '[%s] %s\n' "$SCRIPT_NAME" "$*"; }
 
+die() { printf '[%s] ERROR: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 1; }
+
+# ── The check table ─────────────────────────────────────────────────────
+# A preflight report is a list of named checks, one plan record each. A check is
+# written down once, as a call: the label the record prints, how it behaves in a
+# dry run, the step whose gate decides whether it is asked, the facts it records,
+# the facts it reads, and the remedy a failure prints. One call writes all six
+# columns, so a column cannot be forgotten — `-` is how a row declares it has
+# none, which is a statement rather than a default.
+#
+# The question and the verdict are not columns: they are named after the label
+# (probe_<label>, judge_<label>), because a second spelling of one name is the
+# list this table replaced. A judge answers through verdict(), so the status
+# vocabulary exists once. require_check_table proves the members agree, the words
+# are known, and no row reads a fact that is recorded below it.
+#
+# A row reads the facts of the rows above it because the run asks them in this
+# order: `curl` is third for that reason alone, and the guard is what holds it
+# there.
+
+check_row() {
+  # The arity is checked before the columns are expanded: under `set -u` a short
+  # row would otherwise die as "unbound variable" and name no column at all.
+  [ $# -eq 6 ] || die "check_row needs label, dry policy, gate, records, reads and remedy; got $# for '${1:-?}'"
+  local label="$1" dry="$2" needs="$3" records="$4" reads="$5" remedy="$6"
+  CHECK_ORDER="${CHECK_ORDER:+$CHECK_ORDER }$label"
+  CHECK_DRY["$label"]="$dry"
+  CHECK_NEEDS["$label"]="$needs"
+  CHECK_RECORDS["$label"]="$records"
+  CHECK_READS["$label"]="$reads"
+  CHECK_REMEDY["$label"]="$remedy"
+}
+
+CHECK_ORDER=""
+declare -A CHECK_DRY=() CHECK_NEEDS=() CHECK_RECORDS=() CHECK_READS=() CHECK_REMEDY=()
+
+# The columns, in order: label, dry-run policy, the step whose gate decides
+# whether the question is asked (`-` for every machine in every mode), the facts
+# the Probe records, the facts the judge reads, and the remedy a failure prints.
+#
 # target: the machine the kiosk will run on, and a --dry-run often runs
 # somewhere else (a CI runner, a laptop), so a failure there is reported as a
 # warning. local: a truth about this machine either way, so it stays fatal.
-declare -A CHECK_DRY=(
-  [distro]=local [package-manager]=local [curl]=local
-  [x11-session]=target [display-manager]=target [surface-repo]=local
-  [secure-boot]=local [disk-boot]=target [disk-payload]=target
-  [payload]=target [kiosk-url]=target [firewall]=local [kiosk-user]=local
-)
+#
+# The remedy is only for a check whose judge can fail: secure-boot, firewall and
+# kiosk-user report ok or warn, so a remedy for them would be text nothing can
+# print, and check_remedy says so by name rather than printing a fallback.
+check_row distro local - "distro_name distro_support" - \
+  "the ports target Debian 13+ / Ubuntu 22.04+ and CachyOS / Arch; the package-manager check is the real blocker"
+check_row package-manager local - package_manager - \
+  "install apt-get (Debian port) or pacman (Arch port), or run the port that matches this machine"
+check_row curl local - curl - \
+  "install curl (apt-get install curl, or pacman -S curl) and rerun"
+check_row x11-session target autologin x11_session - \
+  "install an X11 session, e.g. xfce4-session, and rerun"
+check_row display-manager target autologin "display_manager display_managers_installed" - \
+  "switch to a display manager the check record lists, or configure autologin for this one by hand"
+check_row surface-repo local kernel surface_repo curl \
+  "the linux-surface mirror did not answer; check the network and rerun"
+check_row secure-boot local - secure_boot - -
+check_row disk-boot target kernel disk_boot_mb - \
+  "/boot needs at least $DISK_BOOT_MIN_MB MB free for the surface kernel"
+check_row disk-payload target payload disk_payload_mb - \
+  "free at least $DISK_PAYLOAD_MIN_MB MB for the AppImage"
+check_row payload target payload "payload payload_url payload_update_metadata" curl \
+  "pass --appimage <url> with a release asset, or publish an .AppImage release in the repo"
+check_row kiosk-url target browser "kiosk_url kiosk_url_origin" curl \
+  "the kiosk URL did not answer; check the server is running and the address is reachable"
+check_row firewall local firewall firewall - -
+check_row kiosk-user local autologin kiosk_user - -
 
-# The step whose gate decides whether the check runs (see step_enabled). Empty
-# means the check runs on every machine, in every mode. One reader, check_enabled,
-# answers it for both the question and the record, so a Check and the Probe that
-# answers it cannot disagree about whether the run asked.
-declare -A CHECK_NEEDS=(
-  [distro]="" [package-manager]="" [curl]=""
-  [x11-session]=autologin [display-manager]=autologin [surface-repo]=kernel
-  [secure-boot]="" [disk-boot]=kernel [disk-payload]=payload
-  [payload]=payload [kiosk-url]=browser [firewall]=firewall [kiosk-user]=""
-)
+# The status vocabulary, in one place: a judge answers through this, so a word
+# the report does not know is a failure at start-up rather than a record that
+# means nothing. "<status><TAB><detail>", which is what plan check prints.
+verdict() {
+  local status="$1" detail="${2:-}"
+  case "$status" in
+    ok|warn|fail) : ;;
+    *) die "unknown verdict '$status': a judge answers ok, warn or fail" ;;
+  esac
+  if [ -n "$detail" ]; then
+    printf '%s\t%s' "$status" "$detail"
+  else
+    printf '%s' "$status"
+  fi
+}
 
-# What a failure tells the operator to do. Only the checks a judge can fail
-# need an entry: secure-boot, firewall and kiosk-user report ok or warn and
-# never fail, so a remedy for them would be text nothing can print.
-declare -A CHECK_REMEDY=(
-  [distro]="the ports target Debian 13+ / Ubuntu 22.04+ and CachyOS / Arch; the package-manager check is the real blocker"
-  [package-manager]="install apt-get (Debian port) or pacman (Arch port), or run the port that matches this machine"
-  [curl]="install curl (apt-get install curl, or pacman -S curl) and rerun"
-  [x11-session]="install an X11 session, e.g. xfce4-session, and rerun"
-  [display-manager]="switch to a display manager the check record lists, or configure autologin for this one by hand"
-  [surface-repo]="the linux-surface mirror did not answer; check the network and rerun"
-  [disk-boot]="/boot needs at least $DISK_BOOT_MIN_MB MB free for the surface kernel"
-  [disk-payload]="free at least $DISK_PAYLOAD_MIN_MB MB for the AppImage"
-  [payload]="pass --appimage <url> with a release asset, or publish an .AppImage release in the repo"
-  [kiosk-url]="the kiosk URL did not answer; check the server is running and the address is reachable"
-)
+# The remedy a failed check prints. A row that declares none is a row whose judge
+# cannot fail, so this is reached only by a judge and a table that disagree.
+check_remedy() {
+  local remedy="${CHECK_REMEDY[$1]:-}"
+  [ -n "$remedy" ] || die "no check row for '$1'"
+  [ "$remedy" != - ] \
+    || die "the '$1' check declares no remedy, so it cannot fail; judge_${1//-/_} failed anyway"
+  printf '%s' "$remedy"
+}
 
-check_remedy() { printf '%s' "${CHECK_REMEDY[$1]:-see the README}"; }
+# The step whose gate decides whether a Check is asked, or empty for a row that
+# declares none. One reader, so `-` is spelled in one place and a label that is
+# not a row is named rather than quietly treated as always-asked.
+check_gate() {
+  local gate="${CHECK_NEEDS[$1]:-}"
+  [ -n "$gate" ] || die "no check row for '$1'"
+  [ "$gate" != - ] || gate=""
+  printf '%s' "$gate"
+}
 
 # Whether a Check is asked, and therefore reported: the step its row names has
 # to be on. Both passes over the table ask this one function, so the record and
 # the Probe behind it cannot disagree about whether the run asked.
 check_enabled() {
-  local needs="${CHECK_NEEDS[$1]:-}"
-  [ -z "$needs" ] || step_enabled "$needs"
+  local gate
+  gate="$(check_gate "$1")"
+  [ -z "$gate" ] || step_enabled "$gate"
 }
 
 # What the kiosk shows: an OpenSkyLight AppImage, or a server-hosted web app in
@@ -348,17 +407,51 @@ require_step_table() {
   [ -z "$missing" ] || die "the step table is incomplete; missing:$missing"
 }
 
-# A check with no judge, no Probe, no dry-run policy, or a judge or Probe with no
-# row would put a record in the plan that means nothing, so the run stops before
-# preflight.
+# A row that names a missing Probe or judge, a dry-run policy that is not one of
+# the two, a gate that is not a step, a Fact nobody records, or a read of a Fact
+# recorded below it would put a record in the plan that means nothing — or ask a
+# question of a Fact the run has not discovered yet, which is the order bug this
+# column exists to stop. Everything here is proved before preflight.
 require_check_table() {
-  local label missing="" name
+  local label missing="" name word seen="" policy gate records reads remedy
   for label in $CHECK_ORDER; do
     name="judge_${label//-/_}"
     declare -F "$name" >/dev/null 2>&1 || missing="$missing $name"
     name="probe_${label//-/_}"
     declare -F "$name" >/dev/null 2>&1 || missing="$missing $name"
-    [ -n "${CHECK_DRY[$label]:-}" ] || missing="$missing CHECK_DRY[$label]"
+    policy="${CHECK_DRY[$label]:-}"
+    case "$policy" in
+      local|target) : ;;
+      *) missing="$missing CHECK_DRY[$label]='$policy'" ;;
+    esac
+    gate="${CHECK_NEEDS[$label]:--}"
+    case "$gate" in
+      -) : ;;
+      *)
+        case " $STEP_ORDER " in
+          *" $gate "*) : ;;
+          *) missing="$missing CHECK_NEEDS[$label]='$gate' (not a step)" ;;
+        esac
+        ;;
+    esac
+    records="${CHECK_RECORDS[$label]:-}"
+    [ -n "$records" ] || missing="$missing CHECK_RECORDS[$label]"
+    reads="${CHECK_READS[$label]:-}"
+    [ -n "$reads" ] || missing="$missing CHECK_READS[$label]"
+    remedy="${CHECK_REMEDY[$label]:-}"
+    [ -n "$remedy" ] || missing="$missing CHECK_REMEDY[$label]"
+    # A row may only read what a row above it records: preflight asks the rows in
+    # this order, so a reader above its writer asks an empty store.
+    for word in $reads; do
+      [ "$word" = - ] && continue
+      case " $seen " in
+        *" $word "*) : ;;
+        *) missing="$missing CHECK_READS[$label] reads '$word', recorded by no row above it" ;;
+      esac
+    done
+    for word in $records; do
+      [ "$word" = - ] || seen="${seen:+$seen }$word"
+    done
   done
   for name in $(compgen -A function | grep '^judge_' | tr '\n' ' '); do
     label="${name#judge_}"
@@ -380,10 +473,6 @@ require_check_table() {
   done
   [ -z "$missing" ] || die "the check table is incomplete; missing:$missing"
 }
-
-log() { printf '[%s] %s\n' "$SCRIPT_NAME" "$*"; }
-
-die() { printf '[%s] ERROR: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 1; }
 
 # A port whose adapter is incomplete must not reach the first side effect. A
 # missing procedure is "command not found" halfway through the bring-up, once
@@ -607,14 +696,16 @@ write_file() { step_write write "$@"; }
 # Append stdin to a file, or just print the content in dry-run mode.
 append_file() { step_write append "$@"; }
 
-# One verdict per row of the check table, in the same order: "<status><TAB>
-# <detail>". A judge only reads facts, so the decision for a check can be
-# tested on its own, without a machine and without a plan.
+# One verdict per row of the check table, in the same order. A judge reads the
+# facts its row declares and answers through verdict(), so it cannot print a
+# status the report does not know and cannot decide whether its own question is
+# asked — that is the row's gate. A judge is still a pure reader, so the decision
+# for a check can be tested on its own, without a machine and without a plan.
 judge_distro() {
   case "$(fact distro_support)" in
-    supported) printf 'ok\t%s' "$(fact distro_name)" ;;
-    derivative) printf 'warn\t%s (derivative; this port assumes its tooling)' "$(fact distro_name)" ;;
-    *) printf 'warn\t%s (unrecognised; the toolchain checks below are the blocker)' "$(fact distro_name)" ;;
+    supported) verdict ok "$(fact distro_name)" ;;
+    derivative) verdict warn "$(fact distro_name) (derivative; this port assumes its tooling)" ;;
+    *) verdict warn "$(fact distro_name) (unrecognised; the toolchain checks below are the blocker)" ;;
   esac
 }
 
@@ -622,9 +713,9 @@ judge_package_manager() {
   local pm
   pm="$(fact package_manager)"
   if [ -n "$pm" ]; then
-    printf 'ok\t%s' "$pm"
+    verdict ok "$pm"
   else
-    printf 'fail\tno package manager found'
+    verdict fail 'no package manager found'
   fi
 }
 
@@ -632,9 +723,9 @@ judge_curl() {
   local bin
   bin="$(fact curl)"
   if [ -n "$bin" ]; then
-    printf 'ok\t%s' "$bin"
+    verdict ok "$bin"
   else
-    printf 'fail\tcurl not found; the surface key and the payload are fetched with it'
+    verdict fail 'curl not found; the surface key and the payload are fetched with it'
   fi
 }
 
@@ -642,9 +733,9 @@ judge_x11_session() {
   local session
   session="$(fact x11_session)"
   if [ -n "$session" ]; then
-    printf 'ok\t%s' "$session"
+    verdict ok "$session"
   else
-    printf 'fail\tno X11 session in /usr/share/xsessions'
+    verdict fail 'no X11 session in /usr/share/xsessions'
   fi
 }
 
@@ -654,31 +745,31 @@ judge_display_manager() {
   installed="$(fact display_managers_installed)"
   if [ -z "$dm" ]; then
     if [ -n "$installed" ]; then
-      printf 'warn\tno display manager active; installed: %s' "$installed"
+      verdict warn "no display manager active; installed: $installed"
     else
-      printf 'fail\tno display manager found'
+      verdict fail 'no display manager found'
     fi
     return 0
   fi
   if autologin_writer_exists "$dm"; then
-    printf 'ok\t%s (active)' "$dm"
+    verdict ok "$dm (active)"
   else
-    printf 'fail\t%s is active; this flow writes autologin for %s' "$dm" "$(autologin_writers)"
+    verdict fail "$dm is active; this flow writes autologin for $(autologin_writers)"
   fi
 }
 
 judge_surface_repo() {
   case "$(fact surface_repo)" in
-    reachable) printf 'ok\tmirror answered' ;;
-    *) printf 'warn\tthe linux-surface mirror did not answer' ;;
+    reachable) verdict ok 'mirror answered' ;;
+    *) verdict warn 'the linux-surface mirror did not answer' ;;
   esac
 }
 
 judge_secure_boot() {
   case "$(fact secure_boot)" in
-    enabled) printf 'ok\tenabled' ;;
-    disabled) printf 'ok\tdisabled' ;;
-    *) printf 'warn\tunreadable (no efivars); verify after reboot' ;;
+    enabled) verdict ok 'enabled' ;;
+    disabled) verdict ok 'disabled' ;;
+    *) verdict warn 'unreadable (no efivars); verify after reboot' ;;
   esac
 }
 
@@ -686,11 +777,11 @@ judge_disk_boot() {
   local mb
   mb="$(fact disk_boot_mb)"
   if [ -z "$mb" ]; then
-    printf 'warn\tcould not measure free space on /boot'
+    verdict warn 'could not measure free space on /boot'
   elif [ "$mb" -ge "$DISK_BOOT_MIN_MB" ]; then
-    printf 'ok\t%s MB free' "$mb"
+    verdict ok "$mb MB free"
   else
-    printf 'fail\t%s MB free, need %s MB' "$mb" "$DISK_BOOT_MIN_MB"
+    verdict fail "$mb MB free, need $DISK_BOOT_MIN_MB MB"
   fi
 }
 
@@ -698,11 +789,11 @@ judge_disk_payload() {
   local mb
   mb="$(fact disk_payload_mb)"
   if [ -z "$mb" ]; then
-    printf 'warn\tcould not measure free space for the payload'
+    verdict warn 'could not measure free space for the payload'
   elif [ "$mb" -ge "$DISK_PAYLOAD_MIN_MB" ]; then
-    printf 'ok\t%s MB free' "$mb"
+    verdict ok "$mb MB free"
   else
-    printf 'fail\t%s MB free, need %s MB' "$mb" "$DISK_PAYLOAD_MIN_MB"
+    verdict fail "$mb MB free, need $DISK_PAYLOAD_MIN_MB MB"
   fi
 }
 
@@ -715,14 +806,13 @@ judge_payload() {
       # replace itself, so the record names it while the operator is still here
       # rather than leaving an updater that fails quietly at 3am.
       if [ "$(fact payload_update_metadata)" = absent ]; then
-        printf 'warn\t%s (that release publishes no %s, so the kiosk cannot update itself)' \
-          "$url" "$UPDATE_METADATA_ASSET"
+        verdict warn "$url (that release publishes no $UPDATE_METADATA_ASSET, so the kiosk cannot update itself)"
       else
-        printf 'ok\t%s' "$url"
+        verdict ok "$url"
       fi
       ;;
-    unresolved) printf 'fail\tno .AppImage asset in the latest release of %s' "${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}" ;;
-    unknown) printf 'warn\tnot checked (curl missing)' ;;
+    unresolved) verdict fail "no .AppImage asset in the latest release of ${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}" ;;
+    unknown) verdict warn 'not checked (curl missing)' ;;
   esac
 }
 
@@ -730,9 +820,9 @@ judge_kiosk_url() {
   local origin
   origin="$(fact kiosk_url_origin)"
   case "$(fact kiosk_url)" in
-    reachable) printf 'ok\t%s answered' "${origin:-the server}" ;;
-    unknown) printf 'warn\tnot checked (could not derive a probe endpoint)' ;;
-    *) printf 'warn\t%s did not answer' "${origin:-the server}" ;;
+    reachable) verdict ok "${origin:-the server} answered" ;;
+    unknown) verdict warn 'not checked (could not derive a probe endpoint)' ;;
+    *) verdict warn "${origin:-the server} did not answer" ;;
   esac
 }
 
@@ -740,20 +830,19 @@ judge_firewall() {
   local fw
   fw="$(fact firewall)"
   if [ "$fw" = "none" ]; then
-    printf 'warn\tno ufw or firewalld; nothing to open for TCP %s' "$COMPANION_PORT"
+    verdict warn "no ufw or firewalld; nothing to open for TCP $COMPANION_PORT"
   else
-    printf 'ok\t%s' "$fw"
+    verdict ok "$fw"
   fi
 }
 
+# The kiosk user is a fact, not a session question: with --skip-autologin the row's
+# gate keeps the whole check out of the run (ADR-0003), so this judge answers the
+# one question it has left — does the account exist, or will the run create it.
 judge_kiosk_user() {
-  if ! step_enabled autologin; then
-    printf 'ok\t%s (not used with --skip-autologin)' "$KIOSK_USER"
-    return 0
-  fi
   case "$(fact kiosk_user)" in
-    exists) printf 'ok\t%s (existing account)' "$KIOSK_USER" ;;
-    *) printf 'ok\t%s (will be created)' "$KIOSK_USER" ;;
+    exists) verdict ok "$KIOSK_USER (existing account)" ;;
+    *) verdict ok "$KIOSK_USER (will be created)" ;;
   esac
 }
 
@@ -1077,7 +1166,7 @@ preflight() {
     if check_enabled "$label"; then
       report_check "$label"
     else
-      log "  skip  $label (${CHECK_NEEDS[$label]} step is off)"
+      log "  skip  $label ($(check_gate "$label") step is off)"
     fi
   done
   log "Preflight: ${CHECK_WARNINGS} warning(s), ${CHECK_FAILURES} failure(s)"

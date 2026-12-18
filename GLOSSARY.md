@@ -43,9 +43,12 @@ _Avoid_: Result, finding, value
 
 **Check**:
 One question the run puts before it changes anything: the **Probe** that answers
-it, the step that has to be on for it to be asked, and the remedy a failure
-prints. Asked or not, it is the same declaration; a **Check record** is the
-report of one the run asked, and a **Check** the run did not ask has no record.
+it, the step that has to be on for it to be asked, the **Facts** it discovers and
+the ones it reads, and the remedy a failure prints. A row states a column it does
+not have rather than leaving it out, and a **Check** may only read a **Fact** a
+**Check** above it records. Asked or not, it is the same declaration; a **Check
+record** is the report of one the run asked, and a **Check** the run did not ask
+has no record.
 _Avoid_: Test, assertion, validation
 
 **Check record**:

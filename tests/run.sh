@@ -85,6 +85,11 @@ shape_no_x11() { rm -f "$1"/usr/share/xsessions/*.desktop; }
 
 shape_small_boot() { printf '/boot 50\n/ 90000\n' > "$1/df"; }
 
+shape_ufw() {
+  printf '#!/bin/sh\nexit 0\n' > "$1/bin/ufw"
+  chmod 755 "$1/bin/ufw"
+}
+
 # What a published release looks like from the API: the AppImage, and — unless
 # the shape says otherwise — the update metadata that lets an AppImage find its
 # next version.
@@ -710,6 +715,75 @@ case_summary_prints_the_mok_password() {
   assert_contains "one-time password: SECRETPW" 'the summary did not print the enrollment password'
   assert_contains "password the package printed during install" \
     'a port that generates no password was not told where the password comes from'
+}
+
+# A row is a call with six columns, so a row that drops one is refused before
+# preflight instead of falling back to a default: the columns are the point.
+case_check_row_needs_every_column() {
+  local tmp
+  tmp="$(mktemp -d)"
+  cp -r src build.sh "$tmp"/
+  sed -i 's/^check_row firewall local firewall firewall - -/check_row firewall local firewall/' "$tmp/src/flow.sh"
+  ( cd "$tmp" && bash build.sh >/dev/null )
+  capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  rm -rf "$tmp"
+  assert_died "check_row needs label, dry policy, gate, records, reads and remedy" \
+    'a row with a column missing was accepted'
+  assert_not_planned "check${TAB}" 'the run planned before the check table was proved'
+}
+
+# The gate is a row's column, not a branch inside its judge: --skip-autologin does
+# not ask about the kiosk user at all (ADR-0003), and the row says which step was
+# off rather than the verdict wearing a "not used" disclaimer.
+case_skipped_step_asks_nothing() {
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --skip-autologin
+  assert_ok
+  assert_not_planned "check${TAB}ok${TAB}kiosk-user" 'a skipped step still produced a verdict'
+  assert_contains "skip  kiosk-user (autologin step is off)" 'the row did not name the step that was off'
+}
+
+# A row reads the facts of the rows above it, and preflight asks them in this
+# order, so a reader above its writer would ask an empty store and report a
+# machine that contradicts itself.
+case_a_row_may_only_read_above_itself() {
+  local tmp
+  tmp="$(mktemp -d)"
+  cp -r src build.sh "$tmp"/
+  sed -i 's/^check_row curl local - curl - /check_row curl local - curl payload_url /' "$tmp/src/flow.sh"
+  ( cd "$tmp" && bash build.sh >/dev/null )
+  capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  rm -rf "$tmp"
+  assert_died "CHECK_READS[curl] reads 'payload_url', recorded by no row above it" \
+    'a row reading a fact recorded below it was accepted'
+}
+
+# One vocabulary for a verdict, so a word the report does not know cannot reach
+# the plan as a status: it stops at the judge that wrote it.
+case_verdict_vocabulary() {
+  local tmp
+  tmp="$(mktemp -d)"
+  cp -r src build.sh "$tmp"/
+  sed -i 's/^    verdict ok "\$bin"$/    verdict OK "$bin"/' "$tmp/src/flow.sh"
+  ( cd "$tmp" && bash build.sh >/dev/null )
+  capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  rm -rf "$tmp"
+  assert_died "unknown verdict 'OK'" 'a judge printed a status the report does not know'
+}
+
+# The other half of a declared absence: a row with no remedy is a row whose judge
+# cannot fail, so a judge that fails anyway is named instead of printing a
+# fallback remedy nothing wrote.
+case_a_failure_needs_a_remedy() {
+  local tmp
+  tmp="$(mktemp -d)"
+  cp -r src build.sh "$tmp"/
+  sed -i 's/^    verdict ok "\$fw"$/    verdict fail "firewall broke"/' "$tmp/src/flow.sh"
+  ( cd "$tmp" && bash build.sh >/dev/null )
+  # a firewall the run would open, so the Check has a verdict to fail
+  MACHINE_SHAPE=shape_ufw capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  rm -rf "$tmp"
+  assert_died "the 'firewall' check declares no remedy, so it cannot fail" \
+    'a failing judge printed a remedy its row never declared'
 }
 
 # ── runner ──────────────────────────────────────────────────────────────
