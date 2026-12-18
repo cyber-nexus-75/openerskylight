@@ -17,7 +17,9 @@ ADAPTER_BROWSER_PACKAGES=(chromium)
 ADAPTER_INSTALL_COMMAND=(pacman -S --needed --noconfirm)
 ADAPTER_APPIMAGE_RUNTIME_PACKAGES=(fuse2)
 # Key material, paths and package names this port needs for itself.
-PACMAN_CONF="/etc/pacman.conf"
+# The test suite supplies the shape through PACMAN_CONF, the way OS_RELEASE_FILE
+# overrides /etc/os-release: a machine that already added the repo is not a bug.
+PACMAN_CONF="${PACMAN_CONF:-/etc/pacman.conf}"
 SURFACE_KEY_ID="56C464BAAC421453"
 SURFACE_KEY_TMP="/tmp/linux-surface-key.asc"
 SURFACE_REPO_BLOCK="[linux-surface]

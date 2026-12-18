@@ -46,7 +46,9 @@ jobs:
         # Every look at the host goes through `machine`, so a Probe cannot grow a
         # private seam. The two commands below belong to machine_real alone.
         run: |
-          for pattern in 'command -v "' 'df -Pm "'; do
+          # the pattern stops before the argument: 'command -v gsettings' reads
+          # the host as surely as 'command -v "$1"' does
+          for pattern in 'command -v ' 'df -Pm '; do
             n="$(cat src/*.sh | grep -c -- "$pattern" || true)"
             if [ "$n" -ne 1 ]; then
               echo "FAIL: '$pattern' appears $n time(s) under src/; only machine_real may ask the machine"

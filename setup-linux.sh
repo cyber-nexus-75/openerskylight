@@ -103,7 +103,9 @@ MOK_PACKAGE="linux-surface-secureboot-mok"
 INSTALL_DIR="/opt/openskylight"
 DEFAULT_KIOSK_USER="kiosk"
 DEFAULT_APPIMAGE_REPO="cyber-nexus-75/OpenSkyLight"
-GITHUB_API="https://api.github.com"
+# Overridable so a case can point the release lookup at an endpoint it controls
+# instead of depending on the state of a real repository.
+GITHUB_API="${GITHUB_API:-https://api.github.com}"
 # electron-builder's update metadata for the Linux AppImage: the file the app
 # reads to find its next version. A release that publishes the asset without it
 # installs a kiosk that cannot update itself.
@@ -1419,7 +1421,7 @@ install_appimage_runtime() {
 # no asset has nothing to fetch: it says so by name, and plans no download,
 # rather than inventing a URL the check record never reported.
 install_appimage() {
-  local url
+  local url tmp
   url="$(fact payload_url)"
   if [ -z "$url" ]; then
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -1436,8 +1438,16 @@ install_appimage() {
   log "Installing AppImage to $INSTALL_DIR"
   install_appimage_runtime
   run mkdir -p "$INSTALL_DIR"
-  run curl -fsSL "$url" -o "$INSTALL_DIR/openskylight.AppImage"
-  run chmod 755 "$INSTALL_DIR/openskylight.AppImage"
+  # The payload is replaced by rename, never by writing over the file. A running
+  # kiosk keeps its AppImage both executing and FUSE-mounted, and writing to a
+  # busy executable fails with ETXTBSY (curl: (23) client returned ERROR on
+  # write) — which is what a second run used to hit. A rename swaps the directory
+  # entry, so the running instance keeps the old inode and the next start, or the
+  # next boot, gets the new one.
+  tmp="$INSTALL_DIR/.openskylight.AppImage.download"
+  run curl -fsSL "$url" -o "$tmp"
+  run chmod 755 "$tmp"
+  run mv -f "$tmp" "$INSTALL_DIR/openskylight.AppImage"
 }
 
 # Ordered preference again, and the install is the same shape on both ports
@@ -1575,12 +1585,39 @@ kiosk_ensure_user() {
   run warn usermod -aG video,audio,input "$KIOSK_USER"
 }
 
+# The authority file belongs to the session manager, not to this flow: LightDM
+# leaves it in $HOME, GDM under the user's runtime directory. The unit names one
+# as a default, so a file that is not there gives way to the one that is —
+# resolved here, where only the target can answer.
+kiosk_authority_lines() {
+  printf '%s\n' '# The display belongs to the session, not to this flow. A Wayland session'
+  printf '%s\n' '# gives Xwayland a display number that is not :0 and an authority file with a'
+  printf '%s\n' '# random name, and a unit started at boot has neither until the session'
+  printf '%s\n' '# imports them, which every desktop does on login. So they are read from the'
+  printf '%s\n' '# user manager rather than written down here.'
+  printf '%s\n' '# The user manager is the only source that knows this session: an inherited or'
+  printf '%s\n' '# guessed value is overridden whenever the manager has one, because on a machine'
+  printf '%s\n' '# with several sessions another session also owns an X socket.'
+  printf '%s\n' 'for _osl_var in DISPLAY XAUTHORITY WAYLAND_DISPLAY; do'
+  printf '%s\n' '  _osl_val="$(systemctl --user show-environment 2>/dev/null | sed -n "s/^${_osl_var}=//p")"'
+  printf '%s\n' '  if [ -n "$_osl_val" ]; then export "${_osl_var}=${_osl_val}"; fi'
+  printf '%s\n' 'done'
+  printf '%s\n' '# Last resort when the manager has nothing: the conventional paths.'
+  printf '%s\n' 'if [ -z "${XAUTHORITY:-}" ] || [ ! -r "${XAUTHORITY:-/nonexistent}" ]; then'
+  printf '%s\n' '  for candidate in "$HOME/.Xauthority" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/gdm/Xauthority"; do'
+  printf '%s\n' '    if [ -r "$candidate" ]; then XAUTHORITY="$candidate"; export XAUTHORITY; break; fi'
+  printf '%s\n' '  done'
+  printf '%s\n' 'fi'
+}
+
 kiosk_write_launcher() {
   log "Writing kiosk launcher $KIOSK_LAUNCHER"
-  write_file "$KIOSK_LAUNCHER" <<EOF
-#!/bin/sh
-$(kiosk_exec_line)
-EOF
+  {
+    printf '#!/bin/sh\n'
+    kiosk_authority_lines
+    kiosk_exec_line
+    printf '\n'
+  } | write_file "$KIOSK_LAUNCHER"
   run chmod 755 "$KIOSK_LAUNCHER"
 }
 
@@ -1604,9 +1641,12 @@ kiosk_hand_over_payload() {
 # The default supervisor. A user unit gives Restart=always, which the XDG
 # autostart entry below cannot, so it is tried first.
 #
-# DISPLAY and XAUTHORITY are written down because a unit is not started by the
-# session: it is the :0 seat on both ports (see README), and without them a
-# missing X is not a reported error but a restart loop every RestartSec.
+# The unit names no display on purpose. A unit is not started by the session, so
+# a value written down here is a guess: on a Wayland session Xwayland's display
+# is not :0 and its authority file is randomly named, and a hardcoded :0 starts
+# the app on an X server nobody displays. ExecStartPre waits for the session to
+# publish one and the launcher reads it from the user manager, so Restart=always
+# covers a first run that is still too early.
 kiosk_install_unit() {
   local unit_dir="/home/$KIOSK_USER/.config/systemd/user"
   run mkdir -p "$unit_dir"
@@ -1617,8 +1657,11 @@ After=graphical-session.target
 
 [Service]
 Type=simple
-Environment=DISPLAY=:0
-Environment=XAUTHORITY=%h/.Xauthority
+; The display is the session's, not this unit's: on a Wayland session the
+; Xwayland display is not :0 and its authority file is randomly named, so the
+; launcher reads both from the user manager. This waits for them to appear, which
+; is after login; Restart=always covers a run that starts before that.
+ExecStartPre=/bin/sh -c 'for i in \$(seq 1 300); do systemctl --user show-environment 2>/dev/null | grep -q "^DISPLAY=" && exit 0; sleep 2; done; exit 1'
 ExecStart=$KIOSK_LAUNCHER
 Restart=always
 RestartSec=3
@@ -1692,6 +1735,99 @@ Session=$session
 EOF
 }
 
+# GDM keeps a single file and offers no drop-in directory, so its entry is
+# merged into the existing [daemon] section rather than replacing the file: the
+# [security] and [debug] sections beside it belong to whoever runs this machine.
+#
+# These are the paths on the machine being configured, so they go through the
+# machine seam rather than through an override of their own: a fixture machine
+# answers them from its own tree, the way it answers every other question about
+# the machine.
+GDM_CUSTOM_CONF=/etc/gdm/custom.conf
+ACCOUNTS_SERVICE_DIR=/var/lib/AccountsService/users
+
+# The whole file as it must end up: our keys immediately under [daemon], any
+# AutomaticLogin*/FallbackSession already there dropped so they cannot contradict
+# them, and every other line and section kept in place. A file with no [daemon]
+# section gets one appended, and so does a missing file; the reader is GKeyFile,
+# so position does not matter.
+#
+# FallbackSession is what makes autologin land in the X11 session: GDM prefers
+# the session accountsservice remembers for the account and falls back to this
+# one, so a stale or missing record cannot put the kiosk in a Wayland session
+# that has no DISPLAY for the unit.
+gdm_merge() {
+  awk -v user="$1" -v session="$2" '
+    { line = $0 }
+    line ~ /^[[:space:]]*\[/ {
+      section = tolower(line)
+      gsub(/[^a-z0-9]/, "", section)
+      in_daemon = (section == "daemon")
+      print line
+      if (in_daemon) {
+        print "AutomaticLoginEnable=True"
+        print "AutomaticLogin=" user
+        print "FallbackSession=" session
+        saw_daemon = 1
+      }
+      next
+    }
+    in_daemon && line ~ /^[[:space:]]*AutomaticLogin(Enable)?[[:space:]]*=/ { next }
+    in_daemon && line ~ /^[[:space:]]*FallbackSession[[:space:]]*=/ { next }
+    { print line }
+    END {
+      if (!saw_daemon) {
+        print ""
+        print "[daemon]"
+        print "AutomaticLoginEnable=True"
+        print "AutomaticLogin=" user
+        print "FallbackSession=" session
+      }
+    }
+  '
+}
+
+# GDM reads the account's session from accountsservice, not from its own
+# configuration, so the kiosk account is given the probed session there. Both
+# keys are written because that is the pair the session picker leaves behind,
+# and a box without the daemon treats an unread file as no answer, not as a
+# wrong one.
+gdm_pin_session() {
+  local user="$1" session="$2"
+  run mkdir -p "$ACCOUNTS_SERVICE_DIR"
+  write_file "$ACCOUNTS_SERVICE_DIR/$user" <<EOF
+[User]
+Session=$session
+XSession=$session
+EOF
+  # The file is not enough on its own: accounts-daemon caches what it read, and
+  # GDM asks the daemon, not the file. Without the reload a kiosk account that
+  # logged into a Wayland session once keeps being offered that session, and the
+  # FallbackSession above never applies. Not fatal: a machine without the daemon
+  # reads the file directly.
+  run warn systemctl try-restart accounts-daemon
+}
+
+write_autologin_gdm() {
+  local user="$1" session="$2" merged
+  log "Configuring GDM autologin"
+  log "Autologin session: $session"
+  run mkdir -p "${GDM_CUSTOM_CONF%/*}"
+  # Captured before the write: write_file truncates its destination, and the
+  # merge reads that same file. The read goes through the machine seam, so a
+  # fixture machine merges into the conf its case supplied rather than into this
+  # host's, and a machine with no such file merges into nothing.
+  merged="$(machine read "$GDM_CUSTOM_CONF" | gdm_merge "$user" "$session")"
+  write_file "$GDM_CUSTOM_CONF" <<EOF
+$merged
+EOF
+  gdm_pin_session "$user" "$session"
+}
+
+# Ubuntu's manager is gdm3: the same file and the same keys, and the probe names
+# a manager after the unit it found, so one writer answers to both names.
+write_autologin_gdm3() { write_autologin_gdm "$@"; }
+
 autologin_writers() { compgen -A function | sed -n 's/^write_autologin_//p' | sort | tr '\n' ' ' | sed 's/ *$//'; }
 
 autologin_writer_exists() { declare -F "write_autologin_${1//-/_}" >/dev/null 2>&1; }
@@ -1729,6 +1865,34 @@ kiosk_write_autologin() {
   write_autologin "$dm" "$KIOSK_USER" "$session"
 }
 
+# A kiosk must never lock itself. GNOME locks a session on idle, and an account
+# created without a password cannot satisfy the lock screen, so the display would
+# sit asking for a password nobody has until someone reboots it. This runs in the
+# session at login and turns locking off for this account only; the app owns the
+# sleep behaviour (its own sleep schedule and screensaver), not the desktop.
+kiosk_write_nolock_autostart() {
+  local dir="/home/$KIOSK_USER/.config/autostart"
+  # The question goes through the machine seam like every other look at the host,
+  # so a fixture can answer it: `command -v` here reads the machine the run is
+  # running on rather than the one it is bringing up, which is green on a CI
+  # runner that happens to have gsettings and false on a fresh install.
+  if [ -z "$(machine command gsettings)" ]; then
+    log "No gsettings on this machine; leaving the screen lock alone"
+    return 0
+  fi
+  run mkdir -p "$dir"
+  write_file "$dir/osl-disable-screen-lock.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=OpenSkyLight: keep the kiosk unlocked
+Comment=A kiosk account has no password to satisfy a lock screen with
+Exec=sh -c 'gsettings set org.gnome.desktop.screensaver lock-enabled false; gsettings set org.gnome.desktop.screensaver idle-activation-enabled false; gsettings set org.gnome.desktop.session idle-delay 0; gsettings set org.gnome.desktop.lockdown disable-lock-screen true'
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+EOF
+  run chown -R "$KIOSK_USER:" "$dir"
+}
+
 # The interface: the kiosk user, the launcher, one supervisor, the autologin
 # entry, and the group that lets the account log in without a password prompt.
 install_kiosk_session() {
@@ -1736,6 +1900,7 @@ install_kiosk_session() {
   kiosk_hand_over_payload
   kiosk_write_launcher
   kiosk_install_supervisor
+  kiosk_write_nolock_autostart
   kiosk_write_autologin
   run groupadd -f autologin
   run warn usermod -aG autologin "$KIOSK_USER"
