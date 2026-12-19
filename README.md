@@ -91,6 +91,28 @@ curl -fsSL …/enable-ssh.sh | sudo -E HUB=you@your-hub bash
 
 The public key it prints has to be authorized on the hub; after that the wall is reachable there as `ssh -p 2222 <user>@127.0.0.1`. `DRY_RUN=1` prints every command instead of running it.
 
+## Working on the wall without standing in front of it
+
+The display runs as the `kiosk` user in a *user* unit, so the account you log in with cannot restart it or install a new AppImage — those need root, and a person at the machine. `scripts/enable-admin.sh` installs one small helper and authorizes that account to run that one file through sudo, with no password:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/cyber-nexus-75/openerskylight/main/scripts/enable-admin.sh | sudo -E bash
+```
+
+Afterwards, from any SSH session on the wall:
+
+```bash
+sudo openskylight-admin status          # running version, payload sha, unit state
+sudo openskylight-admin restart         # restart the display
+sudo openskylight-admin logs 200        # the unit's journal
+sudo openskylight-admin install-latest  # newest release, installed and restarted
+sudo openskylight-admin install /path/to/OpenSkyLight-x.y.z.AppImage
+```
+
+The helper is the whole grant: it writes only `/opt/openskylight/openskylight.AppImage`, only from a file that starts with the ELF magic the launcher checks, and it keeps the `.good` rollback copy in step. It gives no general root shell and does not read the kiosk account's files. Remove it with `sudo rm -f /etc/sudoers.d/openskylight-admin /usr/local/sbin/openskylight-admin`.
+
+`status` is worth preferring over `journalctl` when an update seems not to have landed: it reports the running version *and* the sha of the payload on disk, and a stale running version next to a new payload is the signature of a rollback.
+
 ## Security
 
 The kiosk uses LightDM, SDDM or GDM autologin (physical access = session access) and, unless `--skip-firewall` is passed, opens TCP 8420 for the companion web app to the LAN. See [SECURITY.md](SECURITY.md) for the full threat model and hardening options.
