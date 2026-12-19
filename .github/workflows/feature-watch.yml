@@ -54,10 +54,14 @@ jobs:
           REPO: ${{ github.repository }}
           REPORT: ${{ steps.check.outputs.changed }}
         run: |
+          set -euo pipefail
           ts="$(date -u +%Y-%m-%d)"
           title="New upstream/fork activity needs Linux-variant review ($ts)"
           existing="$(gh issue list --repo "$REPO" --state open --search "in:title Linux-variant review" --json number,title -q length)"
           if [ "$existing" = "0" ]; then
+            gh label create "linux-review" --repo "$REPO" --force \
+              --description "Upstream or fork activity that needs Linux-variant review" \
+              --color "ededed" >/dev/null
             gh issue create --repo "$REPO" --title "$title" --body "$REPORT" --label "linux-review"
           else
             num="$(gh issue list --repo "$REPO" --state open --search "in:title Linux-variant review" --json number -q '.[0].number')"
