@@ -42,6 +42,13 @@ elf_ok() { [ "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 7f454
 sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 kiosk_ctl() { systemctl --user --machine="$KIOSK_USER@.host" "$@"; }
 
+# A download in flight, cleaned up however this script exits. Declared here
+# rather than inside the command: a trap set on a local variable fires after
+# that variable is gone, which is one leaked 160 MB directory per run.
+DOWNLOAD_DIR=''
+cleanup() { [ -n "$DOWNLOAD_DIR" ] && rm -rf "$DOWNLOAD_DIR"; return 0; }
+trap cleanup EXIT
+
 health() {
   curl -fsS --max-time 5 "$HEALTH" 2>/dev/null || printf '{"app":"openskylight","version":"unreachable"}'
 }
@@ -133,12 +140,13 @@ cmd_install_latest() {
     head -1 | sed 's/.*"\(http[^"]*\)"$/\1/')
   [ -n "$url" ] || die 'the newest release has no AppImage asset'
   note "asset:    $(basename "$url")"
-  tmp=$(mktemp -d /var/tmp/openskylight-download.XXXXXX)
-  trap 'rm -rf "$tmp"' EXIT
+  # older runs used a trap on a local, so they left their directory behind
+  rm -rf /var/tmp/openskylight-download.*
+  DOWNLOAD_DIR=$(mktemp -d /var/tmp/openskylight-download.XXXXXX)
   say 'Downloading it'
-  curl -fL --retry 3 --max-time 900 -o "$tmp/update.AppImage" "$url" ||
+  curl -fL --retry 3 --max-time 900 -o "$DOWNLOAD_DIR/update.AppImage" "$url" ||
     die 'the download failed; nothing was changed'
-  cmd_install "$tmp/update.AppImage"
+  cmd_install "$DOWNLOAD_DIR/update.AppImage"
 }
 
 case "${1:-}" in
