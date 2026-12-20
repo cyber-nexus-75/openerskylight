@@ -962,6 +962,19 @@ case_write_crosses_the_seam() {
   assert_not_planned "write${TAB}/usr/local/bin/openskylight-kiosk" 'the plan claimed a write that failed'
 }
 
+case_fatal_stops_inside_an_if_condition() {
+  # The unit write sits in kiosk_install_unit, which kiosk_install_supervisor
+  # invokes as an if condition: set -e is suspended for the whole body, so a dry
+  # run fatal used to be recorded and then logged as success — the plan said
+  # fatal (a stop) and the run went on. fatal dies in both modes now, so the dry
+  # run stops where the real run stops.
+  capture_linux -n --kiosk-url http://127.0.0.1:8420/ --plan-fail "$KIOSK_UNIT"
+  if [ "$rc" -ne 0 ]; then pass; else fail 'a fatal write inside an if condition did not stop the dry run'; fi
+  assert_planned "fail${TAB}fatal${TAB}$KIOSK_UNIT" 'the failing write was not recorded'
+  assert_lacks "Kiosk supervised by systemd user unit" 'the run claimed supervision after a fatal write'
+  assert_lacks "Summary:" 'the run signed off after a fatal write'
+}
+
 case_write_failure_mode() {
   # The error mode is the seam's, so it names the script and the step; a warn
   # write carries on, which is what a policy word at the call buys.
