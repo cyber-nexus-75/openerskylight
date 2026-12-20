@@ -1,5 +1,9 @@
 name: ci
 
+# Least-privilege: these jobs only read the repository.
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
