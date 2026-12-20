@@ -16,23 +16,36 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
 # ── the subject ─────────────────────────────────────────────────────────
-# One suite, one subject. The alternative — running the committed file — is a
+# One suite, two builds. The alternative — running the committed file — is a
 # green run that describes the last commit: nine cases built from src/ and the
 # rest did not. A build that fails stops the run, because every case below is
 # meaningless against a file that does not exist.
+#
+# PUBLISHED is the plain build — the artifact a user downloads, which never
+# carries the fixture machine adapter. PUBLISHED_FIXTURES is the test build
+# (build.sh --fixtures), which does. Cases that ask the Machine run the test
+# build; cases that never ask it — the fact store, the judges, the run and
+# write policies, the summary — run the plain build, so the artifact a user
+# downloads is executed, not only diffed ([ADR-0008](docs/adr/0008-the-suite-tests-two-builds.md)).
 PUBLISHED=""
+PUBLISHED_FIXTURES=""
 
-cleanup_published() { [ -z "$PUBLISHED" ] || rm -rf "$PUBLISHED"; }
+cleanup_published() {
+  [ -z "$PUBLISHED" ] || rm -rf "$PUBLISHED"
+  [ -z "$PUBLISHED_FIXTURES" ] || rm -rf "$PUBLISHED_FIXTURES"
+}
 trap cleanup_published EXIT
 
 build_the_subject() {
   PUBLISHED="$(mktemp -d)"
-  if ! bash build.sh --out "$PUBLISHED" >/dev/null; then
+  PUBLISHED_FIXTURES="$(mktemp -d)"
+  if ! bash build.sh --out "$PUBLISHED" >/dev/null \
+    || ! bash build.sh --fixtures --out "$PUBLISHED_FIXTURES" >/dev/null; then
     printf 'the build failed, so there is nothing to test\n' >&2
     exit 1
   fi
   # Exported, so a case that runs `bash -c 'source ...'` can name the same file.
-  export PUBLISHED
+  export PUBLISHED PUBLISHED_FIXTURES
 }
 
 # Every invocation whose whole plan is pinned, one line each — name, port, args.
@@ -73,10 +86,12 @@ capture() {
   rm -rf "$root"
 }
 
-capture_linux() { capture bash "$PUBLISHED/setup-linux.sh" "$@"; }
+# Cases that ask the Machine run the test build, which carries the fixture
+# adapter; the plain build would refuse MACHINE_ROOT at start-up.
+capture_linux() { capture bash "$PUBLISHED_FIXTURES/setup-linux.sh" "$@"; }
 capture_arch() {
   MACHINE_SHAPE="${MACHINE_SHAPE:+$MACHINE_SHAPE }shape_arch"
-  capture bash "$PUBLISHED/setup-cachyos.sh" "$@"
+  capture bash "$PUBLISHED_FIXTURES/setup-cachyos.sh" "$@"
 }
 
 # Run a port in the same shell as the case, so the run's record stream can be
@@ -98,7 +113,7 @@ in_process() {
     shift
     main "$@"
     while IFS= read -r line; do printf "record\t%s\n" "$line"; done < "$RUN_RECORD_FILE"
-  ' _ "$PUBLISHED/$script" "$@" 2>&1)" || rc=$?
+  ' _ "$PUBLISHED_FIXTURES/$script" "$@" 2>&1)" || rc=$?
   rm -rf "$root"
 }
 
@@ -414,6 +429,49 @@ case_the_published_scripts_are_current() {
   fi
 }
 
+# The plain build — the artifact a user downloads — never carries the fixture
+# adapter, so a run that inherits MACHINE_ROOT stops at start-up naming the
+# adapter, instead of reading a fixture machine while its side effects land on
+# the real one. This is the guard the old comment only asserted.
+case_plain_build_refuses_the_fixture_machine() {
+  capture bash "$PUBLISHED/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  assert_died "unknown machine adapter 'fixture'" \
+    'the plain build accepted a fixture machine'
+  assert_not_planned "check${TAB}" 'the run planned before the adapter guard fired'
+}
+
+# The dispatch builds a command name from the environment, so the name is
+# proved at start-up: a bogus adapter is named, with what the build carries,
+# instead of failing at the first Probe with "command not found".
+case_machine_adapter_name_is_proved() {
+  capture env MACHINE_ADAPTER=bogus bash "$PUBLISHED_FIXTURES/setup-linux.sh" \
+    -n --kiosk-url http://127.0.0.1:8420/
+  assert_died "unknown machine adapter 'bogus'" 'a bogus adapter was not named at start-up'
+  assert_contains "this build carries:" 'the refusal did not say what the build carries'
+  assert_contains "machine_real" 'the refusal did not list the real adapter'
+}
+
+# The test build is the published artifact plus the fixture adapter and nothing
+# else: strip the marked block and the two builds are the same bytes. CI runs
+# the suite, so this check runs on every push ([ADR-0008](docs/adr/0008-the-suite-tests-two-builds.md)).
+case_test_build_differs_only_by_the_fixture_adapter() {
+  local name problem=""
+  for name in setup-linux.sh setup-cachyos.sh; do
+    grep -q 'fixture adapter (test builds only)' "$PUBLISHED_FIXTURES/$name" \
+      || problem="$problem $name:no-fixture-adapter"
+    grep -q 'fixture adapter (test builds only)' "$PUBLISHED/$name" \
+      && problem="$problem $name:plain-build-carries-fixture"
+    sed '/# ── fixture adapter (test builds only) ──/,/# ── end fixture adapter ──/d' \
+      "$PUBLISHED_FIXTURES/$name" | cmp -s - "$PUBLISHED/$name" \
+      || problem="$problem $name:differs-by-more-than-the-adapter"
+  done
+  if [ -z "$problem" ]; then
+    pass
+  else
+    fail "the two builds differ by more than the fixture adapter:$problem"
+  fi
+}
+
 # wall.json is the one home for the wall's layout: change a declaration in a
 # tree copy and the build, and every plan it produces, follows it.
 case_wall_json_drives_the_build() {
@@ -421,7 +479,7 @@ case_wall_json_drives_the_build() {
   tmp="$(mktemp -d)"
   copy_tree "$tmp"
   sed -i 's|"install_dir": "/opt/openskylight"|"install_dir": "/srv/wall"|' "$tmp/wall.json"
-  bash build.sh --tree "$tmp" >/dev/null
+  bash build.sh --tree "$tmp" --fixtures >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
   rm -rf "$tmp"
   assert_ok
@@ -832,7 +890,7 @@ case_incomplete_adapter() {
   copy_tree "$tmp"
   # Drop one procedure and one declaration from the Debian adapter.
   sed -i '/^adapter_install_surface_kernel() {/,/^}/d; /^ADAPTER_SUPPORTED_IDS=/d' "$tmp/src/adapter-debian.sh"
-  bash build.sh --tree "$tmp" >/dev/null
+  bash build.sh --tree "$tmp" --fixtures >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "adapter_install_surface_kernel" 'an incomplete adapter did not stop the run'
@@ -847,7 +905,7 @@ case_empty_install_command() {
   tmp="$(mktemp -d)"
   copy_tree "$tmp"
   sed -i 's/^ADAPTER_INSTALL_COMMAND=(.*)$/ADAPTER_INSTALL_COMMAND=()/' "$tmp/src/adapter-debian.sh"
-  bash build.sh --tree "$tmp" >/dev/null
+  bash build.sh --tree "$tmp" --fixtures >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "ADAPTER_INSTALL_COMMAND" 'an empty install command was accepted'
@@ -859,7 +917,7 @@ case_check_table_guard() {
   tmp="$(mktemp -d)"
   copy_tree "$tmp"
   sed -i 's/^judge_curl() {/judge_curl_gone() {/' "$tmp/src/flow.sh"
-  bash build.sh --tree "$tmp" >/dev/null
+  bash build.sh --tree "$tmp" --fixtures >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "judge_curl" 'a check with no judge was accepted'
@@ -874,7 +932,7 @@ case_probe_table_guard() {
   tmp="$(mktemp -d)"
   copy_tree "$tmp"
   sed -i 's/^probe_firewall() {/probe_firewall_gone() {/' "$tmp/src/flow.sh"
-  bash build.sh --tree "$tmp" >/dev/null
+  bash build.sh --tree "$tmp" --fixtures >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "probe_firewall" 'a row with no Probe was accepted'
@@ -887,7 +945,7 @@ case_gate_reaches_the_probe() {
   # record prints: a gated-off Probe leaves its Facts undiscovered, where it used
   # to record a `skipped` state that no judge reported.
   capture bash -c '
-    source "$PUBLISHED/setup-linux.sh"
+    source "$PUBLISHED_FIXTURES/setup-linux.sh"
     KIOSK_URL=http://127.0.0.1:8420/
     probe_all
     printf "browser-payload=[%s]\n" "$(fact payload)"
@@ -897,7 +955,7 @@ case_gate_reaches_the_probe() {
   assert_contains 'browser-payload=[]' 'browser mode asked about an AppImage payload it never installs'
   assert_contains 'browser-kiosk=[reachable]' 'browser mode did not ask about the kiosk URL it was given'
   capture bash -c '
-    source "$PUBLISHED/setup-linux.sh"
+    source "$PUBLISHED_FIXTURES/setup-linux.sh"
     APPIMAGE_URL=https://example.com/OpenSkyLight-1.0.0.AppImage
     probe_all
     printf "appimage-payload=[%s]\n" "$(fact payload)"
@@ -940,7 +998,7 @@ case_step_table_guard() {
   tmp="$(mktemp -d)"
   copy_tree "$tmp"
   sed -i 's/\[kernel\]=run_kernel_step /[kernel]=run_kernel_step_gone /' "$tmp/src/flow.sh"
-  bash build.sh --tree "$tmp" >/dev/null
+  bash build.sh --tree "$tmp" --fixtures >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "run_kernel_step_gone" 'a step row with no procedure was accepted'
@@ -1147,7 +1205,7 @@ case_check_row_needs_every_column() {
   tmp="$(mktemp -d)"
   copy_tree "$tmp"
   sed -i 's/^check_row firewall local firewall firewall - -/check_row firewall local firewall/' "$tmp/src/flow.sh"
-  bash build.sh --tree "$tmp" >/dev/null
+  bash build.sh --tree "$tmp" --fixtures >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "check_row needs label, dry policy, gate, records, reads and remedy" \
@@ -1173,7 +1231,7 @@ case_a_row_may_only_read_above_itself() {
   tmp="$(mktemp -d)"
   copy_tree "$tmp"
   sed -i 's/^check_row curl local - curl - /check_row curl local - curl payload_url /' "$tmp/src/flow.sh"
-  bash build.sh --tree "$tmp" >/dev/null
+  bash build.sh --tree "$tmp" --fixtures >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "CHECK_READS[curl] reads 'payload_url', recorded by no row above it" \
@@ -1188,7 +1246,7 @@ case_step_needs_proven_before_the_run() {
   tmp="$(mktemp -d)"
   copy_tree "$tmp"
   sed -i 's/\[mok\]=kernel/[mok]=kernl/' "$tmp/src/flow.sh"
-  bash build.sh --tree "$tmp" >/dev/null
+  bash build.sh --tree "$tmp" --fixtures >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "STEP_NEEDS[mok]='kernl' (not a step above mok)" \
@@ -1201,7 +1259,7 @@ case_step_needs_only_above() {
   tmp="$(mktemp -d)"
   copy_tree "$tmp"
   sed -i 's/\[mok\]=kernel/[mok]=payload/' "$tmp/src/flow.sh"
-  bash build.sh --tree "$tmp" >/dev/null
+  bash build.sh --tree "$tmp" --fixtures >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "STEP_NEEDS[mok]='payload' (not a step above mok)" \
@@ -1213,7 +1271,7 @@ case_step_needs_key_is_a_step() {
   tmp="$(mktemp -d)"
   copy_tree "$tmp"
   sed -i 's/\[mok\]=kernel/[mokk]=kernel/' "$tmp/src/flow.sh"
-  bash build.sh --tree "$tmp" >/dev/null
+  bash build.sh --tree "$tmp" --fixtures >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "STEP_NEEDS[mokk] (not a step)" \
@@ -1227,7 +1285,7 @@ case_verdict_vocabulary() {
   tmp="$(mktemp -d)"
   copy_tree "$tmp"
   sed -i 's/^    verdict ok "\$bin"$/    verdict OK "$bin"/' "$tmp/src/flow.sh"
-  bash build.sh --tree "$tmp" >/dev/null
+  bash build.sh --tree "$tmp" --fixtures >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
   assert_died "unknown verdict 'OK'" 'a judge printed a status the report does not know'
@@ -1241,7 +1299,7 @@ case_a_failure_needs_a_remedy() {
   tmp="$(mktemp -d)"
   copy_tree "$tmp"
   sed -i 's/^    verdict ok "\$fw"$/    verdict fail "firewall broke"/' "$tmp/src/flow.sh"
-  bash build.sh --tree "$tmp" >/dev/null
+  bash build.sh --tree "$tmp" --fixtures >/dev/null
   # a firewall the run would open, so the Check has a verdict to fail
   MACHINE_SHAPE=shape_ufw capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
   rm -rf "$tmp"
