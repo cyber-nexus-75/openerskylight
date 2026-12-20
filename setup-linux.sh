@@ -1,5 +1,17 @@
 #!/usr/bin/env bash
-# Generated from src/adapter-debian.sh src/flow.sh src/kiosk.sh by build.sh. Edit those files, not this one.
+# Generated from src/adapter-debian.sh, src/flow.sh, src/kiosk.sh and wall.json by build.sh. Edit those files, not this one.
+WALL_INSTALL_DIR='/opt/openskylight'
+WALL_PAYLOAD_FILE='openskylight.AppImage'
+WALL_UNIT='openskylight-kiosk.service'
+WALL_LAUNCHER='/usr/local/bin/openskylight-kiosk'
+WALL_KIOSK_USER='kiosk'
+WALL_APP_REPO='cyber-nexus-75/OpenSkyLight'
+WALL_COMPANION_PORT=8420
+WALL_HEALTH_PORT=8421
+WALL_ELF_MAGIC='7f454c46'
+WALL_ROLLBACK_SUFFIX='.good'
+WALL_SWAP_STAGING_SUFFIX='.new'
+WALL_INTEGRATIONS_FILE='/etc/openskylight/integrations.env'
 
 # OpenSkyLight Linux kiosk bring-up for Microsoft Surface devices on Debian/Ubuntu.
 #
@@ -100,9 +112,12 @@ ADAPTER_CONTRACT_FUNCTIONS="adapter_add_surface_repo adapter_install_surface_ker
 SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
 SURFACE_KEY_URL="https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc"
 MOK_PACKAGE="linux-surface-secureboot-mok"
-INSTALL_DIR="/opt/openskylight"
-DEFAULT_KIOSK_USER="kiosk"
-DEFAULT_APPIMAGE_REPO="cyber-nexus-75/OpenSkyLight"
+# The wall's layout is declared once, in wall.json, and inlined into every
+# published script by build.sh as WALL_* variables; these names are the flow's
+# own vocabulary for the same facts, so no reader depends on the emission.
+INSTALL_DIR="$WALL_INSTALL_DIR"
+DEFAULT_KIOSK_USER="$WALL_KIOSK_USER"
+DEFAULT_APPIMAGE_REPO="$WALL_APP_REPO"
 # Overridable so a case can point the release lookup at an endpoint it controls
 # instead of depending on the state of a real repository.
 GITHUB_API="${GITHUB_API:-https://api.github.com}"
@@ -110,7 +125,7 @@ GITHUB_API="${GITHUB_API:-https://api.github.com}"
 # reads to find its next version. A release that publishes the asset without it
 # installs a kiosk that cannot update itself.
 UPDATE_METADATA_ASSET="latest-linux.yml"
-COMPANION_PORT=8420
+COMPANION_PORT="$WALL_COMPANION_PORT"
 # Display managers a machine can plausibly run. greetd is deliberately absent:
 # it is Wayland-first, and its binary's presence does not imply an X11 session
 # this kiosk can autologin into.
@@ -169,8 +184,11 @@ require_fact() {
 #   listening <port>         something listens on that TCP port
 #   tcp-reachable <host> <port>  the host answers on that TCP port
 #
-# MACHINE_ROOT points the run at a fixture machine instead; the suite is its only
-# caller.
+# MACHINE_ROOT points the run at a fixture machine instead. The fixture adapter
+# lives in src/machine-fixture.sh, which build.sh emits only into test builds
+# (--fixtures): the published artifact never carries it, and require_machine_adapter
+# refuses the name in a build that does not, so the suite is its only caller by
+# construction rather than by comment.
 MACHINE_ADAPTER="${MACHINE_ADAPTER:-${MACHINE_ROOT:+fixture}}"
 MACHINE_ADAPTER="${MACHINE_ADAPTER:-real}"
 
@@ -207,40 +225,6 @@ machine_real() {
     hostname) hostname 2>/dev/null || true ;;
     listening) ss -ltn 2>/dev/null | grep "LISTEN.*:$1 " >/dev/null ;;
     tcp-reachable) tcp_reachable "$1" "$2" ;;
-    *) die "unknown machine question '$question'" ;;
-  esac
-}
-
-# The fixture machine: the same questions answered from one directory, so the
-# suite assembles a machine in one place. Files sit at their real paths under
-# MACHINE_ROOT, except the questions a tree cannot express — which command
-# exists (bin/), what the filesystem reports (df), which hosts answer (network,
-# one URL or host:port per line), the firewall's state (firewall, one state word),
-# what listens (listening, one port per line), the machine's names (hostname,
-# addresses) and an account's home (users/<name> exists, answered /home/<name>) —
-# and a fetched URL's body (http/, named after the URL).
-machine_fixture() {
-  local question="$1" root="${MACHINE_ROOT:-}" path
-  shift
-  [ -n "$root" ] || die "a fixture machine needs MACHINE_ROOT: the directory to read the machine from"
-  root="${root%/}"
-  case "$question" in
-    read) cat "$root$1" 2>/dev/null || true ;;
-    exists) [ -e "$root$1" ] ;;
-    list) for path in "$root$1"/$2; do [ -e "$path" ] && basename "$path"; done; return 0 ;;
-    link) [ -L "$root$1" ] && readlink "$root$1" || true ;;
-    byte) od -An -tu1 -j"$2" -N1 "$root$1" 2>/dev/null | tr -d '[:space:]' || true ;;
-    command) [ -x "$root/bin/$1" ] && printf '%s' "$1" || true ;;
-    free-mb) awk -v want="$1" '$1 == want {print $2}' "$root/df" 2>/dev/null || true ;;
-    user) [ -e "$root/users/$1" ] ;;
-    fetch) cat "$root/http/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')" 2>/dev/null || true ;;
-    reachable) awk -v want="$1" '$1 == want {found = 1} END {exit !found}' "$root/network" 2>/dev/null ;;
-    home) [ -e "$root/users/$1" ] && printf '/home/%s\n' "$1" || true ;;
-    firewall) if [ -f "$root/firewall" ]; then cat "$root/firewall"; else printf 'none\n'; fi ;;
-    addresses) cat "$root/addresses" 2>/dev/null || true ;;
-    hostname) cat "$root/hostname" 2>/dev/null || true ;;
-    listening) grep -x "$1" "$root/listening" >/dev/null 2>&1 ;;
-    tcp-reachable) grep -x "$1:$2" "$root/network" >/dev/null 2>&1 ;;
     *) die "unknown machine question '$question'" ;;
   esac
 }
@@ -485,11 +469,13 @@ step_for_flag() {
   done
 }
 
-# A row with no procedure, no skip line, a state that is not declared or a flag
-# with no help text would make main log nothing or fail at the last moment, so
-# the table proves itself before the run starts, as the check table does.
+# A row with no procedure, no skip line, a state that is not declared, a flag
+# with no help text, or a need that names no step above it would make main log
+# nothing or fail at the last moment — a need is first read when main reaches
+# the step, after the steps above have already run — so the table proves
+# itself before the run starts, as the check table does.
 require_step_table() {
-  local step state missing=""
+  local step state needs missing="" seen=""
   for step in $STEP_ORDER; do
     declare -F "${STEP_RUN[$step]:-}" >/dev/null 2>&1 \
       || missing="$missing STEP_RUN[$step]=${STEP_RUN[$step]:-}"
@@ -498,6 +484,23 @@ require_step_table() {
     [ -z "$state" ] || declare -p "$state" >/dev/null 2>&1 || missing="$missing $state"
     [ -z "${STEP_FLAG[$step]:-}" ] || [ -n "${STEP_USAGE[$step]:-}" ] \
       || missing="$missing STEP_USAGE[$step]"
+    # A step may only need a step above it: main runs the table in this order.
+    needs="${STEP_NEEDS[$step]:-}"
+    if [ -n "$needs" ]; then
+      case " $seen " in
+        *" $needs "*) : ;;
+        *) missing="$missing STEP_NEEDS[$step]='$needs' (not a step above $step)" ;;
+      esac
+    fi
+    seen="${seen:+$seen }$step"
+  done
+  # The reverse direction: a need declared for a step the table does not run is
+  # never read, and the step it meant to gate runs ungated.
+  for step in "${!STEP_NEEDS[@]}"; do
+    case " $STEP_ORDER " in
+      *" $step "*) : ;;
+      *) missing="$missing STEP_NEEDS[$step] (not a step)" ;;
+    esac
   done
   [ -z "$missing" ] || die "the step table is incomplete; missing:$missing"
 }
@@ -588,6 +591,23 @@ require_adapter_contract() {
   # words in it would plan a step that installs nothing.
   [ -n "${ADAPTER_INSTALL_COMMAND[*]:-}" ] \
     || die "ADAPTER_INSTALL_COMMAND is empty; this port declares no way to install a package"
+}
+
+# The machine seam dispatches on a name built from the environment
+# ("machine_$MACHINE_ADAPTER"), so the name is proved before the first question
+# is asked — the same declare -F idiom the port's contract uses. An adapter this
+# build does not carry refuses the run here, naming itself and listing what the
+# build does carry, instead of failing at the first Probe with "command not
+# found". In particular the fixture adapter exists only in test builds
+# (build.sh --fixtures): a published script that inherits MACHINE_ROOT — a root
+# run on the wall, say — stops here rather than reading a fixture machine while
+# its side effects land on the real one.
+require_machine_adapter() {
+  local name="machine_$MACHINE_ADAPTER" carried
+  if ! declare -F "$name" >/dev/null 2>&1; then
+    carried="$(compgen -A function | grep '^machine_' | grep -v '^machine$' | tr '\n' ' ')"
+    die "unknown machine adapter '$MACHINE_ADAPTER'; this build carries: ${carried% }"
+  fi
 }
 
 # Security: APPIMAGE_URL/KIOSK_URL/APPIMAGE_REPO/KIOSK_USER are interpolated
@@ -691,7 +711,9 @@ skip() {
 # A side effect, and what happens when it fails. Every step crosses this seam,
 # either as argv (here) or as content on stdin (step_write below), so the failure
 # rule is one word at the call rather than a `|| log` at each of fifty of them:
-#   fatal     the run stops (the default: the bring-up cannot do without it)
+#   fatal     the run stops (the default: the bring-up cannot do without it),
+#             in both modes: a dry run dies where a real run dies, so an `if`
+#             condition around a step catches only warn and fallback returns
 #   warn      log it and carry on (nice-to-have, e.g. camera firmware)
 #   fallback  report the failure to the caller, which has an alternative
 # A dry run cannot fail a step on its own, so --plan-fail <word> fails any step
@@ -711,11 +733,14 @@ run() {
   if [ "$DRY_RUN" -eq 1 ]; then
     if plan_fails "$@"; then
       plan fail "$policy" "$@"
-      if [ "$policy" = "warn" ]; then
-        log "  warning: $* would fail (continuing)"
-        return 0
-      fi
-      return 1
+      case "$policy" in
+        warn)
+          log "  warning: $* would fail (continuing)"
+          return 0
+          ;;
+        fatal) die "step would fail: $*" ;;
+        *) return 1 ;;
+      esac
     fi
     plan exec "$@"
     return 0
@@ -797,11 +822,14 @@ step_write() {
   if [ "$DRY_RUN" -eq 1 ]; then
     if plan_fails "$dest"; then
       plan fail "$policy" "$dest"
-      if [ "$policy" = "warn" ]; then
-        log "  warning: $verb $dest would fail (continuing)"
-        return 0
-      fi
-      return 1
+      case "$policy" in
+        warn)
+          log "  warning: $verb $dest would fail (continuing)"
+          return 0
+          ;;
+        fatal) die "step would fail: $verb $dest" ;;
+        *) return 1 ;;
+      esac
     fi
     plan "$verb" "$dest"
     sed 's/^/    /'
@@ -1508,7 +1536,7 @@ install_appimage_runtime() {
 # no asset has nothing to fetch: it says so by name, and plans no download,
 # rather than inventing a URL the check record never reported.
 install_appimage() {
-  local url tmp
+  local url tmp payload
   url="$(fact payload_url)"
   if [ -z "$url" ]; then
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -1530,11 +1558,20 @@ install_appimage() {
   # busy executable fails with ETXTBSY (curl: (23) client returned ERROR on
   # write) — which is what a second run used to hit. A rename swaps the directory
   # entry, so the running instance keeps the old inode and the next start, or the
-  # next boot, gets the new one.
-  tmp="$INSTALL_DIR/.openskylight.AppImage.download"
+  # next boot, gets the new one. The staging name is the one wall.json declares,
+  # so the flow, the admin helper and the app's own updater stage the same way.
+  payload="$INSTALL_DIR/$WALL_PAYLOAD_FILE"
+  tmp="$payload$WALL_SWAP_STAGING_SUFFIX"
   run curl -fsSL "$url" -o "$tmp"
   run chmod 755 "$tmp"
-  run mv -f "$tmp" "$INSTALL_DIR/openskylight.AppImage"
+  run mv -f "$tmp" "$payload"
+  # The rollback copy the launcher restores from when a payload turns out not to
+  # be an AppImage: refreshed to the build just installed, so a later bad install
+  # cannot resurrect this build's predecessor. The stamp's values only the
+  # target knows (size, mtime), so they resolve there, not in the plan.
+  run cp -f "$payload" "$payload$WALL_ROLLBACK_SUFFIX"
+  run sh -c 'printf "%s %s" "$(stat -c %s "$1")" "$(stat -c %Y "$1")" > "$2"' \
+    _ "$payload" "$payload$WALL_ROLLBACK_SUFFIX.stamp"
 }
 
 # Ordered preference again, and the install is the same shape on both ports
@@ -1639,6 +1676,7 @@ main() {
   local step
   parse_args "$@"
   require_adapter_contract
+  require_machine_adapter
   require_check_table
   require_step_table
   preflight
@@ -1670,7 +1708,7 @@ main() {
 # the run would not produce: a step that cannot be described is skipped by name,
 # and a step whose value only the target machine can know resolves it there.
 
-KIOSK_LAUNCHER="/usr/local/bin/openskylight-kiosk"
+KIOSK_LAUNCHER="$WALL_LAUNCHER"
 
 # The command the launcher runs. The browser is resolved on the target when the
 # kiosk starts, not guessed here: a dry run on a laptop has no chromium, and the
@@ -1681,8 +1719,35 @@ kiosk_exec_line() {
     printf '[ -n "$chromium" ] || exit 1\n'
     printf 'exec "$chromium" --kiosk --noerrdialogs --disable-infobars --disable-session-crashed-bubble --touch-events=enabled --autoplay-policy=no-user-gesture-required %s' "$KIOSK_URL"
   else
-    printf 'exec %s/openskylight.AppImage --kiosk' "$INSTALL_DIR"
+    kiosk_payload_exec_lines
   fi
+}
+
+# The AppImage branch of the launcher, and the rollback the wall's comments have
+# always described: a payload that is not an AppImage — a .deb an update handed
+# over, a half-written download — is never exec'd. The launcher says so in the
+# journal ("not an AppImage", the line openskylight-admin status tells the
+# operator to grep), restores the rollback copy the payload step and the admin
+# helper keep in step, and exits non-zero when there is no valid copy. The ELF
+# magic is wall.json's declaration, the same one the admin helper's elf_ok
+# compares, so the two tests cannot drift apart.
+kiosk_payload_exec_lines() {
+  local payload="$INSTALL_DIR/$WALL_PAYLOAD_FILE"
+  printf 'payload="%s"\n' "$payload"
+  printf 'rollback="%s"\n' "$payload$WALL_ROLLBACK_SUFFIX"
+  printf 'elf_magic="%s"\n' "$WALL_ELF_MAGIC"
+  cat <<'LAUNCHER'
+elf() { [ "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "$elf_magic" ]; }
+if ! elf "$payload"; then
+  echo "not an AppImage: $payload; restoring the rollback copy" >&2
+  payload="$rollback"
+  if ! elf "$payload"; then
+    echo "not an AppImage: $payload; no rollback copy to restore" >&2
+    exit 1
+  fi
+fi
+exec "$payload" --kiosk
+LAUNCHER
 }
 
 kiosk_ensure_user() {
@@ -1762,7 +1827,7 @@ kiosk_hand_over_payload() {
 kiosk_install_unit() {
   local unit_dir="/home/$KIOSK_USER/.config/systemd/user"
   run mkdir -p "$unit_dir"
-  write_file "$unit_dir/openskylight-kiosk.service" <<EOF
+  write_file "$unit_dir/$WALL_UNIT" <<EOF
 [Unit]
 Description=OpenSkyLight Kiosk
 After=graphical-session.target
@@ -1789,8 +1854,8 @@ EOF
   # after a failed enable would be a second supervisor beside the autostart
   # entry, so it goes with the failure.
   if ! run fallback loginctl enable-linger "$KIOSK_USER" \
-    || ! run fallback systemctl --user --machine="$KIOSK_USER@.host" enable openskylight-kiosk.service; then
-    run rm -f "$unit_dir/openskylight-kiosk.service"
+    || ! run fallback systemctl --user --machine="$KIOSK_USER@.host" enable "$WALL_UNIT"; then
+    run rm -f "$unit_dir/$WALL_UNIT"
     return 1
   fi
 }
@@ -1811,7 +1876,7 @@ EOF
 
 kiosk_install_supervisor() {
   if kiosk_install_unit; then
-    log "Kiosk supervised by systemd user unit openskylight-kiosk.service (Restart=always)"
+    log "Kiosk supervised by systemd user unit $WALL_UNIT (Restart=always)"
   else
     log "Systemd user unit could not be enabled; falling back to XDG autostart for '$KIOSK_USER'"
     kiosk_install_autostart

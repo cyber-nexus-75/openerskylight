@@ -1,0 +1,14 @@
+{
+  "install_dir": "/opt/openskylight",
+  "payload_file": "openskylight.AppImage",
+  "unit": "openskylight-kiosk.service",
+  "launcher": "/usr/local/bin/openskylight-kiosk",
+  "kiosk_user": "kiosk",
+  "app_repo": "cyber-nexus-75/OpenSkyLight",
+  "companion_port": 8420,
+  "health_port": 8421,
+  "elf_magic": "7f454c46",
+  "rollback_suffix": ".good",
+  "swap_staging_suffix": ".new",
+  "integrations_file": "/etc/openskylight/integrations.env"
+}

@@ -23,9 +23,11 @@ plan	exec	apt-get	update	-qq
 plan	exec	env	DEBIAN_FRONTEND=noninteractive	apt-get	install	-y	linux-image-surface	linux-headers-surface	libwacom-surface	iptsd
 plan	exec	env	DEBIAN_FRONTEND=noninteractive	apt-get	install	-y	libfuse2
 plan	exec	mkdir	-p	/opt/openskylight
-plan	exec	curl	-fsSL	https://example.com/OpenSkyLight-1.0.0.AppImage	-o	/opt/openskylight/.openskylight.AppImage.download
-plan	exec	chmod	755	/opt/openskylight/.openskylight.AppImage.download
-plan	exec	mv	-f	/opt/openskylight/.openskylight.AppImage.download	/opt/openskylight/openskylight.AppImage
+plan	exec	curl	-fsSL	https://example.com/OpenSkyLight-1.0.0.AppImage	-o	/opt/openskylight/openskylight.AppImage.new
+plan	exec	chmod	755	/opt/openskylight/openskylight.AppImage.new
+plan	exec	mv	-f	/opt/openskylight/openskylight.AppImage.new	/opt/openskylight/openskylight.AppImage
+plan	exec	cp	-f	/opt/openskylight/openskylight.AppImage	/opt/openskylight/openskylight.AppImage.good
+plan	exec	sh	-c	printf "%s %s" "$(stat -c %s "$1")" "$(stat -c %Y "$1")" > "$2"	_	/opt/openskylight/openskylight.AppImage	/opt/openskylight/openskylight.AppImage.good.stamp
 plan	skip	the browser kiosk (AppImage mode)
 plan	exec	useradd	-m	-s	/bin/bash	kiosk
 plan	exec	usermod	-aG	video,audio,input	kiosk

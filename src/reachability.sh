@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # ── Reachability ─────────────────────────────────────────────────────────
 # Making the wall reachable over SSH (GLOSSARY: Reachability, Tunnel): a one-run,
-# idempotent procedure a human performs, not a step of the bring-up (ADR-0008).
+# idempotent procedure a human performs, not a step of the bring-up (ADR-0009).
 # Seam-only by decision — every host read is a Machine question, every side
 # effect crosses run/step_write with a policy word, and the Plan records are the
 # review surface the suite pins. No Check table, no Fact store, no step table:
@@ -32,7 +32,7 @@ parse_reachability_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --dry-run|-n) DRY_RUN=1 ;;
-      --plan-fail) PLAN_FAIL_WORDS="$2"; shift ;;
+      --plan-fail) PLAN_FAIL_WORDS="${PLAN_FAIL_WORDS:+$PLAN_FAIL_WORDS }$2"; shift ;;
       -h|--help) reachability_usage; exit 0 ;;
       *) die "unknown argument $1 (try --help)" ;;
     esac
@@ -204,6 +204,11 @@ reachability_summary() {
 reachability_main() {
   parse_reachability_args "$@"
   [ -n "${AGENT_KEY:-}" ] || die "AGENT_KEY is required: pass the public key to authorize, e.g. AGENT_KEY='ssh-ed25519 …' sudo -E ./$SCRIPT_NAME"
+  # The seam dispatches on a name built from the environment, so the adapter is
+  # proved before the first question — the same guard the Flow's main runs. A
+  # published build that inherits MACHINE_ROOT stops here rather than reading a
+  # fixture machine while its side effects land on the real one.
+  require_machine_adapter
   require_root
   reachability_account
   reachability_ssh_server

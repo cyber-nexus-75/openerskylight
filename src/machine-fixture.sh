@@ -1,0 +1,41 @@
+# shellcheck shell=bash
+# The fixture machine: the same questions answered from one directory, so the
+# suite assembles a machine in one place. Files sit at their real paths under
+# MACHINE_ROOT, except the questions a tree cannot express — which command
+# exists (bin/), what the filesystem reports (df), which hosts answer (network,
+# one URL or host:port per line), the firewall's state (firewall, one state word),
+# what listens (listening, one port per line), the machine's names (hostname,
+# addresses) and an account's home (users/<name> exists, answered /home/<name>) —
+# and a fetched URL's body (http/, named after the URL).
+#
+# This module is emitted only into test builds (build.sh --fixtures), between
+# markers the suite's diff case strips: the published artifact a user downloads
+# never carries it, and require_machine_adapter refuses the fixture name in a
+# build that does not carry it, so a run that inherits MACHINE_ROOT stops at
+# start-up instead of reading a fixture while its side effects land on the real
+# machine.
+machine_fixture() {
+  local question="$1" root="${MACHINE_ROOT:-}" path
+  shift
+  [ -n "$root" ] || die "a fixture machine needs MACHINE_ROOT: the directory to read the machine from"
+  root="${root%/}"
+  case "$question" in
+    read) cat "$root$1" 2>/dev/null || true ;;
+    exists) [ -e "$root$1" ] ;;
+    list) for path in "$root$1"/$2; do [ -e "$path" ] && basename "$path"; done; return 0 ;;
+    link) [ -L "$root$1" ] && readlink "$root$1" || true ;;
+    byte) od -An -tu1 -j"$2" -N1 "$root$1" 2>/dev/null | tr -d '[:space:]' || true ;;
+    command) [ -x "$root/bin/$1" ] && printf '%s' "$1" || true ;;
+    free-mb) awk -v want="$1" '$1 == want {print $2}' "$root/df" 2>/dev/null || true ;;
+    user) [ -e "$root/users/$1" ] ;;
+    fetch) cat "$root/http/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')" 2>/dev/null || true ;;
+    reachable) awk -v want="$1" '$1 == want {found = 1} END {exit !found}' "$root/network" 2>/dev/null ;;
+    home) [ -e "$root/users/$1" ] && printf '/home/%s\n' "$1" || true ;;
+    firewall) if [ -f "$root/firewall" ]; then cat "$root/firewall"; else printf 'none\n'; fi ;;
+    addresses) cat "$root/addresses" 2>/dev/null || true ;;
+    hostname) cat "$root/hostname" 2>/dev/null || true ;;
+    listening) grep -x "$1" "$root/listening" >/dev/null 2>&1 ;;
+    tcp-reachable) grep -x "$1:$2" "$root/network" >/dev/null 2>&1 ;;
+    *) die "unknown machine question '$question'" ;;
+  esac
+}
