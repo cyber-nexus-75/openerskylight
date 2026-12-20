@@ -113,6 +113,21 @@ The helper is the whole grant: it writes only `/opt/openskylight/openskylight.Ap
 
 `status` is worth preferring over `journalctl` when an update seems not to have landed: it reports the running version *and* the sha of the payload on disk, and a stale running version next to a new payload is the signature of a rollback.
 
+## Is the wall up? A health endpoint for the monitor
+
+The app answers `/api/health` on 8420 only while it runs — a wall that is off or crash-looping answers nothing, which is exactly when a monitor needs an answer. `scripts/enable-health.sh` installs a small read-only status server that stays up independently:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/cyber-nexus-75/openerskylight/main/scripts/enable-health.sh | sudo -E bash
+```
+
+It runs as the `kiosk` user in its own user unit, kept up at boot through linger, so it does not depend on the display session, and answers on TCP 8421 (opened in whichever firewall is active, like 8420):
+
+- `GET /health` — JSON facts plus a status code a monitor can alert on: **200 only when the display unit is active and its process is alive**, 503 otherwise, with the facts that explain why (`down`, `degraded` — a restart window `Restart=always` is carrying — or `unknown`). The JSON carries the unit state and restart count, the payload's sha256, size and ELF header, uptime, time sync, and the app's own health when it answers. A browser-mode wall reports `"present": false` for the payload; that is normal, not a failure.
+- `GET /` — one line pointing at `/health`; any other path 404s; POST is refused with 405. Read-only, no authentication, no secrets.
+
+Point Uptime Kuma at `http://<wall-ip>:8421/health` — it alerts on any non-200 — or have Nestwatch poll the same URL. The payload sha is recomputed only when the file changes (size or mtime), so a once-a-minute poll costs no disk I/O. Re-running the installer changes nothing (it checks before it writes); `DRY_RUN=1` prints every privileged command, `HEALTH_SRC=./openskylight-health` installs a local copy, `HEALTH_PORT` changes the port.
+
 ## Security
 
 The kiosk uses LightDM, SDDM or GDM autologin (physical access = session access) and, unless `--skip-firewall` is passed, opens TCP 8420 for the companion web app to the LAN. See [SECURITY.md](SECURITY.md) for the full threat model and hardening options.

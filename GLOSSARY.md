@@ -106,3 +106,14 @@ The autologin session the display manager starts for the kiosk user, and the
 process it supervises. Exists only where an X11 session and a display manager
 are present.
 _Avoid_: Desktop, GUI, seat
+
+**Health endpoint**:
+The wall's own read-only status server (`scripts/openskylight-health`,
+installed by `scripts/enable-health.sh`), answering on TCP 8421 independently of
+the app: it runs as the kiosk user in a user unit kept up at boot through
+linger, so a wall whose display is down still answers — and says so. A monitor
+alerts on the status code alone (200 only when the display unit is active and
+its process is alive) and reads the JSON for which fact is wrong. One run,
+idempotent, performed by a human — not a step of the bring-up. Not a **Check**:
+a Check is a preflight question the bring-up asks before it changes anything.
+_Avoid_: Health check, heartbeat, status page
