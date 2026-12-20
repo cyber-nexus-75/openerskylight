@@ -1123,6 +1123,46 @@ case_a_row_may_only_read_above_itself() {
     'a row reading a fact recorded below it was accepted'
 }
 
+# A step may only need a step above it, and the table proves it before the run
+# starts: the first read of a need used to happen when main reached the step,
+# after the steps above had already run.
+case_step_needs_proven_before_the_run() {
+  local tmp
+  tmp="$(mktemp -d)"
+  cp -r src "$tmp"/
+  sed -i 's/\[mok\]=kernel/[mok]=kernl/' "$tmp/src/flow.sh"
+  bash build.sh --tree "$tmp" >/dev/null
+  capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  rm -rf "$tmp"
+  assert_died "STEP_NEEDS[mok]='kernl' (not a step above mok)" \
+    'a need naming no step was accepted'
+  assert_not_planned "check${TAB}" 'the run planned before the step table was proved'
+}
+
+case_step_needs_only_above() {
+  local tmp
+  tmp="$(mktemp -d)"
+  cp -r src "$tmp"/
+  sed -i 's/\[mok\]=kernel/[mok]=payload/' "$tmp/src/flow.sh"
+  bash build.sh --tree "$tmp" >/dev/null
+  capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  rm -rf "$tmp"
+  assert_died "STEP_NEEDS[mok]='payload' (not a step above mok)" \
+    'a need pointing below its step was accepted'
+}
+
+case_step_needs_key_is_a_step() {
+  local tmp
+  tmp="$(mktemp -d)"
+  cp -r src "$tmp"/
+  sed -i 's/\[mok\]=kernel/[mokk]=kernel/' "$tmp/src/flow.sh"
+  bash build.sh --tree "$tmp" >/dev/null
+  capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
+  rm -rf "$tmp"
+  assert_died "STEP_NEEDS[mokk] (not a step)" \
+    'a need declared for a step the table does not run was accepted'
+}
+
 # One vocabulary for a verdict, so a word the report does not know cannot reach
 # the plan as a status: it stops at the judge that wrote it.
 case_verdict_vocabulary() {
