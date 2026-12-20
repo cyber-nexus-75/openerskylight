@@ -453,11 +453,13 @@ step_for_flag() {
   done
 }
 
-# A row with no procedure, no skip line, a state that is not declared or a flag
-# with no help text would make main log nothing or fail at the last moment, so
-# the table proves itself before the run starts, as the check table does.
+# A row with no procedure, no skip line, a state that is not declared, a flag
+# with no help text, or a need that names no step above it would make main log
+# nothing or fail at the last moment — a need is first read when main reaches
+# the step, after the steps above have already run — so the table proves
+# itself before the run starts, as the check table does.
 require_step_table() {
-  local step state missing=""
+  local step state needs missing="" seen=""
   for step in $STEP_ORDER; do
     declare -F "${STEP_RUN[$step]:-}" >/dev/null 2>&1 \
       || missing="$missing STEP_RUN[$step]=${STEP_RUN[$step]:-}"
@@ -466,6 +468,23 @@ require_step_table() {
     [ -z "$state" ] || declare -p "$state" >/dev/null 2>&1 || missing="$missing $state"
     [ -z "${STEP_FLAG[$step]:-}" ] || [ -n "${STEP_USAGE[$step]:-}" ] \
       || missing="$missing STEP_USAGE[$step]"
+    # A step may only need a step above it: main runs the table in this order.
+    needs="${STEP_NEEDS[$step]:-}"
+    if [ -n "$needs" ]; then
+      case " $seen " in
+        *" $needs "*) : ;;
+        *) missing="$missing STEP_NEEDS[$step]='$needs' (not a step above $step)" ;;
+      esac
+    fi
+    seen="${seen:+$seen }$step"
+  done
+  # The reverse direction: a need declared for a step the table does not run is
+  # never read, and the step it meant to gate runs ungated.
+  for step in "${!STEP_NEEDS[@]}"; do
+    case " $STEP_ORDER " in
+      *" $step "*) : ;;
+      *) missing="$missing STEP_NEEDS[$step] (not a step)" ;;
+    esac
   done
   [ -z "$missing" ] || die "the step table is incomplete; missing:$missing"
 }
