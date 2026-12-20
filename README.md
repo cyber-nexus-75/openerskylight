@@ -75,21 +75,24 @@ A browser kiosk (`--kiosk-url`) updates by redeploying the server it points at; 
 
 ## Reaching the wall over SSH
 
-A wall is a machine you do not want to stand in front of to read a log. `scripts/enable-ssh.sh` turns SSH on and authorizes a key, in one run:
+A wall is a machine you do not want to stand in front of to read a log. `enable-ssh.sh` — a third **Published script**, generated from `src/reachability.sh` the way the setup scripts are generated from the Flow ([ADR-0008](docs/adr/0008-reachability-is-its-own-published-script.md)) — turns SSH on and authorizes a key, in one run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/cyber-nexus-75/openerskylight/main/scripts/enable-ssh.sh | sudo -E bash
+# AGENT_KEY is required: the public key to authorize, passed at run time
+# rather than committed. The agent's key, as generated on the hub:
+AGENT_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ9EaptO/ssHd3uCmSfWTIOhNH/gZ8dnsYMFyl7FiCAY vibe-swarm@10.0.1.148 (Surface kiosk bring-up)'
+curl -fsSL https://raw.githubusercontent.com/cyber-nexus-75/openerskylight/main/enable-ssh.sh | sudo -E AGENT_KEY="$AGENT_KEY" bash
 ```
 
-It installs `openssh-server` if missing, enables it at boot, opens port 22 in whichever firewall is active, adds the given key to the invoking user's `authorized_keys`, and prints the addresses to connect to. It checks before it writes, so re-running it is a no-op.
+It installs `openssh-server` if missing, enables it at boot, opens port 22 in the firewall the machine actually has active, adds the key to the invoking user's `authorized_keys`, and prints the addresses to connect to. It checks before it writes, so re-running it is a no-op.
 
 If the wall sits on a different network from the machine you want to reach it from, inbound SSH may not route. Then pass the hub and it also installs `wall-tunnel.service`, which keeps a reverse tunnel open so the wall dials out instead:
 
 ```bash
-curl -fsSL …/enable-ssh.sh | sudo -E HUB=you@your-hub bash
+curl -fsSL …/enable-ssh.sh | sudo -E AGENT_KEY="$AGENT_KEY" HUB=you@your-hub bash
 ```
 
-The public key it prints has to be authorized on the hub; after that the wall is reachable there as `ssh -p 2222 <user>@127.0.0.1`. `DRY_RUN=1` prints every command instead of running it.
+The public key it prints has to be authorized on the hub; after that the wall is reachable there as `ssh -p 2222 <user>@127.0.0.1`. `--dry-run` (`-n`) prints the plan — one tab-separated record per action — instead of running it, and `--plan-fail <word>` reaches the alternative branch a real failure would take.
 
 ## Working on the wall without standing in front of it
 
@@ -154,23 +157,23 @@ The kiosk uses LightDM, SDDM or GDM autologin (physical access = session access)
 
 ## Repository layout
 
-`setup-linux.sh` and `setup-cachyos.sh` are **Published scripts**: generated, so a
-device can be provisioned from one file. Edit `src/`, then regenerate:
+`setup-linux.sh`, `setup-cachyos.sh` and `enable-ssh.sh` are **Published scripts**: generated, so a device can be provisioned from one file. Edit `src/`, then regenerate:
 
 ```bash
-./build.sh                 # both Published scripts, in place
+./build.sh                 # the Published scripts, in place
 ./build.sh --out /tmp/x    # write them elsewhere, leaving the tree alone
 ```
 
 - `src/flow.sh` – the platform-neutral flow: argument policy, the machine seam, the probes, the fact store they record into (`record_fact` / `fact` / `require_fact`), the check table — one row per check, written as one call carrying its dry-run policy, the step whose gate decides whether it is asked, the facts it records and the facts it reads, and the remedy a failure prints, with the Probe `probe_<label>` and the verdict `judge_<label>` named after the label — preflight and its check records, the plan and the run record it is printed from, the payload and browser installs, the summary and the firewall.
 - `src/kiosk.sh` – the kiosk session: the kiosk user, the payload handover (so the app owns the file it updates), the launcher, one supervisor (systemd user unit, else XDG autostart), and the autologin entry for the display manager the machine is running. `install_kiosk_session` is its interface; nothing above it decides which manager or which supervisor to use.
 - `src/adapter-debian.sh`, `src/adapter-arch.sh` – the port half of the seam, in two halves. Declarations say what varies, and the flow's probes read them: `ADAPTER_SUPPORTED_IDS`, `ADAPTER_DERIVATIVE_TOKENS`, `ADAPTER_PACKAGE_MANAGER`, `ADAPTER_SURFACE_REPO_URL`, `ADAPTER_SURFACE_PACKAGES`, `ADAPTER_BROWSER_PACKAGES`, `ADAPTER_APPIMAGE_RUNTIME_PACKAGES`, `ADAPTER_INSTALL_COMMAND` (the argv that installs packages named after it). Procedures say what the port does differently and cannot be declared: `adapter_add_surface_repo`, `adapter_install_surface_kernel`, `adapter_mok_notice`. The Arch port adds `adapter_refresh_bootloader`, which only its own kernel step calls. `require_adapter_contract` checks the eleven members before the first side effect, so a port whose adapter drifted stops there instead of half-installing.
-- `setup-linux.sh`, `setup-cachyos.sh` – the two Published scripts. A case fails if either drifts from `src/`, so a stale one cannot be pushed.
+- `src/reachability.sh` – Reachability ([ADR-0008](docs/adr/0008-reachability-is-its-own-published-script.md)): the one-run procedure that makes the wall reachable over SSH — the SSH server, the firewall port, the agent's key, and optionally the Tunnel to a hub. Seam-only by decision: every host read is a `machine` question, every side effect crosses `run`/`step_write`, and its entry point is `reachability_main`.
+- `setup-linux.sh`, `setup-cachyos.sh`, `enable-ssh.sh` – the three Published scripts. A case fails if any drifts from `src/`, so a stale one cannot be pushed.
 - `tests/run.sh` – the suite: one case per behaviour, asserting on plan records and on the content of a named write, never on the merged output. It re-runs the script with a `--plan-fail` word to reach the alternative branch a real failure would take. Its subject is the Published scripts, which it builds from `src/` once per run, so an edit to `src/` reaches every case whether or not anybody remembered to run `build.sh` ([ADR-0006](docs/adr/0006-the-suite-tests-the-build.md)). `bash tests/run.sh` runs both ports, `bash tests/run.sh fuse` one case, and CI calls the same file, so a failure reproduces without a push.
 - `tests/plans.list` – the invocations whose whole plan is pinned, one row each (name, port, arguments), with the expected records under `tests/fixtures/plans/`. `bash tests/run.sh` fails on any record added, removed or reordered; `bash tests/run.sh --plans` re-records them from the tree as it is and prints what changed, so regenerating a fixture is a decision with a diff, not a side effect of running the suite.
-- `tests/fixtures/machine/` – a fixture machine: a Debian 13 tree with a lightdm `display-manager.service` symlink, one Xfce session, `apt-get` and `curl` in `bin/`, a `/boot` with free space (`df`) and a host that answers the kiosk URL (`network`). A case rewrites it with the few files that make its point — `tests/run.sh` holds those shapes next to the cases that need them, including `shape_gdm` / `shape_gdm3` for the manager and `shape_gdm_conf` for the file the writer merges into — so every check, every display-manager decision, the GDM merge and the Arch port's dry run are asserted on any CI runner.
-- `docs/architecture-review-2026-12-18.md` – the latest architecture pass: nine candidates, their evidence, and what has landed.
-- `GLOSSARY.md` – the vocabulary: port, published script, flow, adapter seam, machine, probe, fact, check, check record, plan record, run record, payload, self-update, display manager, kiosk session.
+- `tests/fixtures/machine/` – a fixture machine: a Debian 13 tree with a lightdm `display-manager.service` symlink, one Xfce session, `apt-get` and `curl` in `bin/`, a login account (`users/`, `home/`), a `/boot` with free space (`df`) and a host that answers the kiosk URL (`network`). A case rewrites it with the few files that make its point — `tests/run.sh` holds those shapes next to the cases that need them, including `shape_gdm` / `shape_gdm3` for the manager and `shape_gdm_conf` for the file the writer merges into — so every check, every display-manager decision, the GDM merge and the Arch port's dry run are asserted on any CI runner.
+- `docs/architecture-review-2026-12-19.md` – the latest architecture pass: seven candidates, their evidence, and what has landed (candidate 1, as ADR-0008).
+- `GLOSSARY.md` – the vocabulary: port, published script, flow, adapter seam, machine, probe, fact, check, check record, plan record, run record, payload, self-update, display manager, kiosk session, reachability, tunnel.
 
 A fact has exactly one writer and is read by name, so no step depends on the order of `main` — the payload URL the check record reports is the one `install_appimage` downloads. Options are inputs and stay plain globals; the store holds only what a run discovers.
 
