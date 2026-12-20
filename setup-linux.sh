@@ -177,8 +177,11 @@ require_fact() {
 #   user <name>              the account exists
 #   reachable <url>          the host answered
 #
-# MACHINE_ROOT points the run at a fixture machine instead; the suite is its only
-# caller.
+# MACHINE_ROOT points the run at a fixture machine instead. The fixture adapter
+# lives in src/machine-fixture.sh, which build.sh emits only into test builds
+# (--fixtures): the published artifact never carries it, and require_machine_adapter
+# refuses the name in a build that does not, so the suite is its only caller by
+# construction rather than by comment.
 MACHINE_ADAPTER="${MACHINE_ADAPTER:-${MACHINE_ROOT:+fixture}}"
 MACHINE_ADAPTER="${MACHINE_ADAPTER:-real}"
 
@@ -198,31 +201,6 @@ machine_real() {
     user) id "$1" >/dev/null 2>&1 ;;
     fetch) curl -q -fsSL --max-time 15 "$1" 2>/dev/null || true ;;
     reachable) http_reachable "$1" ;;
-    *) die "unknown machine question '$question'" ;;
-  esac
-}
-
-# The fixture machine: the same questions answered from one directory, so the
-# suite assembles a machine in one place. Files sit at their real paths under
-# MACHINE_ROOT, except the three questions a tree cannot express — which command
-# exists (bin/), what the filesystem reports (df) and which hosts answer
-# (network) — and a fetched URL's body (http/, named after the URL).
-machine_fixture() {
-  local question="$1" root="${MACHINE_ROOT:-}" path
-  shift
-  [ -n "$root" ] || die "a fixture machine needs MACHINE_ROOT: the directory to read the machine from"
-  root="${root%/}"
-  case "$question" in
-    read) cat "$root$1" 2>/dev/null || true ;;
-    exists) [ -e "$root$1" ] ;;
-    list) for path in "$root$1"/$2; do [ -e "$path" ] && basename "$path"; done; return 0 ;;
-    link) [ -L "$root$1" ] && readlink "$root$1" || true ;;
-    byte) od -An -tu1 -j"$2" -N1 "$root$1" 2>/dev/null | tr -d '[:space:]' || true ;;
-    command) [ -x "$root/bin/$1" ] && printf '%s' "$1" || true ;;
-    free-mb) awk -v want="$1" '$1 == want {print $2}' "$root/df" 2>/dev/null || true ;;
-    user) [ -e "$root/users/$1" ] ;;
-    fetch) cat "$root/http/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')" 2>/dev/null || true ;;
-    reachable) awk -v want="$1" '$1 == want {found = 1} END {exit !found}' "$root/network" 2>/dev/null ;;
     *) die "unknown machine question '$question'" ;;
   esac
 }
@@ -589,6 +567,23 @@ require_adapter_contract() {
   # words in it would plan a step that installs nothing.
   [ -n "${ADAPTER_INSTALL_COMMAND[*]:-}" ] \
     || die "ADAPTER_INSTALL_COMMAND is empty; this port declares no way to install a package"
+}
+
+# The machine seam dispatches on a name built from the environment
+# ("machine_$MACHINE_ADAPTER"), so the name is proved before the first question
+# is asked — the same declare -F idiom the port's contract uses. An adapter this
+# build does not carry refuses the run here, naming itself and listing what the
+# build does carry, instead of failing at the first Probe with "command not
+# found". In particular the fixture adapter exists only in test builds
+# (build.sh --fixtures): a published script that inherits MACHINE_ROOT — a root
+# run on the wall, say — stops here rather than reading a fixture machine while
+# its side effects land on the real one.
+require_machine_adapter() {
+  local name="machine_$MACHINE_ADAPTER" carried
+  if ! declare -F "$name" >/dev/null 2>&1; then
+    carried="$(compgen -A function | grep '^machine_' | grep -v '^machine$' | tr '\n' ' ')"
+    die "unknown machine adapter '$MACHINE_ADAPTER'; this build carries: ${carried% }"
+  fi
 }
 
 # Security: APPIMAGE_URL/KIOSK_URL/APPIMAGE_REPO/KIOSK_USER are interpolated
@@ -1644,6 +1639,7 @@ main() {
   local step
   parse_args "$@"
   require_adapter_contract
+  require_machine_adapter
   require_check_table
   require_step_table
   preflight

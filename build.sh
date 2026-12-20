@@ -4,6 +4,7 @@
 #   ./build.sh                    # the tree this script lives in, in place
 #   ./build.sh --out <dir>        # write there instead, leaving the tree alone
 #   ./build.sh --tree <dir>       # build another tree (a copy, mutated by a test)
+#   ./build.sh --fixtures         # also emit the fixture machine adapter
 #
 # The tree defaults to the one holding this script, so a maintainer and CI both
 # run it with no arguments. --out is how the suite builds the tree without
@@ -16,11 +17,18 @@
 # inlined into each published script as WALL_* variables, so no module and no
 # script re-declares them. Reading it needs python3, which CI and every
 # maintainer machine have.
+#
+# --fixtures emits src/machine-fixture.sh into the Published scripts, between
+# markers, so a test build can answer the Machine's questions from a directory.
+# The plain build — what a user downloads — never carries the fixture adapter,
+# and require_machine_adapter refuses its name in a build that does not carry
+# it. A case in the suite proves the two builds differ by nothing else.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 tree=""
 out=""
+fixtures=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -32,8 +40,12 @@ while [ "$#" -gt 0 ]; do
       if [ "$1" = "--out" ]; then out="$2"; else tree="$2"; fi
       shift 2
       ;;
+    --fixtures)
+      fixtures=1
+      shift
+      ;;
     -h|--help)
-      printf 'usage: build.sh [--tree <dir>] [--out <dir>]\n'
+      printf 'usage: build.sh [--tree <dir>] [--out <dir>] [--fixtures]\n'
       exit 0
       ;;
     *)
@@ -52,6 +64,10 @@ tree="${tree:-$here}"
   printf 'build.sh: %s has no wall.json to declare the wall from\n' "$tree" >&2
   exit 2
 }
+if [ "$fixtures" -eq 1 ] && [ ! -f "$tree/src/machine-fixture.sh" ]; then
+  printf 'build.sh: --fixtures needs %s/src/machine-fixture.sh\n' "$tree" >&2
+  exit 2
+fi
 command -v python3 >/dev/null 2>&1 || {
   printf 'build.sh: python3 is needed to read wall.json\n' >&2
   exit 2
@@ -91,6 +107,15 @@ emit() {
     printf '\n'
     tail -n +2 "$tree/src/kiosk.sh"
     printf '\n'
+    if [ "$fixtures" -eq 1 ]; then
+      # Between markers, so the suite's diff case can strip exactly this block
+      # and prove the test build differs from the published artifact by nothing
+      # else. The markers name the module, not the flag, so they read the same
+      # in every build that carries it.
+      printf '# ── fixture adapter (test builds only) ──\n'
+      tail -n +2 "$tree/src/machine-fixture.sh"
+      printf '# ── end fixture adapter ──\n'
+    fi
     # The entry point comes last, so sourcing the published script defines every
     # module without running anything: that is how the suite drives the flow.
     printf 'if [ "${BASH_SOURCE[0]}" = "$0" ]; then\n  main "$@"\nfi\n'

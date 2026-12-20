@@ -18,6 +18,14 @@ without being run. It is what a user downloads and executes, and it is what the
 suite tests.
 _Avoid_: Artifact, bundle, generated file, output
 
+**Test build**:
+A build of the **Published scripts** made with `build.sh --fixtures`, carrying
+the fixture **Machine** adapter between markers. The suite's machine cases run
+it, and a case proves it differs from the published artifact by that adapter and
+nothing else; the published artifact itself never carries the fixture adapter,
+and a run that inherits `MACHINE_ROOT` in one refuses at start-up.
+_Avoid_: Mock build, debug build, fixture script
+
 **Flow**:
 Everything a **Port** does the same way: argument policy, probing, the plan, the
 kiosk session and the firewall. Platform-neutral by definition.
