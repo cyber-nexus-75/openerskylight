@@ -1,0 +1,15 @@
+plan	exec	apt-get	update	-y
+plan	exec	apt-get	install	-y	openssh-server
+plan	exec	systemctl	enable	--now	ssh.service
+plan	exec	install	-d	-m	700	-o	cybernexus	/home/cybernexus/.ssh
+plan	exec	chown	cybernexus:	/home/cybernexus/.ssh
+plan	exec	touch	/home/cybernexus/.ssh/authorized_keys
+plan	exec	chown	cybernexus:	/home/cybernexus/.ssh/authorized_keys
+plan	exec	chmod	600	/home/cybernexus/.ssh/authorized_keys
+plan	append	/home/cybernexus/.ssh/authorized_keys
+plan	exec	install	-d	-m	700	/root/.ssh
+plan	exec	ssh-keygen	-t	ed25519	-N		-C	wall-tunnel	-f	/root/.ssh/id_ed25519_walltunnel
+plan	write	/etc/systemd/system/wall-tunnel.service
+plan	exec	chmod	644	/etc/systemd/system/wall-tunnel.service
+plan	exec	systemctl	daemon-reload
+plan	exec	systemctl	enable	--now	wall-tunnel.service

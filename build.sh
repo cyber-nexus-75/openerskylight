@@ -94,19 +94,26 @@ for key, value in decls.items():
 PY
 }
 
+# emit <name> <entry-point> <module>… — the modules in order, then the entry
+# point last, so sourcing the published script defines every module without
+# running anything: that is how the suite drives the flow. The bring-up scripts
+# take the Flow's main; Reachability has its own (ADR-0009).
 emit() {
-  local adapter="$1" name="$2"
+  local name="$1" entry="$2" module header=""
+  shift 2
+  for module in "$@"; do
+    header="$header src/$(basename "$module"),"
+  done
+  header="${header%,}"
   {
     printf '#!/usr/bin/env bash\n'
-    printf '# Generated from src/%s, src/flow.sh, src/kiosk.sh and wall.json by build.sh. Edit those files, not this one.\n' "$(basename "$adapter")"
+    printf '# Generated from%s and wall.json by build.sh. Edit those files, not this one.\n' "$header"
     wall_declarations
     printf '\n'
-    tail -n +2 "$adapter"
-    printf '\n'
-    tail -n +2 "$tree/src/flow.sh"
-    printf '\n'
-    tail -n +2 "$tree/src/kiosk.sh"
-    printf '\n'
+    for module in "$@"; do
+      tail -n +2 "$module"
+      printf '\n'
+    done
     if [ "$fixtures" -eq 1 ]; then
       # Between markers, so the suite's diff case can strip exactly this block
       # and prove the test build differs from the published artifact by nothing
@@ -118,7 +125,7 @@ emit() {
     fi
     # The entry point comes last, so sourcing the published script defines every
     # module without running anything: that is how the suite drives the flow.
-    printf 'if [ "${BASH_SOURCE[0]}" = "$0" ]; then\n  main "$@"\nfi\n'
+    printf 'if [ "${BASH_SOURCE[0]}" = "$0" ]; then\n  %s "$@"\nfi\n' "$entry"
   } > "$out/$name"
 }
 
@@ -138,8 +145,9 @@ emit_helper() {
   chmod 755 "$out/scripts/openskylight-admin"
 }
 
-emit "$tree/src/adapter-debian.sh" setup-linux.sh
-emit "$tree/src/adapter-arch.sh" setup-cachyos.sh
+emit setup-linux.sh main "$tree/src/adapter-debian.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
+emit setup-cachyos.sh main "$tree/src/adapter-arch.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
+emit enable-ssh.sh reachability_main "$tree/src/flow.sh" "$tree/src/reachability.sh"
 emit_helper
 
 printf 'Regenerated the published scripts in %s\n' "$out"

@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Architecture review — openerskylight — 2026-12-19 (7th pass)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+    </script>
+    <style>
+      .seam { stroke-dasharray: 4 4; }
+      .leak { stroke: #dc2626; }
+      .deep { background: linear-gradient(135deg, #0f172a, #1e293b); }
+      .band { @apply border-l-4 px-3 py-2 font-mono text-xs; }
+      pre.mermaid { background: transparent; }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans">
+    <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+
+      <header class="space-y-4">
+        <h1 class="text-3xl font-serif font-bold">Architecture review — openerskylight</h1>
+        <p class="text-sm text-slate-500">Seventh pass · 2026-12-19 · scoped by commit heat since the sixth review (same day): <code class="font-mono">scripts/enable-ssh.sh</code> (new, unreviewed), <code class="font-mono">src/flow.sh</code> record/policy changes (f5a5ff7, 7bba857), <code class="font-mono">tests/run.sh</code>, <code class="font-mono">build.sh</code>.</p>
+        <div class="flex flex-wrap gap-4 text-xs text-slate-600 border border-slate-200 rounded-lg bg-white p-4">
+          <span><span class="inline-block w-4 h-3 border-2 border-slate-700 align-middle mr-1"></span>module</span>
+          <span><span class="inline-block w-6 border-t-2 border-dashed border-slate-500 align-middle mr-1"></span>seam</span>
+          <span><span class="inline-block w-6 border-t-2 border-red-600 align-middle mr-1"></span>leakage / bypass</span>
+          <span><span class="inline-block w-4 h-3 bg-slate-800 align-middle mr-1"></span>deep module</span>
+        </div>
+        <p class="text-xs text-slate-500">Method: a fresh-context sub-agent walked the tree read-only (its shell was denied, so its evidence is code excerpts); every load-bearing claim below was re-verified in the main session with <code class="font-mono">grep</code>/<code class="font-mono">sed</code> against the working tree. The sixth review's landed candidates (1–5) and its open candidates (6–9) and notes are not repeated; ADR-0001…0007 are treated as decided. Domain vocabulary per <code class="font-mono">GLOSSARY.md</code>; architecture vocabulary per <code class="font-mono">codebase-design</code>.</p>
+      </header>
+
+      <section id="candidates" class="space-y-10">
+
+        <!-- ============ 1 ============ -->
+        <article id="c1" class="bg-white rounded-xl border border-slate-200 p-6 space-y-4 shadow-sm">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">1 — enable-ssh.sh re-answers the Flow's questions outside every seam and guard</h2>
+            <span class="shrink-0 text-xs font-bold uppercase tracking-wider px-2 py-1 rounded bg-emerald-100 text-emerald-800">Strong</span>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-1">
+            <div>scripts/enable-ssh.sh:30-36 (own <code>run()</code>), :52, :61-73, :92-101, :108-116, :163-164</div>
+            <div>vs src/flow.sh:607-643 (<code>run</code>), :1173-1181 (<code>probe_firewall</code>), :873-881, :1372-1387; tests/run.sh:412, :426, :442 (guards grep <code>src/*.sh</code> only)</div>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before — one question, two answers</div>
+              <pre class="mermaid">
+flowchart LR
+  ES["scripts/enable-ssh.sh<br/>own run(), own probes,<br/>env DRY_RUN"] 
+  F["src/flow.sh — the Flow"]
+  M{"Machine seam"}
+  S{"side-effect seam<br/>run / step_write"}
+  G["guards + suite<br/>grep src/*.sh only"]
+  F --> M
+  F --> S
+  ES -."bypass".- M
+  ES -."bypass".- S
+  ES -."outside".- G
+  linkStyle 2,3,4 stroke:#dc2626,stroke-width:2px
+              </pre>
+              <p class="text-xs text-slate-600 mt-2">Firewall question, asked twice: enable-ssh.sh:92 asks <em>active</em> (<code>ufw status</code>); <code>probe_firewall</code> asks only whether the binary exists — on a machine with ufw installed but inactive the Flow signs off <code>ok</code> and plans an allow that opens nothing, while the script says "nothing to open".</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-2">After — one module, same seams</div>
+              <pre class="mermaid">
+flowchart LR
+  ES["enable-ssh module<br/>in src/"]
+  M{"Machine seam"}
+  S{"side-effect seam<br/>run / step_write"}
+  P["Plan records<br/>pinned in plans.list"]
+  G["guards + suite"]
+  ES --> M
+  ES --> S
+  ES --> P
+  G -."covers".- ES
+  linkStyle 3 stroke:#059669,stroke-width:2px
+              </pre>
+              <p class="text-xs text-slate-600 mt-2">Deletion test: deleting the script moves its logic into README prose (worse) — so the deepening is to bring it under the seams, not remove it. Its <code>getent</code> home lookup and <code>grep -qF</code> idempotency check are patterns the Flow lacks.</p>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</h3>
+              <p class="text-sm">The repo's whole architecture is one seam per question; the new module bypasses all three (Machine reads, side-effect seam, Plan records) and duplicates the Flow's logic with weaker, divergent answers — two contradictory firewall verdicts in one repo.</p>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</h3>
+              <p class="text-sm">Promote it into <code>src/</code> as a module that crosses the same seams — Machine questions for firewall-active / package manager / user home, <code>run</code>/<code>step_write</code> for every side effect, Plan records a <code>plans.list</code> row can pin.</p>
+            </div>
+          </div>
+          <ul class="text-sm grid grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>locality: one answer per question repo-wide</li>
+            <li>leverage: seams pay back at a third caller</li>
+            <li>tests: a pinned plan for a script with zero coverage</li>
+            <li>guards: eval/seam cases extend to it</li>
+          </ul>
+          <div class="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">Adjacent to ADR-0006 (the suite's subject is the build) — this script is not built, so no case can see it. No contradiction; the friction is real enough to widen the build's subject or the guards' scope.</div>
+        </article>
+
+        <!-- ============ 2 ============ -->
+        <article id="c2" class="bg-white rounded-xl border border-slate-200 p-6 space-y-4 shadow-sm">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">2 — The failure-policy word is parsed three times, and <code class="font-mono text-lg">run</code>/<code class="font-mono text-lg">step_write</code> duplicate the whole dry-run branch</h2>
+            <span class="shrink-0 text-xs font-bold uppercase tracking-wider px-2 py-1 rounded bg-emerald-100 text-emerald-800">Strong</span>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-1">
+            <div>src/flow.sh:608-614 (<code>run</code>), :663-669 (<code>install_packages</code>), :694-701 (<code>step_write</code>) — identical parse; branch duplication :618-643 vs :704-735</div>
+            <div>tests/run.sh:939 (<code>case_run_policy</code>), :954 (<code>case_write_crosses_the_seam</code>)</div>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-2">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-1">Before — one contract, three implementations</div>
+              <div class="band border-red-400 bg-red-50 text-red-900">run:608 — local policy=fatal; case…</div>
+              <div class="band border-red-400 bg-red-50 text-red-900">install_packages:663 — local policy=fatal; case…</div>
+              <div class="band border-red-400 bg-red-50 text-red-900">step_write:694 — local policy=fatal; case…</div>
+              <div class="band border-red-300 bg-red-50/60 text-red-800">+ ~35 duplicated lines: DRY_RUN branch, plan fail, warn/fatal/fallback case</div>
+              <p class="text-xs text-slate-600">A fourth policy word or a new record kind is a three-site edit that can drift — the class of bug ADR-0007 exists to prevent, one layer down.</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-2">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-1">After — the contract has one home</div>
+              <div class="band border-slate-800 bg-slate-800 text-stone-100">perform &lt;policy&gt; &lt;kind&gt; &lt;dest-or-argv&gt; — parse once, branch once, record once</div>
+              <div class="band border-emerald-500 bg-emerald-50 text-emerald-900">run → one-line caller (argv source)</div>
+              <div class="band border-emerald-500 bg-emerald-50 text-emerald-900">step_write → one-line caller (stdin source)</div>
+              <div class="band border-emerald-500 bg-emerald-50 text-emerald-900">install_packages → one-line caller</div>
+              <p class="text-xs text-slate-600">The only real variation between <code>run</code> and <code>step_write</code> is where the content comes from — argv vs stdin. That is a parameter, not a second implementation.</p>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</h3>
+              <p class="text-sm">The seam's interface (policy word → outcome) is implemented three times, so the failure contract can drift from the recorder that ADR-0007 just unified.</p>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</h3>
+              <p class="text-sm">One seam entry that takes the policy once — a shared <code>perform</code> core with argv-vs-stdin as the only varying parameter — or at minimum one <code>take_policy</code> reader used by all three.</p>
+            </div>
+          </div>
+          <ul class="text-sm grid grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>locality: failure contract has one home</li>
+            <li>leverage: next side-effect shape crosses one seam</li>
+            <li>tests: two suites for one contract become one</li>
+            <li>depth: interface shrinks, implementation absorbs</li>
+          </ul>
+          <div class="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">Touches ADR-0007's vocabulary but does not contradict it: the ADR settled what the words <em>mean</em>, not how many times they are parsed.</div>
+        </article>
+
+        <!-- ============ 3 ============ -->
+        <article id="c3" class="bg-white rounded-xl border border-slate-200 p-6 space-y-4 shadow-sm">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">3 — The two Machine adapters are two copies of one case statement, and <code class="font-mono text-lg">command</code> has already drifted in answer shape</h2>
+            <span class="shrink-0 text-xs font-bold uppercase tracking-wider px-2 py-1 rounded bg-emerald-100 text-emerald-800">Strong</span>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-1">
+            <div>src/flow.sh:112-128 (<code>machine_real</code>) vs :135-153 (<code>machine_fixture</code>); drift at <code>command</code> :121 vs :146; consumers :1068-1070, :766-774</div>
+            <div>tests/fixtures/plans/linux-kiosk-url.plan:3 pins <code>plan→check→ok→curl→curl</code> (bare name)</div>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-2">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-1">Before — same question, two bodies</div>
+              <div class="grid grid-cols-2 gap-2 font-mono text-xs">
+                <div class="border border-slate-300 rounded p-2 bg-white">
+                  <div class="text-slate-500 mb-1">machine_real</div>
+                  <div>read · exists · list · link · byte</div>
+                  <div class="bg-red-100 text-red-900 px-1 rounded">command → <b>command -v</b> → /usr/bin/curl</div>
+                  <div>free-mb · user · fetch · reachable</div>
+                </div>
+                <div class="border border-slate-300 rounded p-2 bg-white">
+                  <div class="text-slate-500 mb-1">machine_fixture</div>
+                  <div>read · exists · list · link · byte</div>
+                  <div class="bg-red-100 text-red-900 px-1 rounded">command → <b>[ -x bin/$1 ]</b> → curl</div>
+                  <div>free-mb · user · fetch · reachable</div>
+                </div>
+              </div>
+              <p class="text-xs text-slate-600">Five of eleven arms are byte-identical modulo the <code>$root</code> prefix. The drift is real: the same dry run prints <code>ok curl /usr/bin/curl</code> on a real machine and <code>ok curl curl</code> against the fixture — the pinned plan and the operator's plan disagree about one Fact's shape. No guard proves both adapters answer a question the same way (<code>require_check_table</code> guards the Check table, not the Machine seam).</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-2">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-1">After — one body, parameterized by root</div>
+              <div class="border-2 border-slate-800 rounded p-3 bg-slate-800 text-stone-100 font-mono text-xs">
+                machine() { case "$question" in … esac }<br/>
+                <span class="text-emerald-300">· root prefix is a parameter</span><br/>
+                <span class="text-emerald-300">· tree-shaped questions overridden per adapter</span><br/>
+                <span class="text-emerald-300">· answer shape fixed once, for both</span>
+              </div>
+              <p class="text-xs text-slate-600">Or keep two adapters and add a case that runs every question against both and compares answer shapes — adapter drift becomes a failure instead of a surprise in a Check record. Deletion test: deleting the duplicated arms and delegating <em>concentrates</em> the question vocabulary in one case statement.</p>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</h3>
+              <p class="text-sm">A new Machine question is a two-site edit with no guard, and the <code>command</code> arm has already drifted: path on the real adapter, bare name on the fixture — so one Fact has two shapes depending on which adapter answered.</p>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</h3>
+              <p class="text-sm">Parameterize one case body by root (the fixture is the real adapter plus a prefix and tree-shaped overrides), or add a shape-equality case that runs every question against both adapters.</p>
+            </div>
+          </div>
+          <ul class="text-sm grid grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>locality: one place defines a question's meaning</li>
+            <li>leverage: new Probe question is a one-site edit</li>
+            <li>tests: adapter drift becomes a failing case</li>
+            <li>interface: Fact shape stops depending on adapter</li>
+          </ul>
+        </article>
+
+        <!-- ============ 4 ============ -->
+        <article id="c4" class="bg-white rounded-xl border border-slate-200 p-6 space-y-4 shadow-sm">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">4 — Sourcing a Published script arms an EXIT trap and picks a record filename at read time</h2>
+            <span class="shrink-0 text-xs font-bold uppercase tracking-wider px-2 py-1 rounded bg-amber-100 text-amber-800">Worth exploring</span>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-1">
+            <div>src/flow.sh:533 (<code>RUN_RECORD_NAME</code> at read time), :548 (<code>trap run_record_close EXIT</code> at read time); contrast :538-542 (<code>run_record_open</code> is lazy)</div>
+            <div>promises at build.sh:63-65 and README ("sourcing defines every module without running anything"); suite containment at tests/run.sh:96-101</div>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before — read time does three things</div>
+              <pre class="mermaid">
+sequenceDiagram
+  participant Sh as sourcing shell
+  participant F as flow.sh (read)
+  Sh->>F: source setup-linux.sh
+  F-->>Sh: set -euo pipefail (deliberate, see note)
+  F-->>Sh: RUN_RECORD_NAME picked
+  F-->>Sh: trap run_record_close EXIT armed
+  Note over Sh: interactive shell now errexit,<br/>and will rm -f a /tmp path on exit
+              </pre>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-2">After — read time defines, first record acts</div>
+              <pre class="mermaid">
+sequenceDiagram
+  participant Sh as sourcing shell
+  participant F as flow.sh (read)
+  participant R as run_record_open (lazy)
+  Sh->>F: source setup-linux.sh
+  F-->>Sh: defines modules only
+  Sh->>R: first record written
+  R-->>Sh: name picked, trap armed here
+  Note over Sh: sourcing changed no shell state —<br/>now assertable in-process
+              </pre>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</h3>
+              <p class="text-sm">The glossary/README promise is "sourced without being run," but reading the module leaks side effects into the sourcing shell: a record filename decided and an EXIT trap armed that will <code>rm -f</code> a <code>/tmp</code> path when that shell exits. The suite never sees the leak because every source happens inside a disposable <code>bash -c</code>.</p>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</h3>
+              <p class="text-sm">Move the trap install into <code>run_record_open</code> (which is already lazy) and decide the name on first record; read time then does nothing but define.</p>
+            </div>
+          </div>
+          <ul class="text-sm grid grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>locality: read-time does nothing but define</li>
+            <li>tests: "sourcing changed no shell state" assertable</li>
+            <li>leverage: the sourcing promise becomes true</li>
+          </ul>
+          <div class="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">Scoped down from the walker's original card: <code>src/flow.sh:3-5</code> carries a comment declaring the read-time <code>set -euo pipefail</code> deliberate ("a sourced test and the published script must fail the same way, so this is not the generator's business"). The flags stay; only the trap and the record name move.</div>
+        </article>
+
+        <!-- ============ 5 ============ -->
+        <article id="c5" class="bg-white rounded-xl border border-slate-200 p-6 space-y-4 shadow-sm">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">5 — The suite discovers its cases by <code class="font-mono text-lg">compgen</code>; a renamed case silently stops running</h2>
+            <span class="shrink-0 text-xs font-bold uppercase tracking-wider px-2 py-1 rounded bg-amber-100 text-amber-800">Worth exploring</span>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-1">
+            <div>tests/run.sh:1217 (<code>for name in $(compgen -A function | grep '^case_' | sort)</code>)</div>
+            <div>contrast src/flow.sh:417-480 (<code>require_check_table</code> proves both directions); manifest pattern already in repo: tests/run.sh:42, :380-390 + tests/plans.list</div>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-2">Before — discovery by name pattern</div>
+              <pre class="mermaid">
+flowchart LR
+  A["case_foo"] -->|ran| R["suite"]
+  B["casefoo<br/>(renamed)"] -.->|"silently drops out"| X["only the passed-count moves"]
+  R --> X
+  linkStyle 1 stroke:#dc2626,stroke-width:2px
+              </pre>
+              <p class="text-xs text-slate-600">The Flow refuses exactly this silence for its own tables: <code>require_check_table</code> names a judge with no row and a row with no judge. The suite has no equivalent for its own case list, and nothing asserts the count against an expected value.</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-2">After — a manifest, proved both directions</div>
+              <pre class="mermaid">
+flowchart LR
+  L["tests/cases.list"] --> R["runner"]
+  L --> G{"guard"}
+  G -->|"listed but missing"| F1["fail"]
+  G -->|"defined but unlisted"| F2["fail"]
+  R -->|"every listed case ran"| OK["count asserted"]
+              </pre>
+              <p class="text-xs text-slate-600">The <code>plans.list</code> idiom the repo already invented for plans, reused for cases: the suite's own completeness becomes proved behaviour like the Check and step tables'.</p>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</h3>
+              <p class="text-sm">A case renamed from <code>case_foo</code> to <code>casefoo</code> drops out of the run with only the total passed-count moving — and no assertion pins that count.</p>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</h3>
+              <p class="text-sm">A <code>tests/cases.list</code> manifest (the <code>plans.list</code> pattern) read by runner and guard alike, or a guard asserting the case count and that every <code>case_*</code> function ran.</p>
+            </div>
+          </div>
+          <ul class="text-sm grid grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>leverage: reuses the manifest idiom</li>
+            <li>tests: a case cannot silently rot</li>
+            <li>locality: completeness proved in one guard</li>
+          </ul>
+        </article>
+
+        <!-- ============ 6 ============ -->
+        <article id="c6" class="bg-white rounded-xl border border-slate-200 p-6 space-y-4 shadow-sm">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">6 — Fixture-Machine assembly is duplicated between <code class="font-mono text-lg">capture</code> and <code class="font-mono text-lg">in_process</code>; the Port→script mapping has three homes</h2>
+            <span class="shrink-0 text-xs font-bold uppercase tracking-wider px-2 py-1 rounded bg-amber-100 text-amber-800">Worth exploring</span>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-1">
+            <div>tests/run.sh:63-74 (<code>capture</code>) vs :86-103 (<code>in_process</code>) — six shared lines verbatim; dispatch already diverged</div>
+            <div>Port→script mapping: :76-80 (<code>capture_linux</code>/<code>capture_arch</code>), :362-370 (<code>run_plan_row</code>), and as data in tests/plans.list column 2</div>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-2">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-1">Before — shallow harness modules</div>
+              <div class="grid grid-cols-2 gap-2 font-mono text-xs">
+                <div class="border border-slate-300 rounded p-2 bg-white space-y-1">
+                  <div class="text-slate-500">capture()</div>
+                  <div class="bg-red-100 text-red-900 rounded px-1">mktemp → cp -a base</div>
+                  <div class="bg-red-100 text-red-900 rounded px-1">shape loop → MACHINE_SHAPE=""</div>
+                  <div class="bg-red-100 text-red-900 rounded px-1">run → rm -rf</div>
+                  <div>env MACHINE_ROOT … "$@"</div>
+                </div>
+                <div class="border border-slate-300 rounded p-2 bg-white space-y-1">
+                  <div class="text-slate-500">in_process()</div>
+                  <div class="bg-red-100 text-red-900 rounded px-1">mktemp → cp -a base</div>
+                  <div class="bg-red-100 text-red-900 rounded px-1">shape loop → MACHINE_SHAPE=""</div>
+                  <div class="bg-red-100 text-red-900 rounded px-1">run → rm -rf</div>
+                  <div>bash -c 'source; main; records'</div>
+                </div>
+              </div>
+              <p class="text-xs text-slate-600">Interface nearly as complex as each implementation: both repeat the assembly, and they have already diverged in dispatch. The Port→Published-script mapping is code in two places plus data in a third — adding a Port means editing three sites that can disagree.</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-2">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-1">After — one assembly, mapping as data</div>
+              <div class="border-2 border-slate-800 rounded p-3 bg-slate-800 text-stone-100 font-mono text-xs space-y-1">
+                <div>with_machine &lt;command...&gt; — mktemp, cp, shape, run, rm</div>
+                <div class="text-emerald-300">capture → with_machine env … "$@"</div>
+                <div class="text-emerald-300">in_process → with_machine bash -c '…'</div>
+                <div class="text-emerald-300">port map → one data table read by all</div>
+              </div>
+              <p class="text-xs text-slate-600">A new harness capability — e.g. the real-run adapter the sixth review's open candidate 9 wants — lands in one place instead of two.</p>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</h3>
+              <p class="text-sm">Both harness functions repeat the same six-line fixture assembly and have already diverged; the Port→script mapping lives in two code sites plus one data column, so the three can disagree.</p>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</h3>
+              <p class="text-sm">One <code>with_machine &lt;command...&gt;</code> helper both callers use; Port→script as data (extend <code>plans.list</code>'s port column into a small map) read by <code>capture_*</code> and <code>run_plan_row</code> alike.</p>
+            </div>
+          </div>
+          <ul class="text-sm grid grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>locality: new harness capability lands once</li>
+            <li>tests: two implementations can't drift</li>
+            <li>leverage: a new Port is a data edit</li>
+          </ul>
+        </article>
+
+        <!-- ============ 7 ============ -->
+        <article id="c7" class="bg-white rounded-xl border border-slate-200 p-6 space-y-4 shadow-sm">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">7 — build.sh strips the first line of every module without checking what that line is</h2>
+            <span class="shrink-0 text-xs font-bold uppercase tracking-wider px-2 py-1 rounded bg-slate-200 text-slate-700">Speculative</span>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-1">
+            <div>build.sh:57, :59, :61 (<code>tail -n +2</code> applied uniformly to four files)</div>
+            <div>first lines: src/adapter-debian.sh:1 and src/adapter-arch.sh:1 are <code>#!/usr/bin/env bash</code>; src/flow.sh:1 and src/kiosk.sh:1 are <code># shellcheck shell=bash</code></div>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-2">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-1">Before — one strip, two kinds of first line</div>
+              <div class="font-mono text-xs space-y-1">
+                <div class="border border-slate-300 rounded p-2 bg-white">adapter-debian.sh <span class="text-slate-500">→</span> <code>#!/usr/bin/env bash</code> <span class="text-emerald-700">(shebang — meant to be stripped)</span></div>
+                <div class="border border-slate-300 rounded p-2 bg-white">flow.sh <span class="text-slate-500">→</span> <code># shellcheck shell=bash</code> <span class="text-red-700">(directive — silently stripped)</span></div>
+                <div class="border border-slate-300 rounded p-2 bg-white">kiosk.sh <span class="text-slate-500">→</span> <code># shellcheck shell=bash</code> <span class="text-red-700">(directive — silently stripped)</span></div>
+              </div>
+              <p class="text-xs text-slate-600">The implicit contract is "line 1 of every module is disposable," but it holds only for the adapters. No case asserts what a module's first line is or what the build did with it.</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-2">
+              <div class="text-xs uppercase tracking-wider text-slate-500 mb-1">After — strip only what is a shebang</div>
+              <div class="border-2 border-slate-800 rounded p-3 bg-slate-800 text-stone-100 font-mono text-xs space-y-1">
+                <div>sed '1{/^#!/d}' — drop line 1 only if it is a shebang</div>
+                <div class="text-emerald-300">+ one case pinning each module's first line</div>
+              </div>
+              <p class="text-xs text-slate-600">Deletion test: deleting the three <code>tail -n +2</code> calls changes nothing functional today (a mid-file <code>#!</code> is a comment, a mid-file directive is inert) — the convention is cosmetic, unguarded, and would silently eat a module's first line if it ever mattered.</p>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</h3>
+              <p class="text-sm">The build's contract with its inputs is implicit and unguarded: <code>tail -n +2</code> eats whatever line 1 is, and today line 1 is two different things across the four modules.</p>
+            </div>
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</h3>
+              <p class="text-sm">Strip only a shebang (<code>sed '1{/^#!/d}'</code>), or assert each module's first line in a case.</p>
+            </div>
+          </div>
+          <ul class="text-sm grid grid-cols-2 gap-x-6 gap-y-1 list-disc list-inside text-slate-700">
+            <li>locality: build's input contract explicit</li>
+            <li>tests: a one-line case pins it</li>
+          </ul>
+          <div class="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">Touches ADR-0006's build only cosmetically; no reopen warranted.</div>
+        </article>
+
+      </section>
+
+      <section id="top-recommendation" class="bg-slate-900 text-stone-100 rounded-xl p-8 space-y-3">
+        <div class="text-xs uppercase tracking-wider text-emerald-400">Top recommendation</div>
+        <h2 class="text-2xl font-serif font-bold"><a href="#c1" class="underline decoration-emerald-400 underline-offset-4">Candidate 1 — bring enable-ssh.sh under the seams</a></h2>
+        <p class="text-sm text-stone-300 max-w-3xl">It is the newest code in the repo and the only module outside every seam, every guard and the suite's subject — and the friction is already reproduced, not theoretical: two contradictory answers to the firewall question in one repo, one of which reaches the Plan record the suite pins. Every other candidate deepens code that is already inside the architecture; this one is the architecture's first real leakage since the seams were drawn. It also has the best leverage of the seven: the Machine seam, the side-effect seam and the Plan-record surface all pay back at a third caller, and a single <code>plans.list</code> row would give a currently uncoverable script its first behavioural coverage.</p>
+      </section>
+
+    </main>
+  </body>
+</html>

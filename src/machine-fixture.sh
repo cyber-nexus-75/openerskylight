@@ -1,9 +1,12 @@
 # shellcheck shell=bash
 # The fixture machine: the same questions answered from one directory, so the
 # suite assembles a machine in one place. Files sit at their real paths under
-# MACHINE_ROOT, except the three questions a tree cannot express — which command
-# exists (bin/), what the filesystem reports (df) and which hosts answer
-# (network) — and a fetched URL's body (http/, named after the URL).
+# MACHINE_ROOT, except the questions a tree cannot express — which command
+# exists (bin/), what the filesystem reports (df), which hosts answer (network,
+# one URL or host:port per line), the firewall's state (firewall, one state word),
+# what listens (listening, one port per line), the machine's names (hostname,
+# addresses) and an account's home (users/<name> exists, answered /home/<name>) —
+# and a fetched URL's body (http/, named after the URL).
 #
 # This module is emitted only into test builds (build.sh --fixtures), between
 # markers the suite's diff case strips: the published artifact a user downloads
@@ -27,6 +30,12 @@ machine_fixture() {
     user) [ -e "$root/users/$1" ] ;;
     fetch) cat "$root/http/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')" 2>/dev/null || true ;;
     reachable) awk -v want="$1" '$1 == want {found = 1} END {exit !found}' "$root/network" 2>/dev/null ;;
+    home) [ -e "$root/users/$1" ] && printf '/home/%s\n' "$1" || true ;;
+    firewall) if [ -f "$root/firewall" ]; then cat "$root/firewall"; else printf 'none\n'; fi ;;
+    addresses) cat "$root/addresses" 2>/dev/null || true ;;
+    hostname) cat "$root/hostname" 2>/dev/null || true ;;
+    listening) grep -x "$1" "$root/listening" >/dev/null 2>&1 ;;
+    tcp-reachable) grep -x "$1:$2" "$root/network" >/dev/null 2>&1 ;;
     *) die "unknown machine question '$question'" ;;
   esac
 }

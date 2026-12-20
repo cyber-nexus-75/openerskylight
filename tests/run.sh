@@ -68,8 +68,9 @@ rc=0
 
 # Run a port against a fixture machine and capture its merged output and status.
 # The machine is assembled in one place: a base tree (Debian 13, lightdm, xfce,
-# apt-get, a host that answers the kiosk URL) that a case rewrites with the few
-# files that make its point, by naming shape functions in MACHINE_SHAPE.
+# apt-get, a login account, a host that answers the kiosk URL) that a case
+# rewrites with the few files that make its point, by naming shape functions in
+# MACHINE_SHAPE.
 MACHINE_BASE=tests/fixtures/machine
 MACHINE_SHAPE=""
 
@@ -94,6 +95,25 @@ capture_arch() {
   capture bash "$PUBLISHED_FIXTURES/setup-cachyos.sh" "$@"
 }
 
+# Reachability runs as the sudo invoker with the agent's key in the environment
+# (ADR-0009). The fixture machine carries that account; the key is the suite's
+# own, not a real one. HUB, when set, adds the tunnel. It asks the Machine, so
+# it runs the test build, which carries the fixture adapter.
+AGENT_KEY_FIXTURE='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyMaterialForTheSuiteOnly vibe-swarm@fixture (suite)'
+
+capture_reachability() {
+  capture env AGENT_KEY="$AGENT_KEY_FIXTURE" SUDO_USER=cybernexus ${HUB:+HUB="$HUB"} bash "$PUBLISHED_FIXTURES/enable-ssh.sh" "$@"
+}
+
+# The entry point a Published script runs when executed: the Flow's main, or
+# Reachability's own (ADR-0009).
+entry_of() {
+  case "$1" in
+    enable-ssh.sh) printf 'reachability_main' ;;
+    *) printf 'main' ;;
+  esac
+}
+
 # Run a port in the same shell as the case, so the run's record stream can be
 # read after main returns: the one thing a child process cannot show. The records
 # come back behind a `record` prefix, so they cannot be mistaken for the plan
@@ -110,10 +130,11 @@ in_process() {
   rc=0
   out="$(env MACHINE_ROOT="$root" bash -c '
     source "$1" || exit 1
-    shift
-    main "$@"
+    entry="$2"
+    shift 2
+    "$entry" "$@"
     while IFS= read -r line; do printf "record\t%s\n" "$line"; done < "$RUN_RECORD_FILE"
-  ' _ "$PUBLISHED_FIXTURES/$script" "$@" 2>&1)" || rc=$?
+  ' _ "$PUBLISHED_FIXTURES/$script" "$(entry_of "$script")" "$@" 2>&1)" || rc=$?
   rm -rf "$root"
 }
 
@@ -198,10 +219,16 @@ shape_no_x11() { rm -f "$1"/usr/share/xsessions/*.desktop; }
 
 shape_small_boot() { printf '/boot 50\n/ 90000\n' > "$1/df"; }
 
-shape_ufw() {
-  printf '#!/bin/sh\nexit 0\n' > "$1/bin/ufw"
-  chmod 755 "$1/bin/ufw"
-}
+# A machine with ufw installed and active — and one where it is installed but
+# inactive. The fixture answers the firewall question from its state file, the
+# way machine_real asks the machine itself.
+shape_ufw() { printf 'ufw-active\n' > "$1/firewall"; }
+shape_ufw_inactive() { printf 'ufw-inactive\n' > "$1/firewall"; }
+shape_firewalld() { printf 'firewalld-active\n' > "$1/firewall"; }
+
+# The login account the fixture machine carries, removed or pre-authorized.
+shape_no_account() { rm -f "$1/users/cybernexus"; rm -rf "$1/home/cybernexus"; }
+shape_key_authorized() { printf '%s\n' "$AGENT_KEY_FIXTURE" > "$1/home/cybernexus/.ssh/authorized_keys"; }
 
 # What a published release looks like from the API: the AppImage, and — unless
 # the shape says otherwise — the update metadata that lets an AppImage find its
@@ -347,6 +374,17 @@ assert_not_written() {
   fi
 }
 
+# assert_appended <path> <fragment> [message]: the append record's content says
+# this — the same naming discipline as assert_written, for the append verb.
+assert_appended() {
+  local path="$1" fragment="$2" msg="${3:-$1 should append [$2]}"
+  if has "$(written_content append "$path")" "$fragment"; then
+    pass
+  else
+    fail "$msg"
+  fi
+}
+
 # Nothing may be planned between the last preflight check and the first action:
 # the machine is checked before it is changed.
 assert_checks_before_actions() {
@@ -387,6 +425,8 @@ run_plan_row() {
   case "$port" in
     arch) capture_arch "$@" ;;
     linux) capture_linux "$@" ;;
+    ssh) capture_reachability "$@" ;;
+    ssh-hub) HUB=agent@10.0.1.148 capture_reachability "$@"; unset HUB ;;
     *) die_plan "$port" ;;
   esac
 }
@@ -417,7 +457,7 @@ record_plans() {
 # is a defect: the same build the cases just ran produced these bytes.
 case_the_published_scripts_are_current() {
   local name stale=""
-  for name in setup-linux.sh setup-cachyos.sh; do
+  for name in setup-linux.sh setup-cachyos.sh enable-ssh.sh; do
     cmp -s "$PUBLISHED/$name" "$name" || stale="$stale $name"
   done
   cmp -s "$PUBLISHED/scripts/openskylight-admin" scripts/openskylight-admin \
@@ -456,7 +496,7 @@ case_machine_adapter_name_is_proved() {
 # the suite, so this check runs on every push ([ADR-0008](docs/adr/0008-the-suite-tests-two-builds.md)).
 case_test_build_differs_only_by_the_fixture_adapter() {
   local name problem=""
-  for name in setup-linux.sh setup-cachyos.sh; do
+  for name in setup-linux.sh setup-cachyos.sh enable-ssh.sh; do
     grep -q 'fixture adapter (test builds only)' "$PUBLISHED_FIXTURES/$name" \
       || problem="$problem $name:no-fixture-adapter"
     grep -q 'fixture adapter (test builds only)' "$PUBLISHED/$name" \
@@ -543,24 +583,29 @@ case_a_release_file_is_read_not_sourced() {
 }
 
 # Every look at the host crosses the machine seam, so a Probe cannot grow a
-# private one. Exactly one occurrence of each of these two commands belongs to
-# machine_real; a line that builds generated shell text with printf is not the
-# run asking the machine — the launcher's browser lookup happens on the target,
-# where a value may be resolved ([ADR-0002](../docs/adr/0002-a-plan-never-invents-a-value.md)).
+# private one. The adapters themselves may ask the machine as often as their
+# questions need — what is forbidden is a hit outside an adapter's body. A line
+# that builds generated shell text with printf is not the run asking the machine —
+# the launcher's browser lookup happens on the target, where a value may be
+# resolved ([ADR-0002](../docs/adr/0002-a-plan-never-invents-a-value.md)).
 case_the_machine_is_read_through_one_seam() {
-  # The seam governs the bring-up's modules — the flow, the kiosk session and
-  # the port adapters, the modules build.sh publishes into the Published
-  # scripts. The admin helper is published from src/ too, but it is a root tool
-  # that answers the host directly by design, not a module of the bring-up.
-  local pattern n
-  for pattern in 'command -v ' 'df -Pm '; do
-    n="$(cat src/flow.sh src/kiosk.sh src/adapter-*.sh | grep -- "$pattern" | grep -vc 'printf' || true)"
-    if [ "$n" -eq 1 ]; then
-      pass
-    else
-      fail "'$pattern' appears $n time(s) outside machine_real under src/; only machine_real may ask the machine"
-    fi
-  done
+  # The seam governs the bring-up's modules — the flow, the kiosk session, the
+  # port adapters and Reachability, the modules build.sh publishes into the
+  # Published scripts. The admin helper is published from src/ too, but it is a
+  # root tool that answers the host directly by design, not a module of the
+  # bring-up. The adapters themselves may ask the machine as often as their
+  # questions need — what is forbidden is a hit outside an adapter's body.
+  local bad
+  bad="$(awk '
+    /^machine_[a-z-]+\(\) \{/ { inseam = 1; next }
+    /^}/ { inseam = 0; next }
+    (/command -v / || /df -Pm /) && !/printf/ && !inseam { print FILENAME ":" FNR ": " $0 }
+  ' src/flow.sh src/kiosk.sh src/adapter-*.sh src/reachability.sh src/machine-fixture.sh)"
+  if [ -z "$bad" ]; then
+    pass
+  else
+    fail "a host read outside the machine adapters under src/: $bad"
+  fi
 }
 
 # The plan and the run's own memory are the same list, for every invocation the
@@ -1298,7 +1343,7 @@ case_a_failure_needs_a_remedy() {
   local tmp
   tmp="$(mktemp -d)"
   copy_tree "$tmp"
-  sed -i 's/^    verdict ok "\$fw"$/    verdict fail "firewall broke"/' "$tmp/src/flow.sh"
+  sed -i 's/verdict ok "\$fw"/verdict fail "firewall broke"/' "$tmp/src/flow.sh"
   bash build.sh --tree "$tmp" --fixtures >/dev/null
   # a firewall the run would open, so the Check has a verdict to fail
   MACHINE_SHAPE=shape_ufw capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
@@ -1371,6 +1416,97 @@ case_no_lock_autostart() {
     'the no-lock autostart entry is not planned'
   assert_written "$NOLOCK_ENTRY" "disable-lock-screen true" 'the entry does not disable the lock screen'
   assert_written "$NOLOCK_ENTRY" "idle-delay 0" 'the entry does not disable idle blanking'
+}
+
+# ── Reachability (ADR-0009) ─────────────────────────────────────────────
+# One run, seam-only: every read is a Machine question, every side effect a
+# plan record, and the whole plan is pinned in tests/fixtures/plans/.
+
+case_reachability_plans_the_whole_run() {
+  capture_reachability -n
+  assert_ok
+  assert_planned "exec${TAB}apt-get${TAB}update${TAB}-y" 'the package index update is not planned'
+  assert_planned "exec${TAB}apt-get${TAB}install${TAB}-y${TAB}openssh-server" 'openssh-server is not planned'
+  assert_planned "exec${TAB}systemctl${TAB}enable${TAB}--now${TAB}ssh.service" 'the SSH unit is not enabled'
+  assert_planned "exec${TAB}install${TAB}-d${TAB}-m${TAB}700${TAB}-o${TAB}cybernexus${TAB}/home/cybernexus/.ssh" 'the .ssh directory is not planned'
+  assert_planned "append${TAB}/home/cybernexus/.ssh/authorized_keys" 'the key append is not planned'
+  assert_appended /home/cybernexus/.ssh/authorized_keys "$AGENT_KEY_FIXTURE" 'the appended key is not the agent key'
+}
+
+case_reachability_plan_is_the_record() {
+  export AGENT_KEY="$AGENT_KEY_FIXTURE" SUDO_USER=cybernexus
+  in_process enable-ssh.sh --dry-run
+  assert_ok
+  assert_plan_is_the_record "reachability base run"
+  unset AGENT_KEY SUDO_USER
+}
+
+case_reachability_firewall_states() {
+  MACHINE_SHAPE=shape_ufw capture_reachability -n
+  assert_ok
+  assert_planned "exec${TAB}ufw${TAB}allow${TAB}22/tcp" 'an active ufw is not opened'
+
+  MACHINE_SHAPE=shape_firewalld capture_reachability -n
+  assert_ok
+  assert_planned "exec${TAB}firewall-cmd${TAB}--permanent${TAB}--add-service=ssh" 'an active firewalld is not opened'
+
+  MACHINE_SHAPE=shape_ufw_inactive capture_reachability -n --plan-fail ufw
+  assert_ok
+  assert_planned "fail${TAB}warn${TAB}ufw${TAB}allow${TAB}22/tcp" 'an inactive ufw does not degrade under warn'
+  assert_contains "installed but inactive" 'the inactive firewall is not reported'
+
+  capture_reachability -n
+  assert_not_planned "ufw${TAB}allow" 'a machine with no firewall plans an allow'
+  assert_not_planned "firewall-cmd" 'a machine with no firewall plans a firewalld command'
+}
+
+case_reachability_unit_fallback() {
+  capture_reachability -n --plan-fail ssh.service
+  assert_ok
+  assert_planned "fail${TAB}fallback${TAB}systemctl${TAB}enable${TAB}--now${TAB}ssh.service" 'the first unit choice is not a fallback'
+  assert_planned "exec${TAB}systemctl${TAB}enable${TAB}--now${TAB}sshd.service" 'the alternative unit is not planned'
+}
+
+case_reachability_tunnel() {
+  HUB=agent@10.0.1.148 capture_reachability -n
+  assert_ok
+  assert_planned "exec${TAB}ssh-keygen${TAB}-t${TAB}ed25519" 'the tunnel key is not generated'
+  assert_planned "write${TAB}/etc/systemd/system/wall-tunnel.service" 'the tunnel unit is not written'
+  assert_written /etc/systemd/system/wall-tunnel.service "StrictHostKeyChecking=accept-new" 'the tunnel unit does not carry its host-key policy'
+  assert_written /etc/systemd/system/wall-tunnel.service "-R 2222:localhost:22 agent@10.0.1.148" 'the tunnel forward is wrong'
+  assert_planned "exec${TAB}systemctl${TAB}enable${TAB}--now${TAB}wall-tunnel.service" 'the tunnel unit is not enabled'
+  unset HUB
+}
+
+case_reachability_refuses_without_a_key() {
+  capture env SUDO_USER=cybernexus bash "$PUBLISHED/enable-ssh.sh" -n
+  assert_died "AGENT_KEY is required" 'a run without AGENT_KEY was accepted'
+}
+
+case_reachability_refuses_an_unknown_account() {
+  MACHINE_SHAPE=shape_no_account capture_reachability -n
+  assert_died "no such account: cybernexus" 'an unknown account was accepted'
+}
+
+case_reachability_is_idempotent() {
+  MACHINE_SHAPE=shape_key_authorized capture_reachability -n
+  assert_ok
+  assert_not_planned "append${TAB}/home/cybernexus/.ssh/authorized_keys" 'a second run appends the key again'
+  assert_contains "already authorized" 'the existing key is not recognized'
+}
+
+# The firewall question is one question with one answer (ADR-0009): the Flow's
+# Check reads the same state word Reachability reads.
+case_firewall_state_is_the_checks_question() {
+  MACHINE_SHAPE=shape_ufw capture_linux -n --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin
+  assert_ok
+  assert_check firewall ok "ufw-active" 'an active firewall does not read ok'
+  assert_planned "exec${TAB}ufw${TAB}allow${TAB}8420/tcp" 'the active firewall is not opened'
+
+  MACHINE_SHAPE=shape_ufw_inactive capture_linux -n --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin
+  assert_ok
+  assert_check firewall warn "ufw-inactive (installed but inactive" 'an installed-but-inactive firewall is not warned about'
+  assert_planned "exec${TAB}ufw${TAB}allow${TAB}8420/tcp" 'the allow is not still planned under warn'
 }
 
 # ── the admin helper's configure command ────────────────────────────────
