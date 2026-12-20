@@ -1,5 +1,16 @@
 #!/usr/bin/env bash
-# Generated from src/adapter-arch.sh, src/flow.sh and src/kiosk.sh by build.sh. Edit those files, not this one.
+# Generated from src/adapter-arch.sh, src/flow.sh, src/kiosk.sh and wall.json by build.sh. Edit those files, not this one.
+WALL_INSTALL_DIR='/opt/openskylight'
+WALL_PAYLOAD_FILE='openskylight.AppImage'
+WALL_UNIT='openskylight-kiosk.service'
+WALL_LAUNCHER='/usr/local/bin/openskylight-kiosk'
+WALL_KIOSK_USER='kiosk'
+WALL_APP_REPO='cyber-nexus-75/OpenSkyLight'
+WALL_COMPANION_PORT=8420
+WALL_HEALTH_PORT=8421
+WALL_ELF_MAGIC='7f454c46'
+WALL_ROLLBACK_SUFFIX='.good'
+WALL_SWAP_STAGING_SUFFIX='.new'
 
 # OpenSkyLight Linux kiosk bring-up for Microsoft Surface devices on CachyOS/Arch.
 #
@@ -122,9 +133,12 @@ ADAPTER_CONTRACT_FUNCTIONS="adapter_add_surface_repo adapter_install_surface_ker
 SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
 SURFACE_KEY_URL="https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc"
 MOK_PACKAGE="linux-surface-secureboot-mok"
-INSTALL_DIR="/opt/openskylight"
-DEFAULT_KIOSK_USER="kiosk"
-DEFAULT_APPIMAGE_REPO="cyber-nexus-75/OpenSkyLight"
+# The wall's layout is declared once, in wall.json, and inlined into every
+# published script by build.sh as WALL_* variables; these names are the flow's
+# own vocabulary for the same facts, so no reader depends on the emission.
+INSTALL_DIR="$WALL_INSTALL_DIR"
+DEFAULT_KIOSK_USER="$WALL_KIOSK_USER"
+DEFAULT_APPIMAGE_REPO="$WALL_APP_REPO"
 # Overridable so a case can point the release lookup at an endpoint it controls
 # instead of depending on the state of a real repository.
 GITHUB_API="${GITHUB_API:-https://api.github.com}"
@@ -132,7 +146,7 @@ GITHUB_API="${GITHUB_API:-https://api.github.com}"
 # reads to find its next version. A release that publishes the asset without it
 # installs a kiosk that cannot update itself.
 UPDATE_METADATA_ASSET="latest-linux.yml"
-COMPANION_PORT=8420
+COMPANION_PORT="$WALL_COMPANION_PORT"
 # Display managers a machine can plausibly run. greetd is deliberately absent:
 # it is Wayland-first, and its binary's presence does not imply an X11 session
 # this kiosk can autologin into.
@@ -1512,7 +1526,7 @@ install_appimage_runtime() {
 # no asset has nothing to fetch: it says so by name, and plans no download,
 # rather than inventing a URL the check record never reported.
 install_appimage() {
-  local url tmp
+  local url tmp payload
   url="$(fact payload_url)"
   if [ -z "$url" ]; then
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -1534,11 +1548,20 @@ install_appimage() {
   # busy executable fails with ETXTBSY (curl: (23) client returned ERROR on
   # write) — which is what a second run used to hit. A rename swaps the directory
   # entry, so the running instance keeps the old inode and the next start, or the
-  # next boot, gets the new one.
-  tmp="$INSTALL_DIR/.openskylight.AppImage.download"
+  # next boot, gets the new one. The staging name is the one wall.json declares,
+  # so the flow, the admin helper and the app's own updater stage the same way.
+  payload="$INSTALL_DIR/$WALL_PAYLOAD_FILE"
+  tmp="$payload$WALL_SWAP_STAGING_SUFFIX"
   run curl -fsSL "$url" -o "$tmp"
   run chmod 755 "$tmp"
-  run mv -f "$tmp" "$INSTALL_DIR/openskylight.AppImage"
+  run mv -f "$tmp" "$payload"
+  # The rollback copy the launcher restores from when a payload turns out not to
+  # be an AppImage: refreshed to the build just installed, so a later bad install
+  # cannot resurrect this build's predecessor. The stamp's values only the
+  # target knows (size, mtime), so they resolve there, not in the plan.
+  run cp -f "$payload" "$payload$WALL_ROLLBACK_SUFFIX"
+  run sh -c 'printf "%s %s" "$(stat -c %s "$1")" "$(stat -c %Y "$1")" > "$2"' \
+    _ "$payload" "$payload$WALL_ROLLBACK_SUFFIX.stamp"
 }
 
 # Ordered preference again, and the install is the same shape on both ports
@@ -1674,7 +1697,7 @@ main() {
 # the run would not produce: a step that cannot be described is skipped by name,
 # and a step whose value only the target machine can know resolves it there.
 
-KIOSK_LAUNCHER="/usr/local/bin/openskylight-kiosk"
+KIOSK_LAUNCHER="$WALL_LAUNCHER"
 
 # The command the launcher runs. The browser is resolved on the target when the
 # kiosk starts, not guessed here: a dry run on a laptop has no chromium, and the
@@ -1685,8 +1708,35 @@ kiosk_exec_line() {
     printf '[ -n "$chromium" ] || exit 1\n'
     printf 'exec "$chromium" --kiosk --noerrdialogs --disable-infobars --disable-session-crashed-bubble --touch-events=enabled --autoplay-policy=no-user-gesture-required %s' "$KIOSK_URL"
   else
-    printf 'exec %s/openskylight.AppImage --kiosk' "$INSTALL_DIR"
+    kiosk_payload_exec_lines
   fi
+}
+
+# The AppImage branch of the launcher, and the rollback the wall's comments have
+# always described: a payload that is not an AppImage — a .deb an update handed
+# over, a half-written download — is never exec'd. The launcher says so in the
+# journal ("not an AppImage", the line openskylight-admin status tells the
+# operator to grep), restores the rollback copy the payload step and the admin
+# helper keep in step, and exits non-zero when there is no valid copy. The ELF
+# magic is wall.json's declaration, the same one the admin helper's elf_ok
+# compares, so the two tests cannot drift apart.
+kiosk_payload_exec_lines() {
+  local payload="$INSTALL_DIR/$WALL_PAYLOAD_FILE"
+  printf 'payload="%s"\n' "$payload"
+  printf 'rollback="%s"\n' "$payload$WALL_ROLLBACK_SUFFIX"
+  printf 'elf_magic="%s"\n' "$WALL_ELF_MAGIC"
+  cat <<'LAUNCHER'
+elf() { [ "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "$elf_magic" ]; }
+if ! elf "$payload"; then
+  echo "not an AppImage: $payload; restoring the rollback copy" >&2
+  payload="$rollback"
+  if ! elf "$payload"; then
+    echo "not an AppImage: $payload; no rollback copy to restore" >&2
+    exit 1
+  fi
+fi
+exec "$payload" --kiosk
+LAUNCHER
 }
 
 kiosk_ensure_user() {
@@ -1766,7 +1816,7 @@ kiosk_hand_over_payload() {
 kiosk_install_unit() {
   local unit_dir="/home/$KIOSK_USER/.config/systemd/user"
   run mkdir -p "$unit_dir"
-  write_file "$unit_dir/openskylight-kiosk.service" <<EOF
+  write_file "$unit_dir/$WALL_UNIT" <<EOF
 [Unit]
 Description=OpenSkyLight Kiosk
 After=graphical-session.target
@@ -1793,8 +1843,8 @@ EOF
   # after a failed enable would be a second supervisor beside the autostart
   # entry, so it goes with the failure.
   if ! run fallback loginctl enable-linger "$KIOSK_USER" \
-    || ! run fallback systemctl --user --machine="$KIOSK_USER@.host" enable openskylight-kiosk.service; then
-    run rm -f "$unit_dir/openskylight-kiosk.service"
+    || ! run fallback systemctl --user --machine="$KIOSK_USER@.host" enable "$WALL_UNIT"; then
+    run rm -f "$unit_dir/$WALL_UNIT"
     return 1
   fi
 }
@@ -1815,7 +1865,7 @@ EOF
 
 kiosk_install_supervisor() {
   if kiosk_install_unit; then
-    log "Kiosk supervised by systemd user unit openskylight-kiosk.service (Restart=always)"
+    log "Kiosk supervised by systemd user unit $WALL_UNIT (Restart=always)"
   else
     log "Systemd user unit could not be enabled; falling back to XDG autostart for '$KIOSK_USER'"
     kiosk_install_autostart

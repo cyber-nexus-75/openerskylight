@@ -94,6 +94,24 @@ That is why the kiosk user owns the install directory, and why a release
 published without that metadata is a **Check record** rather than nothing.
 _Avoid_: Auto-update, upgrade, hotfix
 
+**Rollback copy**:
+The known-good **Payload** kept beside the live one (`openskylight.AppImage.good`
+with its `.stamp`), which the **Kiosk session**'s launcher restores when the live
+payload turns out not to be an AppImage — a `.deb` an update handed over, a
+half-written download — instead of exec'ing it. Written by the payload step at
+install time and kept in step by the admin helper, so a wall has something to
+restore before any admin install happens.
+_Avoid_: Backup, fallback image, previous version
+
+**Wall declarations**:
+`wall.json`, the one home for the facts of the wall's layout: install directory,
+payload file, unit name, launcher path, kiosk user, app repo, ports, the ELF
+magic, the rollback and staging suffixes. `build.sh` inlines them into every
+published script as `WALL_*` variables, so no module and no script re-declares
+a fact; the app repo vendors a copy and checks it stays fresh. A fact of the
+layout is declared here and read everywhere, never written down twice.
+_Avoid_: Constants file, config, environment file
+
 **Display manager**:
 The login service that starts the X session — lightdm, sddm, gdm/gdm3 — and where
 autologin is configured. A machine runs at most one: the active one is the
