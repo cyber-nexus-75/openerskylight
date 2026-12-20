@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The five things that need root on the wall, and nothing else.
+# The six things that need root on the wall, and nothing else.
 #
 # Source file: build.sh publishes this as scripts/openskylight-admin with the
 # wall.json declarations (WALL_*) inlined ahead of it, so every fact about the
@@ -8,8 +8,8 @@
 # The wall runs its display as the `kiosk` user in a *user* unit, so reading the
 # journal and editing settings needs no privilege — but restarting that unit,
 # putting a new AppImage in /opt, and reading what the display wrote all sit
-# behind root. Handing a remote agent a whole shell as root to do five things is
-# a lot of blast radius for a display that a family looks at; this is the five
+# behind root. Handing a remote agent a whole shell as root to do six things is
+# a lot of blast radius for a display that a family looks at; this is the six
 # things instead. `enable-admin.sh` installs it and authorizes it for one
 # account through /etc/sudoers.d.
 #
@@ -18,11 +18,16 @@
 #   openskylight-admin logs [n]       the unit's journal (default 100 lines)
 #   openskylight-admin install PATH   put an AppImage in place, then restart
 #   openskylight-admin install-latest download the newest release and do the same
+#   openskylight-admin configure PATH install an integrations.env for the boot import
 #
 # Every argument is checked here rather than trusted from the caller: `install`
 # will only write the one payload path, and only from a file that starts with the
 # ELF magic the launcher checks — the same magic, from the same wall.json, so
-# the two tests cannot drift apart.
+# the two tests cannot drift apart. `configure` will only write the one
+# integrations path, and only from a file whose every line is a known
+# integration KEY=VALUE — the app imports that file at boot through its own
+# connect paths, so the secrets are encrypted inside the kiosk session rather
+# than written into its settings database from outside.
 
 set -euo pipefail
 
@@ -32,6 +37,7 @@ GOOD="$PAYLOAD$WALL_ROLLBACK_SUFFIX"
 UNIT="$WALL_UNIT"
 HEALTH="http://127.0.0.1:$WALL_COMPANION_PORT/api/health"
 REPO="$WALL_APP_REPO"
+INTEGRATIONS="$WALL_INTEGRATIONS_FILE"
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 note() { printf '  %s\n' "$*"; }
@@ -155,12 +161,61 @@ cmd_install_latest() {
   cmd_install "$DOWNLOAD_DIR/update.AppImage"
 }
 
+# The integration keys the app's boot import reads. A file carrying anything
+# else is refused whole: this command writes one path, and only from a file
+# whose every line it has read.
+configure_key_ok() {
+  case "$1" in
+  CALDAV_URL | CALDAV_USERNAME | CALDAV_PASSWORD | \
+  NEXTCLOUD_WEBDAV_URL | NEXTCLOUD_USERNAME | NEXTCLOUD_PASSWORD | \
+  IMMICH_URL | IMMICH_API_KEY | \
+  HERMES_URL | HERMES_API_KEY | HERMES_MODEL) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+cmd_configure() {
+  local source=${1:-}
+  [ -n "$source" ] || die 'configure needs the path to an integrations.env file'
+  [ -f "$source" ] || die "no such file: $source"
+
+  local line key found=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    # leading whitespace, then blanks and comments are not records
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in '' | '#'*) continue ;; esac
+    line="${line#export }"
+    case "$line" in
+    *=*) ;;
+    *) die "configure refuses a line that is not KEY=VALUE: '$line' — nothing was changed" ;;
+    esac
+    key="${line%%=*}"
+    configure_key_ok "$key" ||
+      die "configure refuses unknown key '$key' — nothing was changed"
+    found=1
+  done < "$source"
+  [ "$found" -eq 1 ] || die 'configure found no integration keys in the file — nothing was changed'
+
+  local group
+  group=$(id -gn "$KIOSK_USER" 2>/dev/null || echo "$KIOSK_USER")
+  say "Installing integration credentials to $INTEGRATIONS"
+  rm -f "$INTEGRATIONS$WALL_SWAP_STAGING_SUFFIX" # a previous attempt that died before its rename
+  # Beside the target, then a rename, as with the payload: a half-written file
+  # is never the file the boot import reads. Mode 640 group kiosk: root writes
+  # it, the display reads it, nobody else does.
+  install -D -m 640 -g "$group" "$source" "$INTEGRATIONS$WALL_SWAP_STAGING_SUFFIX"
+  mv -f "$INTEGRATIONS$WALL_SWAP_STAGING_SUFFIX" "$INTEGRATIONS"
+  note "in place: mode 640, group $group"
+  note 'run openskylight-admin restart to load them now (the boot import also reads the file at every start)'
+}
+
 case "${1:-}" in
 status) cmd_status ;;
 restart) cmd_restart ;;
 logs) shift; cmd_logs "${1:-}" ;;
 install) shift; cmd_install "${1:-}" ;;
 install-latest) cmd_install_latest ;;
+configure) shift; cmd_configure "${1:-}" ;;
 *)
   say 'Usage: openskylight-admin <command>'
   note 'status                  what is running, from where, at what version'
@@ -168,6 +223,7 @@ install-latest) cmd_install_latest ;;
   note 'logs [n]                the unit journal (default 100 lines)'
   note 'install PATH            install an AppImage, then restart'
   note 'install-latest          download the newest release, install it, restart'
+  note 'configure PATH          install an integrations.env for the boot import'
   exit 2
   ;;
 esac

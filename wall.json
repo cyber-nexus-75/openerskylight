@@ -9,5 +9,6 @@
   "health_port": 8421,
   "elf_magic": "7f454c46",
   "rollback_suffix": ".good",
-  "swap_staging_suffix": ".new"
+  "swap_staging_suffix": ".new",
+  "integrations_file": "/etc/openskylight/integrations.env"
 }
