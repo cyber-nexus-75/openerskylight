@@ -681,7 +681,9 @@ skip() {
 # A side effect, and what happens when it fails. Every step crosses this seam,
 # either as argv (here) or as content on stdin (step_write below), so the failure
 # rule is one word at the call rather than a `|| log` at each of fifty of them:
-#   fatal     the run stops (the default: the bring-up cannot do without it)
+#   fatal     the run stops (the default: the bring-up cannot do without it),
+#             in both modes: a dry run dies where a real run dies, so an `if`
+#             condition around a step catches only warn and fallback returns
 #   warn      log it and carry on (nice-to-have, e.g. camera firmware)
 #   fallback  report the failure to the caller, which has an alternative
 # A dry run cannot fail a step on its own, so --plan-fail <word> fails any step
@@ -701,11 +703,14 @@ run() {
   if [ "$DRY_RUN" -eq 1 ]; then
     if plan_fails "$@"; then
       plan fail "$policy" "$@"
-      if [ "$policy" = "warn" ]; then
-        log "  warning: $* would fail (continuing)"
-        return 0
-      fi
-      return 1
+      case "$policy" in
+        warn)
+          log "  warning: $* would fail (continuing)"
+          return 0
+          ;;
+        fatal) die "step would fail: $*" ;;
+        *) return 1 ;;
+      esac
     fi
     plan exec "$@"
     return 0
@@ -787,11 +792,14 @@ step_write() {
   if [ "$DRY_RUN" -eq 1 ]; then
     if plan_fails "$dest"; then
       plan fail "$policy" "$dest"
-      if [ "$policy" = "warn" ]; then
-        log "  warning: $verb $dest would fail (continuing)"
-        return 0
-      fi
-      return 1
+      case "$policy" in
+        warn)
+          log "  warning: $verb $dest would fail (continuing)"
+          return 0
+          ;;
+        fatal) die "step would fail: $verb $dest" ;;
+        *) return 1 ;;
+      esac
     fi
     plan "$verb" "$dest"
     sed 's/^/    /'
