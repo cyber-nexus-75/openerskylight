@@ -34,6 +34,8 @@ The companion app's own authentication (e.g. `OSL_SERVER_TOKEN`) is the app's co
 sudo ufw allow from 192.168.1.0/24 to any port 8421 proto tcp
 ```
 
+**Remote deploy grant (optional).** With `GRANT_USER=<account>`, the installer also writes `/etc/sudoers.d/openskylight-health-install`, allowing that one account to run one root-owned file — `/usr/local/sbin/openskylight-health-install`, a copy of the published script fetched over HTTPS and syntax-checked before install — as root with no password and no arguments. It grants no shell and no arbitrary command, and is refused for root and for the `kiosk` account, which must never hold sudo rights. The residual risk is the server binary the installer fetches on each re-run: the unit executes it as `kiosk`, not root. Remove the grant with `sudo rm -f /etc/sudoers.d/openskylight-health-install /usr/local/sbin/openskylight-health-install`.
+
 **Server mode (`--kiosk-url`).** The kiosk browser loads the URL you pass. Use an `http://` LAN address or `https://`; do not point it at a public URL with embedded tokens — the URL is stored in plaintext in `/usr/local/bin/openskylight-kiosk` and the systemd unit, readable by the `kiosk` user and root only, but treat it as sensitive if it contains a token.
 
 **MOK enrollment password.** Generated fresh from `/dev/urandom` on every run, printed once to the terminal, and never written to disk or committed. Secure Boot stays enabled.

@@ -22,6 +22,17 @@
 # HEALTH_SRC=./openskylight-health installs a local copy instead of fetching.
 # HEALTH_PORT=8421 changes the port (default 8421); KIOSK_USER=kiosk changes
 # the account the server runs as.
+#
+# GRANT_USER=you additionally sets up a remote deploy path: it installs a
+# root-owned copy of this published script at
+# /usr/local/sbin/openskylight-health-install and authorizes that one account
+# to re-run exactly that file through sudo with no password — so the deploy
+# can be repeated or updated over SSH without a person at the wall. The copy
+# is fetched from RAW_BASE (the published script, not whatever local file was
+# piped in), takes no arguments, and grants no general root. Refused for root
+# and for the kiosk account, which must never hold sudo rights (SECURITY.md).
+# Remove it with:
+#   sudo rm -f /etc/sudoers.d/openskylight-health-install /usr/local/sbin/openskylight-health-install
 
 set -euo pipefail
 
@@ -79,6 +90,22 @@ else
 fi
 if [ "${DRY_RUN:-0}" != "1" ] && ss -ltn 2>/dev/null | grep -q ":$HEALTH_PORT "; then
   note "WARNING: something is already listening on port $HEALTH_PORT — the unit will fail to bind"
+fi
+
+# The grant is validated before anything is written: a real run that would
+# refuse at the end must refuse at the start instead.
+if [ -n "${GRANT_USER:-}" ]; then
+  case "$GRANT_USER" in
+    root|"$KIOSK_USER")
+      say "Refusing GRANT_USER=$GRANT_USER: root needs no grant, and the kiosk account must never hold sudo rights (see SECURITY.md)"
+      exit 1
+      ;;
+  esac
+  if ! getent passwd "$GRANT_USER" >/dev/null; then
+    say "GRANT_USER=$GRANT_USER: no such account — nothing will be granted"
+    exit 1
+  fi
+  note "remote deploy path: will grant $GRANT_USER one root-owned installer, no arguments"
 fi
 
 say '2/5  Installing the server'
@@ -187,6 +214,64 @@ else
     note "  systemctl --user --machine=$KIOSK_USER@.host status $UNIT_NAME"
     note "  journalctl --user --machine=$KIOSK_USER@.host -u $UNIT_NAME -n 20 --no-pager"
     exit 1
+  fi
+fi
+
+# ---------------------------------------------------------------- remote deploy path
+# Only when GRANT_USER is set. The grant is one root-owned file and no
+# arguments — the account can re-run the published installer as root and
+# nothing else: no shell, no arbitrary command, no kiosk account.
+if [ -n "${GRANT_USER:-}" ]; then
+  say "Optional  Remote deploy path for $GRANT_USER"
+  INSTALLER_DEST=/usr/local/sbin/openskylight-health-install
+  SUDOERS_DEST=/etc/sudoers.d/openskylight-health-install
+  SUDOERS_CONTENT="# Installed by openerskylight scripts/enable-health.sh (GRANT_USER=$GRANT_USER).
+# $GRANT_USER may re-run the wall's health-endpoint installer as root without
+# a password. The command is a root-owned copy of the published script and
+# takes no arguments — this grants no general root and no shell.
+$GRANT_USER ALL=(root) NOPASSWD: $INSTALLER_DEST \"\"
+"
+  if [ "${DRY_RUN:-0}" = "1" ]; then
+    note "+ fetch $RAW_BASE/enable-health.sh -> $INSTALLER_DEST (root:root, 755)"
+    note "+ write $SUDOERS_DEST:"
+    printf '%s\n' "$SUDOERS_CONTENT" | sed 's/^/    /'
+    note "+ prove: sudo -u $GRANT_USER sudo -n -l $INSTALLER_DEST"
+  else
+    # The granted copy is the published script fetched over HTTPS — not the
+    # local file that was piped in — so root only ever executes reviewed
+    # content. Pre-merge, point RAW_BASE at the branch; after merge, main.
+    note "fetching the published installer from $RAW_BASE/enable-health.sh"
+    if ! curl -fsSL --max-time 30 -o "$INSTALLER_DEST.new" "$RAW_BASE/enable-health.sh"; then
+      say 'Could not fetch the published installer — the deploy above stands, but no grant was written'
+      exit 1
+    fi
+    if ! bash -n "$INSTALLER_DEST.new"; then
+      say 'The fetched installer fails bash -n — no grant was written'
+      rm -f "$INSTALLER_DEST.new"
+      exit 1
+    fi
+    install -m 755 -o root -g root "$INSTALLER_DEST.new" "$INSTALLER_DEST"
+    rm -f "$INSTALLER_DEST.new"
+    note "installed root-owned copy: $INSTALLER_DEST"
+    TMP_SUDOERS=$(mktemp)
+    printf '%s' "$SUDOERS_CONTENT" >"$TMP_SUDOERS"
+    if visudo -c -f "$TMP_SUDOERS" >/dev/null 2>&1; then
+      install -m 440 -o root -g root "$TMP_SUDOERS" "$SUDOERS_DEST"
+      note "written: $SUDOERS_DEST"
+    else
+      note 'sudoers syntax check failed — the installer copy stays, but no grant was written'
+      rm -f "$TMP_SUDOERS"
+      exit 1
+    fi
+    rm -f "$TMP_SUDOERS"
+    if sudo -u "$GRANT_USER" sudo -n -l "$INSTALLER_DEST" >/dev/null 2>&1; then
+      note "PASS — $GRANT_USER can re-run the installer over SSH with no password:"
+      note "  ssh <wall> 'sudo -n $INSTALLER_DEST'"
+    else
+      note "FAIL — the sudo rule did not take effect — check: sudo -l -U $GRANT_USER"
+      exit 1
+    fi
+    note "to remove the grant: sudo rm -f $SUDOERS_DEST $INSTALLER_DEST"
   fi
 fi
 

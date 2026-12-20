@@ -128,6 +128,14 @@ It runs as the `kiosk` user in its own user unit, kept up at boot through linger
 
 Point Uptime Kuma at `http://<wall-ip>:8421/health` — it alerts on any non-200 — or have Nestwatch poll the same URL. The payload sha is recomputed only when the file changes (size or mtime), so a once-a-minute poll costs no disk I/O. Re-running the installer changes nothing (it checks before it writes); `DRY_RUN=1` prints every privileged command, `HEALTH_SRC=./openskylight-health` installs a local copy, `HEALTH_PORT` changes the port.
 
+**Remote deploy path.** Pass `GRANT_USER=you` to also authorize that one account to re-run the installer over SSH with no password: it installs a root-owned copy of the published script at `/usr/local/sbin/openskylight-health-install` plus a sudoers rule for exactly that file, no arguments — no general root, and refused for root and the kiosk account. Afterwards the whole deploy, or an update, is one command from anywhere:
+
+```bash
+ssh <wall> 'sudo -n /usr/local/sbin/openskylight-health-install'
+```
+
+Remove the grant with `sudo rm -f /etc/sudoers.d/openskylight-health-install /usr/local/sbin/openskylight-health-install`. Before this PR merges, point `RAW_BASE` at the branch so both fetches resolve.
+
 ## Security
 
 The kiosk uses LightDM, SDDM or GDM autologin (physical access = session access) and, unless `--skip-firewall` is passed, opens TCP 8420 for the companion web app to the LAN. See [SECURITY.md](SECURITY.md) for the full threat model and hardening options.
