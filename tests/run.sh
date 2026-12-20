@@ -1373,6 +1373,73 @@ case_no_lock_autostart() {
   assert_written "$NOLOCK_ENTRY" "idle-delay 0" 'the entry does not disable idle blanking'
 }
 
+# ── the admin helper's configure command ────────────────────────────────
+# openskylight-admin demands root, which the suite cannot be, so the case
+# builds a copy of the tree whose integrations file lives in a tmp dir and
+# puts a fake `id` first on PATH: -u answers 0 (the root gate passes) and
+# -gn answers the runner's own group, so `install -g` needs no privilege.
+# The file lands for real, so its mode and bytes are asserted, not a plan.
+case_configure_installs_only_known_integration_keys() {
+  local tmp
+  tmp="$(mktemp -d)"
+  copy_tree "$tmp"
+  sed -i "s|\"integrations_file\": \"/etc/openskylight/integrations.env\"|\"integrations_file\": \"$tmp/integrations.env\"|" "$tmp/wall.json"
+  bash build.sh --tree "$tmp" >/dev/null
+  mkdir -p "$tmp/bin"
+  cat > "$tmp/bin/id" <<'EOF'
+#!/bin/sh
+case "$1" in
+  -u) echo 0 ;;
+  -gn) echo "$FAKE_ID_GROUP" ;;
+  *) exec /usr/bin/id "$@" ;;
+esac
+EOF
+  chmod 755 "$tmp/bin/id"
+  local run=(env "PATH=$tmp/bin:$PATH" "FAKE_ID_GROUP=$(id -gn)" bash "$tmp/scripts/openskylight-admin")
+  local target="$tmp/integrations.env"
+
+  # an unknown key is refused whole, and nothing lands
+  printf 'HERMES_URL=http://10.0.1.20:8642\nEVIL_KEY=1\n' > "$tmp/bad-key.env"
+  capture "${run[@]}" configure "$tmp/bad-key.env"
+  assert_died "unknown key 'EVIL_KEY'" 'an unknown key was not refused'
+  if [ ! -e "$target" ]; then pass; else fail 'a refused file still landed'; fi
+
+  # a line that is not KEY=VALUE is refused whole
+  printf 'HERMES_URL=http://10.0.1.20:8642\nnot an assignment\n' > "$tmp/bad-line.env"
+  capture "${run[@]}" configure "$tmp/bad-line.env"
+  assert_died 'not KEY=VALUE' 'a non-assignment line was not refused'
+  if [ ! -e "$target" ]; then pass; else fail 'a refused file still landed'; fi
+
+  # a file with no integration keys at all is refused
+  printf '# only a comment\n\n' > "$tmp/empty.env"
+  capture "${run[@]}" configure "$tmp/empty.env"
+  assert_died 'no integration keys' 'a keyless file was not refused'
+  if [ ! -e "$target" ]; then pass; else fail 'a refused file still landed'; fi
+
+  # a good file lands at the declared path, mode 640, byte-identical
+  printf 'HERMES_URL=http://10.0.1.20:8642\nHERMES_API_KEY=secret\nCALDAV_URL=https://radicale.example.com\nCALDAV_USERNAME=family\nCALDAV_PASSWORD="quoted secret"\n' > "$tmp/good.env"
+  capture "${run[@]}" configure "$tmp/good.env"
+  assert_ok
+  if [ -f "$target" ] && [ "$(stat -c %a "$target")" = 640 ] && cmp -s "$tmp/good.env" "$target"; then
+    pass
+  else
+    fail 'the integrations file did not land at the declared path with mode 640 and the same bytes'
+  fi
+  assert_contains 'openskylight-admin restart' 'the install did not say how to load the credentials'
+
+  # a second configure replaces the file (the boot import re-reads on change)
+  printf 'IMMICH_URL=http://10.0.1.60:2283\nIMMICH_API_KEY=key2\n' > "$tmp/second.env"
+  capture "${run[@]}" configure "$tmp/second.env"
+  assert_ok
+  if cmp -s "$tmp/second.env" "$target"; then pass; else fail 'a second configure did not replace the file'; fi
+
+  # the usage line names the command
+  capture "${run[@]}"
+  assert_died 'configure PATH' 'the usage does not name configure'
+
+  rm -rf "$tmp"
+}
+
 # ── runner ──────────────────────────────────────────────────────────────
 
 main() {

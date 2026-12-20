@@ -11,6 +11,7 @@ WALL_HEALTH_PORT=8421
 WALL_ELF_MAGIC='7f454c46'
 WALL_ROLLBACK_SUFFIX='.good'
 WALL_SWAP_STAGING_SUFFIX='.new'
+WALL_INTEGRATIONS_FILE='/etc/openskylight/integrations.env'
 
 # OpenSkyLight Linux kiosk bring-up for Microsoft Surface devices on Debian/Ubuntu.
 #
