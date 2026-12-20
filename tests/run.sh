@@ -102,6 +102,13 @@ in_process() {
   rm -rf "$root"
 }
 
+# A tree copy for a case that breaks something on purpose: the whole tree
+# contract, not just src/ — build.sh reads wall.json too, so a copy without it
+# is a tree that cannot build for a reason the case did not choose.
+copy_tree() {
+  cp -r src wall.json "$1"/
+}
+
 # The files a plan writes, named once so an assertion says which file it means.
 KIOSK_UNIT=/home/kiosk/.config/systemd/user/openskylight-kiosk.service
 KIOSK_LAUNCHER=/usr/local/bin/openskylight-kiosk
@@ -398,11 +405,57 @@ case_the_published_scripts_are_current() {
   for name in setup-linux.sh setup-cachyos.sh; do
     cmp -s "$PUBLISHED/$name" "$name" || stale="$stale $name"
   done
+  cmp -s "$PUBLISHED/scripts/openskylight-admin" scripts/openskylight-admin \
+    || stale="$stale scripts/openskylight-admin"
   if [ -z "$stale" ]; then
     pass
   else
     fail "stale Published script(s):$stale — run build.sh and commit the result"
   fi
+}
+
+# wall.json is the one home for the wall's layout: change a declaration in a
+# tree copy and the build, and every plan it produces, follows it.
+case_wall_json_drives_the_build() {
+  local tmp
+  tmp="$(mktemp -d)"
+  copy_tree "$tmp"
+  sed -i 's|"install_dir": "/opt/openskylight"|"install_dir": "/srv/wall"|' "$tmp/wall.json"
+  bash build.sh --tree "$tmp" >/dev/null
+  capture bash "$tmp/setup-linux.sh" -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
+  rm -rf "$tmp"
+  assert_ok
+  assert_planned "exec${TAB}mkdir${TAB}-p${TAB}/srv/wall" \
+    'a changed declaration did not reach the plan'
+  assert_planned "exec${TAB}mv${TAB}-f${TAB}/srv/wall/openskylight.AppImage.new${TAB}/srv/wall/openskylight.AppImage" \
+    'the payload path did not follow the declaration'
+}
+
+# The launcher refuses a payload that is not an AppImage and restores the
+# rollback copy, in the journal words openskylight-admin status tells the
+# operator to grep — the rollback both repos' comments described before any
+# code performed it.
+case_launcher_restores_the_rollback_copy() {
+  capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
+  assert_ok
+  assert_written "$KIOSK_LAUNCHER" 'not an AppImage' \
+    'the launcher does not say why it refuses a payload'
+  assert_written "$KIOSK_LAUNCHER" 'elf_magic="7f454c46"' \
+    'the launcher does not carry the declared ELF magic'
+  assert_written "$KIOSK_LAUNCHER" 'payload="$rollback"' \
+    'the launcher does not restore the rollback copy'
+  assert_written "$KIOSK_LAUNCHER" 'no rollback copy to restore' \
+    'the launcher does not refuse when there is nothing to restore'
+}
+
+# The payload step writes the first rollback copy and its stamp, so a wall
+# brought up by the flow has something to restore before any admin install.
+case_payload_step_writes_the_rollback_copy() {
+  capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
+  assert_ok
+  assert_planned "exec${TAB}cp${TAB}-f${TAB}/opt/openskylight/openskylight.AppImage${TAB}/opt/openskylight/openskylight.AppImage.good" \
+    'the rollback copy was not planned'
+  assert_planned "stat -c %s" 'the stamp was not planned'
 }
 
 # A side effect is an argv, never a string handed to eval, so nothing in the seam
@@ -437,9 +490,13 @@ case_a_release_file_is_read_not_sourced() {
 # run asking the machine — the launcher's browser lookup happens on the target,
 # where a value may be resolved ([ADR-0002](../docs/adr/0002-a-plan-never-invents-a-value.md)).
 case_the_machine_is_read_through_one_seam() {
+  # The seam governs the bring-up's modules — the flow, the kiosk session and
+  # the port adapters, the modules build.sh publishes into the Published
+  # scripts. The admin helper is published from src/ too, but it is a root tool
+  # that answers the host directly by design, not a module of the bring-up.
   local pattern n
   for pattern in 'command -v ' 'df -Pm '; do
-    n="$(cat src/*.sh | grep -- "$pattern" | grep -vc 'printf' || true)"
+    n="$(cat src/flow.sh src/kiosk.sh src/adapter-*.sh | grep -- "$pattern" | grep -vc 'printf' || true)"
     if [ "$n" -eq 1 ]; then
       pass
     else
@@ -772,7 +829,7 @@ case_a_release_that_cannot_update_itself_says_so() {
 case_incomplete_adapter() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src "$tmp"/
+  copy_tree "$tmp"
   # Drop one procedure and one declaration from the Debian adapter.
   sed -i '/^adapter_install_surface_kernel() {/,/^}/d; /^ADAPTER_SUPPORTED_IDS=/d' "$tmp/src/adapter-debian.sh"
   bash build.sh --tree "$tmp" >/dev/null
@@ -788,7 +845,7 @@ case_empty_install_command() {
   # words would plan a step that installs nothing.
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src "$tmp"/
+  copy_tree "$tmp"
   sed -i 's/^ADAPTER_INSTALL_COMMAND=(.*)$/ADAPTER_INSTALL_COMMAND=()/' "$tmp/src/adapter-debian.sh"
   bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
@@ -800,7 +857,7 @@ case_check_table_guard() {
   # A check with no judge would put a record in the plan that means nothing.
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src "$tmp"/
+  copy_tree "$tmp"
   sed -i 's/^judge_curl() {/judge_curl_gone() {/' "$tmp/src/flow.sh"
   bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
@@ -815,7 +872,7 @@ case_probe_table_guard() {
   # would ask a question nothing reports.
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src "$tmp"/
+  copy_tree "$tmp"
   sed -i 's/^probe_firewall() {/probe_firewall_gone() {/' "$tmp/src/flow.sh"
   bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
@@ -881,7 +938,7 @@ case_step_table_guard() {
   # after the kernel and the payload are installed.
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src "$tmp"/
+  copy_tree "$tmp"
   sed -i 's/\[kernel\]=run_kernel_step /[kernel]=run_kernel_step_gone /' "$tmp/src/flow.sh"
   bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
@@ -1075,7 +1132,7 @@ case_summary_prints_the_mok_password() {
 case_check_row_needs_every_column() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src "$tmp"/
+  copy_tree "$tmp"
   sed -i 's/^check_row firewall local firewall firewall - -/check_row firewall local firewall/' "$tmp/src/flow.sh"
   bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
@@ -1101,7 +1158,7 @@ case_skipped_step_asks_nothing() {
 case_a_row_may_only_read_above_itself() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src "$tmp"/
+  copy_tree "$tmp"
   sed -i 's/^check_row curl local - curl - /check_row curl local - curl payload_url /' "$tmp/src/flow.sh"
   bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
@@ -1115,7 +1172,7 @@ case_a_row_may_only_read_above_itself() {
 case_verdict_vocabulary() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src "$tmp"/
+  copy_tree "$tmp"
   sed -i 's/^    verdict ok "\$bin"$/    verdict OK "$bin"/' "$tmp/src/flow.sh"
   bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
@@ -1129,7 +1186,7 @@ case_verdict_vocabulary() {
 case_a_failure_needs_a_remedy() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src "$tmp"/
+  copy_tree "$tmp"
   sed -i 's/^    verdict ok "\$fw"$/    verdict fail "firewall broke"/' "$tmp/src/flow.sh"
   bash build.sh --tree "$tmp" >/dev/null
   # a firewall the run would open, so the Check has a verdict to fail
@@ -1191,7 +1248,7 @@ case_launcher_finds_the_authority() {
   assert_written "$KIOSK_LAUNCHER" "WAYLAND_DISPLAY" 'the launcher does not carry the Wayland display name'
   assert_written "$KIOSK_LAUNCHER" '$HOME/.Xauthority' 'the launcher does not keep the conventional authority fallback'
   assert_written "$KIOSK_LAUNCHER" "gdm/Xauthority" 'the launcher does not keep the GDM authority fallback'
-  assert_written "$KIOSK_LAUNCHER" "openskylight.AppImage --kiosk" 'the launcher does not start the payload in kiosk mode'
+  assert_written "$KIOSK_LAUNCHER" 'exec "$payload" --kiosk' 'the launcher does not start the payload in kiosk mode'
 }
 
 case_no_lock_autostart() {

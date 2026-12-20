@@ -23,7 +23,7 @@ jobs:
         # tests/run.sh, so it runs here (in the smoke job) and on a maintainer's
         # machine from the same file.
         run: |
-          for f in setup-linux.sh setup-cachyos.sh build.sh tests/run.sh .github/scripts/feature-watch.sh; do
+          for f in setup-linux.sh setup-cachyos.sh scripts/openskylight-admin build.sh tests/run.sh .github/scripts/feature-watch.sh; do
             bash -n "$f"
           done
           bash setup-linux.sh -h >/dev/null
