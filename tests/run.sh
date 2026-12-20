@@ -1186,7 +1186,7 @@ case_a_row_may_only_read_above_itself() {
 case_step_needs_proven_before_the_run() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src "$tmp"/
+  copy_tree "$tmp"
   sed -i 's/\[mok\]=kernel/[mok]=kernl/' "$tmp/src/flow.sh"
   bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
@@ -1199,7 +1199,7 @@ case_step_needs_proven_before_the_run() {
 case_step_needs_only_above() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src "$tmp"/
+  copy_tree "$tmp"
   sed -i 's/\[mok\]=kernel/[mok]=payload/' "$tmp/src/flow.sh"
   bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
@@ -1211,7 +1211,7 @@ case_step_needs_only_above() {
 case_step_needs_key_is_a_step() {
   local tmp
   tmp="$(mktemp -d)"
-  cp -r src "$tmp"/
+  copy_tree "$tmp"
   sed -i 's/\[mok\]=kernel/[mokk]=kernel/' "$tmp/src/flow.sh"
   bash build.sh --tree "$tmp" >/dev/null
   capture bash "$tmp/setup-linux.sh" -n --kiosk-url http://127.0.0.1:8420/
