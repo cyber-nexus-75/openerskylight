@@ -1,0 +1,11 @@
+{
+  "cyber-nexus-75/OpenSkyLight": {
+    "tag": "v0.13.2",
+    "sha": "b841d0ff33984b6fb84855b8d41c4efed93c1368"
+  }
+,
+  "lowerygt/OpenSkyLight": {
+    "tag": "v0.8.0",
+    "sha": "ec4b3011c65f4c8f38fafeb307b2e046c3155727"
+  }
+}
