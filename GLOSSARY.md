@@ -1,8 +1,8 @@
 # OpenerSkyLight bring-up
 
 The vocabulary of running the OpenSkyLight app as a wall kiosk on a Microsoft
-Surface device under Linux: what a port is, what the flow knows, and what a run
-reports before it changes anything.
+Surface device under Linux, and of reaching that wall over SSH: what a port is,
+what the flow knows, and what a run reports before it changes anything.
 
 ## Language
 
@@ -106,6 +106,20 @@ The autologin session the display manager starts for the kiosk user, and the
 process it supervises. Exists only where an X11 session and a display manager
 are present.
 _Avoid_: Desktop, GUI, seat
+
+**Reachability**:
+The wall being reachable by the agent over SSH: the SSH server installed and
+enabled, the port open in the active firewall, and the agent's key authorized
+for the account a human logs in as. Where inbound routing fails, a **Tunnel**
+keeps the wall reachable through a hub instead. One run, idempotent, performed
+by a human — not a step of the bring-up.
+_Avoid_: Remote access, admin access, backdoor
+
+**Tunnel**:
+A persistent reverse SSH forward from the wall to a hub, kept open by a systemd
+unit, so the agent reaches the wall through the hub when the wall cannot be
+dialled into directly.
+_Avoid_: VPN, reverse proxy
 
 **Health endpoint**:
 The wall's own read-only status server (`scripts/openskylight-health`,

@@ -38,9 +38,11 @@ sudo ufw allow from 192.168.1.0/24 to any port 8421 proto tcp
 
 **Server mode (`--kiosk-url`).** The kiosk browser loads the URL you pass. Use an `http://` LAN address or `https://`; do not point it at a public URL with embedded tokens — the URL is stored in plaintext in `/usr/local/bin/openskylight-kiosk` and the systemd unit, readable by the `kiosk` user and root only, but treat it as sensitive if it contains a token.
 
+**SSH reachability (`enable-ssh.sh`).** Reachability is a separate one-run script, not part of the bring-up ([ADR-0008](docs/adr/0008-reachability-is-its-own-published-script.md)). It installs and enables an SSH server, opens TCP 22 in the firewall the machine has active — for the whole LAN, like the companion port above — and authorizes the agent's public key for the account that ran sudo. The key is passed as `AGENT_KEY` at run time and is not committed; anyone on the LAN can reach the SSH login, and only the holder of the matching private key gets in. With `HUB` set, the script also installs a root-owned `wall-tunnel.service` that dials out to the hub and keeps a reverse forward open. That unit runs `StrictHostKeyChecking=accept-new`: the hub's host key is trusted on first connect (TOFU), so an attacker who intercepts the first connection becomes the trusted hub. The tunnel key lives at `/root/.ssh/id_ed25519_walltunnel`, readable by root only.
+
 **MOK enrollment password.** Generated fresh from `/dev/urandom` on every run, printed once to the terminal, and never written to disk or committed. Secure Boot stays enabled.
 
-**No secrets in this repo.** The script contains no tokens, keys, or passwords. Do not commit `*.env`, credentials, or device-specific URLs.
+**No secrets in this repo.** The scripts contain no tokens, keys, or passwords: the agent key is passed as `AGENT_KEY` at run time, not committed. Do not commit `*.env`, credentials, or device-specific URLs.
 
 ## Reporting
 

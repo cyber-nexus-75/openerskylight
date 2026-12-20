@@ -1,0 +1,9 @@
+plan	exec	apt-get	update	-y
+plan	exec	apt-get	install	-y	openssh-server
+plan	exec	systemctl	enable	--now	ssh.service
+plan	exec	install	-d	-m	700	-o	cybernexus	/home/cybernexus/.ssh
+plan	exec	chown	cybernexus:	/home/cybernexus/.ssh
+plan	exec	touch	/home/cybernexus/.ssh/authorized_keys
+plan	exec	chown	cybernexus:	/home/cybernexus/.ssh/authorized_keys
+plan	exec	chmod	600	/home/cybernexus/.ssh/authorized_keys
+plan	append	/home/cybernexus/.ssh/authorized_keys

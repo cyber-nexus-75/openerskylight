@@ -97,10 +97,16 @@ require_fact() {
 #   command <name>           where the command resolves to
 #   free-mb <path>           megabytes free on that filesystem
 #   fetch <url>              the response body
+#   home <name>              the account's home directory
+#   firewall                 the firewall's state: none, <name>-inactive, <name>-active
+#   addresses                the machine's IP addresses, one per line
+#   hostname                 the machine's hostname
 # Questions that are a yes or no return a status instead:
 #   exists <path>            the path is there
 #   user <name>              the account exists
 #   reachable <url>          the host answered
+#   listening <port>         something listens on that TCP port
+#   tcp-reachable <host> <port>  the host answers on that TCP port
 #
 # MACHINE_ROOT points the run at a fixture machine instead; the suite is its only
 # caller.
@@ -123,15 +129,35 @@ machine_real() {
     user) id "$1" >/dev/null 2>&1 ;;
     fetch) curl -q -fsSL --max-time 15 "$1" 2>/dev/null || true ;;
     reachable) http_reachable "$1" ;;
+    home) getent passwd "$1" 2>/dev/null | cut -d: -f6 || true ;;
+    firewall)
+      # The state, not the binary: installed-but-inactive opens nothing now,
+      # though ufw persists a rule added while inactive. Asked through systemd
+      # so a dry run needs no root to answer it.
+      if [ -n "$(command -v ufw 2>/dev/null)" ]; then
+        if systemctl is-active --quiet ufw 2>/dev/null; then printf 'ufw-active\n'; else printf 'ufw-inactive\n'; fi
+      elif [ -n "$(command -v firewall-cmd 2>/dev/null)" ]; then
+        if systemctl is-active --quiet firewalld 2>/dev/null; then printf 'firewalld-active\n'; else printf 'firewalld-inactive\n'; fi
+      else
+        printf 'none\n'
+      fi
+      ;;
+    addresses) hostname -I 2>/dev/null || true ;;
+    hostname) hostname 2>/dev/null || true ;;
+    listening) ss -ltn 2>/dev/null | grep "LISTEN.*:$1 " >/dev/null ;;
+    tcp-reachable) tcp_reachable "$1" "$2" ;;
     *) die "unknown machine question '$question'" ;;
   esac
 }
 
 # The fixture machine: the same questions answered from one directory, so the
 # suite assembles a machine in one place. Files sit at their real paths under
-# MACHINE_ROOT, except the three questions a tree cannot express — which command
-# exists (bin/), what the filesystem reports (df) and which hosts answer
-# (network) — and a fetched URL's body (http/, named after the URL).
+# MACHINE_ROOT, except the questions a tree cannot express — which command
+# exists (bin/), what the filesystem reports (df), which hosts answer (network,
+# one URL or host:port per line), the firewall's state (firewall, one state word),
+# what listens (listening, one port per line), the machine's names (hostname,
+# addresses) and an account's home (users/<name> exists, answered /home/<name>) —
+# and a fetched URL's body (http/, named after the URL).
 machine_fixture() {
   local question="$1" root="${MACHINE_ROOT:-}" path
   shift
@@ -148,6 +174,12 @@ machine_fixture() {
     user) [ -e "$root/users/$1" ] ;;
     fetch) cat "$root/http/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')" 2>/dev/null || true ;;
     reachable) awk -v want="$1" '$1 == want {found = 1} END {exit !found}' "$root/network" 2>/dev/null ;;
+    home) [ -e "$root/users/$1" ] && printf '/home/%s\n' "$1" || true ;;
+    firewall) if [ -f "$root/firewall" ]; then cat "$root/firewall"; else printf 'none\n'; fi ;;
+    addresses) cat "$root/addresses" 2>/dev/null || true ;;
+    hostname) cat "$root/hostname" 2>/dev/null || true ;;
+    listening) grep -x "$1" "$root/listening" >/dev/null 2>&1 ;;
+    tcp-reachable) grep -x "$1:$2" "$root/network" >/dev/null 2>&1 ;;
     *) die "unknown machine question '$question'" ;;
   esac
 }
@@ -873,11 +905,11 @@ judge_kiosk_url() {
 judge_firewall() {
   local fw
   fw="$(fact firewall)"
-  if [ "$fw" = "none" ]; then
-    verdict warn "no ufw or firewalld; nothing to open for TCP $COMPANION_PORT"
-  else
-    verdict ok "$fw"
-  fi
+  case "$fw" in
+    none) verdict warn "no ufw or firewalld; nothing to open for TCP $COMPANION_PORT" ;;
+    *-active) verdict ok "$fw" ;;
+    *) verdict warn "$fw (installed but inactive; TCP $COMPANION_PORT is not open now)" ;;
+  esac
 }
 
 # The kiosk user is a fact, not a session question: with --skip-autologin the row's
@@ -938,6 +970,12 @@ http_reachable() {
   local code
   code="$(curl -q -sS -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null)" || return 1
   [ -n "$code" ] && [ "$code" != "000" ]
+}
+
+# Whether a host answers on a bare TCP port — the question the tunnel's hub
+# check asks, where no HTTP speaks.
+tcp_reachable() {
+  timeout 5 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null
 }
 
 # scheme://host[:port]/ from a URL, with path, query and fragment dropped.
@@ -1171,13 +1209,9 @@ probe_kiosk_url() {
 }
 
 probe_firewall() {
-  local state="none"
-  if [ -n "$(machine command ufw)" ]; then
-    state="ufw"
-  elif [ -n "$(machine command firewall-cmd)" ]; then
-    state="firewalld"
-  fi
-  record_fact firewall "$state"
+  # One question, one answer: the seam states the firewall's condition, and
+  # every reader — this Check and Reachability alike — reads the same word.
+  record_fact firewall "$(machine firewall)"
 }
 
 probe_kiosk_user() {
@@ -1371,12 +1405,23 @@ enroll_mok() {
 
 configure_firewall() {
   case "$(fact firewall)" in
-    ufw)
+    ufw-active)
       log "Allowing companion web app on TCP $COMPANION_PORT (ufw)"
       run warn ufw allow "$COMPANION_PORT/tcp" comment "OpenSkyLight companion"
       ;;
-    firewalld)
+    ufw-inactive)
+      # The port is not open now, but ufw persists a rule added while inactive:
+      # plan the allow under warn, so the sign-off reports the degradation.
+      log "ufw is installed but inactive; the rule is persisted and takes effect if ufw is enabled"
+      run warn ufw allow "$COMPANION_PORT/tcp" comment "OpenSkyLight companion"
+      ;;
+    firewalld-active)
       log "Allowing companion web app on TCP $COMPANION_PORT (firewalld)"
+      run warn firewall-cmd --add-port="$COMPANION_PORT/tcp"
+      run warn firewall-cmd --permanent --add-port="$COMPANION_PORT/tcp"
+      ;;
+    firewalld-inactive)
+      log "firewalld is installed but inactive; the allow is planned under warn and may degrade"
       run warn firewall-cmd --add-port="$COMPANION_PORT/tcp"
       run warn firewall-cmd --permanent --add-port="$COMPANION_PORT/tcp"
       ;;
