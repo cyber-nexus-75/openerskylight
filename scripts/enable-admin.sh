@@ -678,6 +678,9 @@ admin_preflight() {
   require_account_name "$TARGET_USER" "SUDO_USER"
   case "$TARGET_USER" in
     root)
+      if [ -n "${SUDO_USER:-}" ]; then
+        die "Refusing SUDO_USER=root: root needs no grant"
+      fi
       die "could not work out which account to authorize (SUDO_USER is empty); re-run as a normal user with sudo"
       ;;
     kiosk|"$KIOSK_USER")
@@ -705,7 +708,9 @@ admin_preflight() {
   if machine unit-active "$KIOSK_USER" "$WALL_UNIT"; then
     log "display unit: active (restart will work)"
   else
-    log "display unit: not active right now — restart will retry"
+    # A non-root dry run may not be allowed to read the kiosk user's manager.
+    # Lack of an affirmative answer is not proof that the unit is inactive.
+    log "display unit: not active or not readable — restart will retry"
   fi
 }
 

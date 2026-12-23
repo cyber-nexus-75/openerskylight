@@ -1963,14 +1963,19 @@ case_admin_preflight_warnings() {
 
   MACHINE_SHAPE=shape_admin_display_inactive capture_admin -n
   assert_ok
-  assert_contains 'display unit: not active right now' 'an inactive display unit is not reported honestly'
+  assert_contains 'display unit: not active or not readable' 'an inactive or unreadable display unit is not reported honestly'
 }
 
 case_admin_refuses_invalid_accounts_before_writing() {
   ADMIN_USER=root capture_admin -n
-  assert_died 'could not work out which account to authorize' 'root was accepted as the grant target'
+  assert_died 'Refusing SUDO_USER=root' 'explicit root was accepted as the grant target'
   assert_not_planned "exec${TAB}" 'a refused root target did not stop before side effects'
   assert_not_planned "write${TAB}" 'a refused root target planned a write'
+
+  MACHINE_SHAPE=shape_admin capture env -u SUDO_USER USER=root \
+    bash "$PUBLISHED_FIXTURES/scripts/enable-admin.sh" -n
+  assert_died 'SUDO_USER is empty' 'an unset sudo invoker did not get the legacy remedy'
+  assert_not_planned "exec${TAB}" 'an unset sudo invoker did not stop before side effects'
 
   ADMIN_USER=kiosk capture_admin -n
   assert_died 'Refusing SUDO_USER=kiosk' 'the kiosk account was granted sudo rights'
