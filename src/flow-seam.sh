@@ -5,10 +5,11 @@
 # module first in every Published script — before flow.sh, whose check table
 # calls log and die at source time (ADR-0005) — and alone with reachability.sh
 # for enable-ssh.sh, so a one-run script ships the seam and not the bring-up
-# depth it never calls (ADR-0008, ADR-0009).
+# depth it never calls (ADR-0009, ADR-0010).
 #
-# What lives here: the Machine question and its two adapters, the run record and
-# the plan, run/step_write with their policy words, log/die, require_root, the
+# What lives here: the Machine question and its real adapter (the fixture
+# adapter is emitted separately into test builds), the run record and the plan,
+# run/step_write with their policy words, log/die, require_root, the
 # shared flags, the shared sign-off, the shared firewall action, and package
 # installation for scripts that have no Port adapter to declare one.
 #
@@ -52,8 +53,11 @@ SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
 #   tcp-reachable <host> <port>  the host answers on that TCP port
 #   package-manager          the package manager binary: pacman, apt-get, dnf or none
 #
-# MACHINE_ROOT points the run at a fixture machine instead; the suite is its only
-# caller.
+# MACHINE_ROOT points the run at a fixture machine instead. The fixture adapter
+# lives in src/machine-fixture.sh, which build.sh emits only into test builds
+# (--fixtures): the published artifact never carries it, and require_machine_adapter
+# refuses the name in a build that does not, so the suite is its only caller by
+# construction rather than by comment.
 MACHINE_ADAPTER="${MACHINE_ADAPTER:-${MACHINE_ROOT:+fixture}}"
 MACHINE_ADAPTER="${MACHINE_ADAPTER:-real}"
 
@@ -92,7 +96,7 @@ machine_real() {
     tcp-reachable) tcp_reachable "$1" "$2" ;;
     package-manager)
       # The binary name, not a declaration: a one-run script has no Port adapter
-      # to declare one (ADR-0008), so the machine answers. Ordered preference,
+      # to declare one (ADR-0009), so the machine answers. Ordered preference,
       # the same shape as everywhere else.
       if [ -n "$(command -v pacman 2>/dev/null)" ]; then printf 'pacman\n'
       elif [ -n "$(command -v apt-get 2>/dev/null)" ]; then printf 'apt-get\n'
@@ -104,47 +108,21 @@ machine_real() {
   esac
 }
 
-# The fixture machine: the same questions answered from one directory, so the
-# suite assembles a machine in one place. Files sit at their real paths under
-# MACHINE_ROOT, except the questions a tree cannot express — which command
-# exists (bin/), what the filesystem reports (df), which hosts answer (network,
-# one URL or host:port per line), the firewall's state (firewall, one state word),
-# what listens (listening, one port per line), the machine's names (hostname,
-# addresses) and an account's home (users/<name> exists, answered /home/<name>) —
-# and a fetched URL's body (http/, named after the URL).
-machine_fixture() {
-  local question="$1" root="${MACHINE_ROOT:-}" path
-  shift
-  [ -n "$root" ] || die "a fixture machine needs MACHINE_ROOT: the directory to read the machine from"
-  root="${root%/}"
-  case "$question" in
-    read) cat "$root$1" 2>/dev/null || true ;;
-    exists) [ -e "$root$1" ] ;;
-    list) for path in "$root$1"/$2; do [ -e "$path" ] && basename "$path"; done; return 0 ;;
-    link) [ -L "$root$1" ] && readlink "$root$1" || true ;;
-    byte) od -An -tu1 -j"$2" -N1 "$root$1" 2>/dev/null | tr -d '[:space:]' || true ;;
-    command) [ -x "$root/bin/$1" ] && printf '%s' "$1" || true ;;
-    free-mb) awk -v want="$1" '$1 == want {print $2}' "$root/df" 2>/dev/null || true ;;
-    user) [ -e "$root/users/$1" ] ;;
-    fetch) cat "$root/http/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')" 2>/dev/null || true ;;
-    reachable) awk -v want="$1" '$1 == want {found = 1} END {exit !found}' "$root/network" 2>/dev/null ;;
-    home) [ -e "$root/users/$1" ] && printf '/home/%s\n' "$1" || true ;;
-    firewall) if [ -f "$root/firewall" ]; then cat "$root/firewall"; else printf 'none\n'; fi ;;
-    addresses) cat "$root/addresses" 2>/dev/null || true ;;
-    hostname) cat "$root/hostname" 2>/dev/null || true ;;
-    listening) grep -x "$1" "$root/listening" >/dev/null 2>&1 ;;
-    tcp-reachable) grep -x "$1:$2" "$root/network" >/dev/null 2>&1 ;;
-    package-manager)
-      # Answered from bin/, the same place the command question looks, so a
-      # fixture that already carries a package manager needs no new file.
-      local pm
-      for pm in pacman apt-get dnf; do
-        if [ -x "$root/bin/$pm" ]; then printf '%s\n' "$pm"; return 0; fi
-      done
-      printf 'none\n'
-      ;;
-    *) die "unknown machine question '$question'" ;;
-  esac
+# The machine seam dispatches on a name built from the environment
+# ("machine_$MACHINE_ADAPTER"), so the name is proved before the first question
+# is asked — the same declare -F idiom the port's contract uses. An adapter this
+# build does not carry refuses the run here, naming itself and listing what the
+# build does carry, instead of failing at the first Probe with "command not
+# found". In particular the fixture adapter exists only in test builds
+# (build.sh --fixtures): a published script that inherits MACHINE_ROOT — a root
+# run on the wall, say — stops here rather than reading a fixture machine while
+# its side effects land on the real one.
+require_machine_adapter() {
+  local name="machine_$MACHINE_ADAPTER" carried
+  if ! declare -F "$name" >/dev/null 2>&1; then
+    carried="$(compgen -A function | grep '^machine_' | grep -v '^machine$' | tr '\n' ' ')"
+    die "unknown machine adapter '$MACHINE_ADAPTER'; this build carries: ${carried% }"
+  fi
 }
 
 # An HTTP response of any code means the host answered; 000 means it did not.
@@ -268,7 +246,9 @@ skip() {
 # A side effect, and what happens when it fails. Every step crosses this seam,
 # either as argv (here) or as content on stdin (step_write below), so the failure
 # rule is one word at the call rather than a `|| log` at each of fifty of them:
-#   fatal     the run stops (the default: the bring-up cannot do without it)
+#   fatal     the run stops (the default: the bring-up cannot do without it),
+#             in both modes: a dry run dies where a real run dies, so an `if`
+#             condition around a step catches only warn and fallback returns
 #   warn      log it and carry on (nice-to-have, e.g. camera firmware)
 #   fallback  report the failure to the caller, which has an alternative
 # A dry run cannot fail a step on its own, so --plan-fail <word> fails any step
@@ -288,11 +268,14 @@ run() {
   if [ "$DRY_RUN" -eq 1 ]; then
     if plan_fails "$@"; then
       plan fail "$policy" "$@"
-      if [ "$policy" = "warn" ]; then
-        log "  warning: $* would fail (continuing)"
-        return 0
-      fi
-      return 1
+      case "$policy" in
+        warn)
+          log "  warning: $* would fail (continuing)"
+          return 0
+          ;;
+        fatal) die "step would fail: $*" ;;
+        *) return 1 ;;
+      esac
     fi
     plan exec "$@"
     return 0
@@ -345,11 +328,14 @@ step_write() {
   if [ "$DRY_RUN" -eq 1 ]; then
     if plan_fails "$dest"; then
       plan fail "$policy" "$dest"
-      if [ "$policy" = "warn" ]; then
-        log "  warning: $verb $dest would fail (continuing)"
-        return 0
-      fi
-      return 1
+      case "$policy" in
+        warn)
+          log "  warning: $verb $dest would fail (continuing)"
+          return 0
+          ;;
+        fatal) die "step would fail: $verb $dest" ;;
+        *) return 1 ;;
+      esac
     fi
     plan "$verb" "$dest"
     sed 's/^/    /'
@@ -462,7 +448,7 @@ summarize_records() {
 # reload vs no reload). The caller owns the policy for an ACTIVE firewall; an
 # installed-but-inactive firewall always plans the allow under warn, because
 # ufw persists a rule added while inactive and firewalld keeps its permanent
-# configuration (ADR-0008). firewalld reloads only when active: a reload applies
+# configuration (ADR-0009). firewalld reloads only when active: a reload applies
 # the permanent configuration to the running firewall, and an inactive one has
 # nothing to apply it to yet.
 #   firewall_open <state> <port> <policy> [comment]

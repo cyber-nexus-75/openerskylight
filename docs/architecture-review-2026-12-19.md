@@ -26,7 +26,7 @@ working tree before the report was rendered.
 
 | # | Candidate | Strength | State |
 |---|---|---|---|
-| 1 | enable-ssh.sh re-answers the Flow's questions outside every seam and guard | Strong | **landed** (as ADR-0008 + code) |
+| 1 | enable-ssh.sh re-answers the Flow's questions outside every seam and guard | Strong | **landed** (as ADR-0009 + code) |
 | 2 | The failure-policy word is parsed three times; `run`/`step_write` duplicate the dry-run branch | Strong | open |
 | 3 | The two Machine adapters are two copies of one case statement; `command` drifted in answer shape | Strong | open |
 | 4 | Sourcing a Published script arms an EXIT trap and picks a record filename at read time | Worth exploring | open |
@@ -38,7 +38,7 @@ working tree before the report was rendered.
 
 Candidate 1 was chosen, grilled through three rounds of decisions, and
 implemented the same session. The settled design is recorded in
-[ADR-0008](adr/0008-reachability-is-its-own-published-script.md); the glossary
+[ADR-0009](adr/0009-reachability-is-its-own-published-script.md); the glossary
 gained **Reachability** and **Tunnel**. In brief:
 
 - `src/reachability.sh` is a third **Published script**'s module — seam-only:
@@ -74,7 +74,7 @@ candidate 9.
   policy parse) and candidate 3 (the Machine adapters' duplicated case
   statement, with the `command` arm's answer-shape drift already reproduced)
   are the two Strong ones; 2 is also the natural precondition for extracting
-  the seam half of `flow.sh` that ADR-0008's third Published script now shares
+  the seam half of `flow.sh` that ADR-0009's third Published script now shares
   wholesale.
 - The sixth review's candidates 6–9 and its notes remain open; candidate 9 (the
   side-effect seam has one adapter) is now also the precondition for executing
@@ -82,9 +82,9 @@ candidate 9.
 - **Concurrent hand-written scripts appeared in the working tree during this
   pass** (`scripts/enable-admin.sh`, `enable-health.sh`, `enable-backup.sh`,
   `openskylight-*`, `iso/`) — ops scripts outside the seams, in tension with
-  ADR-0008's recorded decision that Reachability is not hand-written outside
+  ADR-0009's recorded decision that Reachability is not hand-written outside
   them. Some were committed on main during the pass. Whether that pattern is
-  accepted (and ADR-0008 amended) or those scripts should come under the seams
+  accepted (and ADR-0009 amended) or those scripts should come under the seams
   too is a decision for the next pass — this one flags it and does not relitigate
   it.
 - Plan output is the review surface: any candidate that changes a Plan record

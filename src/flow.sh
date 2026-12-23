@@ -38,9 +38,12 @@ ADAPTER_CONTRACT_FUNCTIONS="adapter_add_surface_repo adapter_install_surface_ker
 
 SURFACE_KEY_URL="https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc"
 MOK_PACKAGE="linux-surface-secureboot-mok"
-INSTALL_DIR="/opt/openskylight"
-DEFAULT_KIOSK_USER="kiosk"
-DEFAULT_APPIMAGE_REPO="cyber-nexus-75/OpenSkyLight"
+# The wall's layout is declared once, in wall.json, and inlined into every
+# published script by build.sh as WALL_* variables; these names are the flow's
+# own vocabulary for the same facts, so no reader depends on the emission.
+INSTALL_DIR="$WALL_INSTALL_DIR"
+DEFAULT_KIOSK_USER="$WALL_KIOSK_USER"
+DEFAULT_APPIMAGE_REPO="$WALL_APP_REPO"
 # Overridable so a case can point the release lookup at an endpoint it controls
 # instead of depending on the state of a real repository.
 GITHUB_API="${GITHUB_API:-https://api.github.com}"
@@ -48,7 +51,7 @@ GITHUB_API="${GITHUB_API:-https://api.github.com}"
 # reads to find its next version. A release that publishes the asset without it
 # installs a kiosk that cannot update itself.
 UPDATE_METADATA_ASSET="latest-linux.yml"
-COMPANION_PORT=8420
+COMPANION_PORT="$WALL_COMPANION_PORT"
 # Display managers a machine can plausibly run. greetd is deliberately absent:
 # it is Wayland-first, and its binary's presence does not imply an X11 session
 # this kiosk can autologin into.
@@ -317,7 +320,7 @@ step_for_flag() {
 # with no help text would make main log nothing or fail at the last moment, so
 # the table proves itself before the run starts, as the check table does.
 require_step_table() {
-  local step state missing=""
+  local step state needs missing="" seen=""
   for step in $STEP_ORDER; do
     declare -F "${STEP_RUN[$step]:-}" >/dev/null 2>&1 \
       || missing="$missing STEP_RUN[$step]=${STEP_RUN[$step]:-}"
@@ -326,6 +329,23 @@ require_step_table() {
     [ -z "$state" ] || declare -p "$state" >/dev/null 2>&1 || missing="$missing $state"
     [ -z "${STEP_FLAG[$step]:-}" ] || [ -n "${STEP_USAGE[$step]:-}" ] \
       || missing="$missing STEP_USAGE[$step]"
+    # A step may only need a step above it: main runs the table in this order.
+    needs="${STEP_NEEDS[$step]:-}"
+    if [ -n "$needs" ]; then
+      case " $seen " in
+        *" $needs "*) : ;;
+        *) missing="$missing STEP_NEEDS[$step]='$needs' (not a step above $step)" ;;
+      esac
+    fi
+    seen="${seen:+$seen }$step"
+  done
+  # The reverse direction: a need declared for a step the table does not run is
+  # never read, and the step it meant to gate runs ungated.
+  for step in "${!STEP_NEEDS[@]}"; do
+    case " $STEP_ORDER " in
+      *" $step "*) : ;;
+      *) missing="$missing STEP_NEEDS[$step] (not a step)" ;;
+    esac
   done
   [ -z "$missing" ] || die "the step table is incomplete; missing:$missing"
 }
@@ -1079,7 +1099,7 @@ install_appimage_runtime() {
 # no asset has nothing to fetch: it says so by name, and plans no download,
 # rather than inventing a URL the check record never reported.
 install_appimage() {
-  local url tmp
+  local url tmp payload
   url="$(fact payload_url)"
   if [ -z "$url" ]; then
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -1101,11 +1121,20 @@ install_appimage() {
   # busy executable fails with ETXTBSY (curl: (23) client returned ERROR on
   # write) — which is what a second run used to hit. A rename swaps the directory
   # entry, so the running instance keeps the old inode and the next start, or the
-  # next boot, gets the new one.
-  tmp="$INSTALL_DIR/.openskylight.AppImage.download"
+  # next boot, gets the new one. The staging name is the one wall.json declares,
+  # so the flow, the admin helper and the app's own updater stage the same way.
+  payload="$INSTALL_DIR/$WALL_PAYLOAD_FILE"
+  tmp="$payload$WALL_SWAP_STAGING_SUFFIX"
   run curl -fsSL "$url" -o "$tmp"
   run chmod 755 "$tmp"
-  run mv -f "$tmp" "$INSTALL_DIR/openskylight.AppImage"
+  run mv -f "$tmp" "$payload"
+  # The rollback copy the launcher restores from when a payload turns out not to
+  # be an AppImage: refreshed to the build just installed, so a later bad install
+  # cannot resurrect this build's predecessor. The stamp's values only the
+  # target knows (size, mtime), so they resolve there, not in the plan.
+  run cp -f "$payload" "$payload$WALL_ROLLBACK_SUFFIX"
+  run sh -c 'printf "%s %s" "$(stat -c %s "$1")" "$(stat -c %Y "$1")" > "$2"' \
+    _ "$payload" "$payload$WALL_ROLLBACK_SUFFIX.stamp"
 }
 
 # Ordered preference again, and the install is the same shape on both ports
@@ -1175,6 +1204,7 @@ main() {
   local step
   parse_args "$@"
   require_adapter_contract
+  require_machine_adapter
   require_check_table
   require_step_table
   preflight

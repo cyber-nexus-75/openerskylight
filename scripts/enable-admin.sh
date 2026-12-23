@@ -4,7 +4,7 @@
 # The wall runs its display as `kiosk` in a *user* unit, and the account you log
 # in with (`cybernexus`) is not root — so restarting the display or putting a new
 # AppImage in /opt has to be typed by a human at the machine. This installs
-# `openskylight-admin`, a small helper that does those five jobs, and authorizes
+# `openskylight-admin`, a small helper that does those six jobs, and authorizes
 # that one account to run that one file through sudo with no password.
 #
 # Run it once on the Surface, as a user with sudo:

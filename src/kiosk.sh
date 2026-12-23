@@ -12,7 +12,7 @@
 # the run would not produce: a step that cannot be described is skipped by name,
 # and a step whose value only the target machine can know resolves it there.
 
-KIOSK_LAUNCHER="/usr/local/bin/openskylight-kiosk"
+KIOSK_LAUNCHER="$WALL_LAUNCHER"
 
 # The command the launcher runs. The browser is resolved on the target when the
 # kiosk starts, not guessed here: a dry run on a laptop has no chromium, and the
@@ -23,8 +23,35 @@ kiosk_exec_line() {
     printf '[ -n "$chromium" ] || exit 1\n'
     printf 'exec "$chromium" --kiosk --noerrdialogs --disable-infobars --disable-session-crashed-bubble --touch-events=enabled --autoplay-policy=no-user-gesture-required %s' "$KIOSK_URL"
   else
-    printf 'exec %s/openskylight.AppImage --kiosk' "$INSTALL_DIR"
+    kiosk_payload_exec_lines
   fi
+}
+
+# The AppImage branch of the launcher, and the rollback the wall's comments have
+# always described: a payload that is not an AppImage — a .deb an update handed
+# over, a half-written download — is never exec'd. The launcher says so in the
+# journal ("not an AppImage", the line openskylight-admin status tells the
+# operator to grep), restores the rollback copy the payload step and the admin
+# helper keep in step, and exits non-zero when there is no valid copy. The ELF
+# magic is wall.json's declaration, the same one the admin helper's elf_ok
+# compares, so the two tests cannot drift apart.
+kiosk_payload_exec_lines() {
+  local payload="$INSTALL_DIR/$WALL_PAYLOAD_FILE"
+  printf 'payload="%s"\n' "$payload"
+  printf 'rollback="%s"\n' "$payload$WALL_ROLLBACK_SUFFIX"
+  printf 'elf_magic="%s"\n' "$WALL_ELF_MAGIC"
+  cat <<'LAUNCHER'
+elf() { [ "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "$elf_magic" ]; }
+if ! elf "$payload"; then
+  echo "not an AppImage: $payload; restoring the rollback copy" >&2
+  payload="$rollback"
+  if ! elf "$payload"; then
+    echo "not an AppImage: $payload; no rollback copy to restore" >&2
+    exit 1
+  fi
+fi
+exec "$payload" --kiosk
+LAUNCHER
 }
 
 kiosk_ensure_user() {
@@ -104,7 +131,7 @@ kiosk_hand_over_payload() {
 kiosk_install_unit() {
   local unit_dir="/home/$KIOSK_USER/.config/systemd/user"
   run mkdir -p "$unit_dir"
-  write_file "$unit_dir/openskylight-kiosk.service" <<EOF
+  write_file "$unit_dir/$WALL_UNIT" <<EOF
 [Unit]
 Description=OpenSkyLight Kiosk
 After=graphical-session.target
@@ -131,8 +158,8 @@ EOF
   # after a failed enable would be a second supervisor beside the autostart
   # entry, so it goes with the failure.
   if ! run fallback loginctl enable-linger "$KIOSK_USER" \
-    || ! run fallback systemctl --user --machine="$KIOSK_USER@.host" enable openskylight-kiosk.service; then
-    run rm -f "$unit_dir/openskylight-kiosk.service"
+    || ! run fallback systemctl --user --machine="$KIOSK_USER@.host" enable "$WALL_UNIT"; then
+    run rm -f "$unit_dir/$WALL_UNIT"
     return 1
   fi
 }
@@ -153,7 +180,7 @@ EOF
 
 kiosk_install_supervisor() {
   if kiosk_install_unit; then
-    log "Kiosk supervised by systemd user unit openskylight-kiosk.service (Restart=always)"
+    log "Kiosk supervised by systemd user unit $WALL_UNIT (Restart=always)"
   else
     log "Systemd user unit could not be enabled; falling back to XDG autostart for '$KIOSK_USER'"
     kiosk_install_autostart

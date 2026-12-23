@@ -1,6 +1,6 @@
 # The seam half is its own module, and every one-run script crosses it
 
-[ADR-0008](0008-reachability-is-its-own-published-script.md) moved
+[ADR-0009](0009-reachability-is-its-own-published-script.md) moved
 `enable-ssh.sh` into `src/` as a seam-only module and promised it would be
 built "from `src/reachability.sh` and the Flow's seam half". No such module
 existed: `flow.sh` mixed the seam (Machine adapters, run/step_write, the plan
@@ -10,9 +10,9 @@ steps, summary, main), so `build.sh` shipped all 1597 lines into
 dead depth in a file a user downloads. Meanwhile three more one-run scripts
 (`scripts/enable-admin.sh`, `scripts/enable-backup.sh`,
 `scripts/enable-health.sh`) sat hand-written outside every seam, which is
-exactly the state ADR-0008 dropped for `enable-ssh.sh`: outside the guards
+exactly the state ADR-0009 dropped for `enable-ssh.sh`: outside the guards
 (they grep `src/*.sh`), outside the suite's subject, with no case able to see
-them — and the firewall contradiction and the placeholder values ADR-0008 and
+them — and the firewall contradiction and the placeholder values ADR-0009 and
 ADR-0002 killed were alive again there.
 
 The split: `src/flow-seam.sh` holds the seam, `src/flow.sh` keeps the depth, and
@@ -33,10 +33,10 @@ declare `ADAPTER_INSTALL_COMMAND`), and `require_safe_words` beside
 ## Considered Options
 
 - **Leave `flow.sh` whole; let each one-run script duplicate the seam**
-  (dropped). It is the pre-ADR-0008 failure mode: every host read and every
+  (dropped). It is the pre-ADR-0009 failure mode: every host read and every
   side effect re-derived per script, diverging silently — the firewall
   contradiction reproduced inside `src/` itself.
-- **Give one-run scripts the full Flow machinery** (dropped). ADR-0008 already
+- **Give one-run scripts the full Flow machinery** (dropped). ADR-0009 already
   dropped this: the Flow's depth exists for a repeatable bring-up with a
   many-mode flag matrix, and a one-run idempotent fixer does not pay for it.
 - **Ship the whole Flow in every one-run script** (dropped). It keeps one
@@ -53,14 +53,14 @@ declare `ADAPTER_INSTALL_COMMAND`), and `require_safe_words` beside
   the caller owns the policy for an *active* firewall (the Flow warns,
   Reachability is fatal — without the port open, Reachability has not done the
   one thing it exists to do); an installed-but-inactive firewall always plans
-  the allow under `warn` (ADR-0008's reasoning); firewalld uses `--add-port`
+  the allow under `warn` (ADR-0009's reasoning); firewalld uses `--add-port`
   uniformly and reloads only when active.
 - `--plan-fail` is repeatable with append semantics in every Published script;
   Reachability's overwrite semantics are gone.
 - Every Published script signs off from its own run record
   (`summarize_records`); the Flow's `summary` composes it with the step table's
   next actions and the MOK facts.
-- The ADR-0008 shape — seam-only module in `src/`, own entry point, built by
+- The ADR-0009 shape — seam-only module in `src/`, own entry point, built by
   `build.sh`, pinned whole in `tests/plans.list` — now governs every one-run
   script. The three hand-written `scripts/` files migrate in follow-up PRs
   (health, then admin, then backup), each landing in the same PR the pinned
