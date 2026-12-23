@@ -899,7 +899,11 @@ DRY_RUN_TARGETS="/tmp/linux-surface-key.asc
 /etc/sudoers.d/openskylight-health-install
 /etc/sudoers.d/openskylight-health-install.new
 /home/kiosk/.config/systemd/user/openskylight-health.service
-/home/kiosk/.config/systemd/user/openskylight-health.service.new"
+/home/kiosk/.config/systemd/user/openskylight-health.service.new
+/usr/local/sbin/openskylight-admin
+/usr/local/sbin/openskylight-admin.new
+/etc/sudoers.d/openskylight-admin
+/etc/sudoers.d/openskylight-admin.new"
 
 # A path's state, without reading it: whether it is there at all, and its size
 # and mtime when it is. Enough to notice a write, and it works on files this
@@ -926,6 +930,8 @@ case_dry_run_changes_nothing() {
   GRANT_USER=cybernexus capture_health --dry-run
   assert_ok
   unset GRANT_USER
+  capture_admin --dry-run
+  assert_ok
   for path in $DRY_RUN_TARGETS; do path_state "$path"; done > "$dir/after"
   if cmp -s "$dir/before" "$dir/after"; then
     pass

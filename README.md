@@ -160,8 +160,9 @@ The kiosk uses LightDM, SDDM or GDM autologin (physical access = session access)
 
 ## Repository layout
 
-`setup-linux.sh`, `setup-cachyos.sh`, `enable-ssh.sh` and `scripts/enable-health.sh` are **Published scripts**: generated, so a
-device can be provisioned from one file. Edit `src/` and `wall.json`, then regenerate:
+`setup-linux.sh`, `setup-cachyos.sh`, `enable-ssh.sh`, `scripts/enable-health.sh`
+and `scripts/enable-admin.sh` are **Published scripts**: generated, so a device
+can be provisioned from one file. Edit `src/` and `wall.json`, then regenerate:
 
 ```bash
 ./build.sh                 # the Published scripts and the admin helper, in place
@@ -169,7 +170,7 @@ device can be provisioned from one file. Edit `src/` and `wall.json`, then regen
 ```
 
 - `wall.json` – the wall's one declarations file: every fact about its layout (install directory, payload file, unit name, launcher path, kiosk user, app repo, ports, the ELF magic, the rollback and staging suffixes, the integrations file). `build.sh` inlines it into each published script as `WALL_*` variables, so no module and no script re-declares a fact; the OpenSkyLight app repo vendors a copy and checks it stays fresh.
-- `src/flow-seam.sh` – the Flow's seam half ([ADR-0010](docs/adr/0010-the-seam-half-is-its-own-module.md)): the Machine question and real adapter, `run`/`step_write`, the plan and run record, shared flags and sign-off, the firewall action, and package installation for one-run scripts. `build.sh` emits it after a Port adapter and before `src/flow.sh` in every Published script crossing this seam, and without the Flow's depth in a one-run script.
+- `src/flow-seam.sh` – the Flow's seam half ([ADR-0010](docs/adr/0010-the-seam-half-is-its-own-module.md)): the Machine question and real adapter, `run`/`step_write`, the plan and run record, shared flags and sign-off, the firewall action, package installation, and shared staged-install and sudoers procedures for one-run scripts. `build.sh` emits it after a Port adapter and before `src/flow.sh` in every Published script crossing this seam, and without the Flow's depth in a one-run script.
 - `src/flow.sh` – the Flow's depth half: argument policy, the probes, the fact store they record into (`record_fact` / `fact` / `require_fact`), the check table — one row per check, written as one call carrying its dry-run policy, the step whose gate decides whether it is asked, the facts it records and the facts it reads, and the remedy a failure prints, with the Probe `probe_<label>` and the verdict `judge_<label>` named after the label — preflight and its check records, the payload and browser installs, the summary and the firewall policy. It crosses the seam above rather than re-declaring it.
 - `src/kiosk.sh` – the kiosk session: the kiosk user, the payload handover (so the app owns the file it updates), the launcher, one supervisor (systemd user unit, else XDG autostart), and the autologin entry for the display manager the machine is running. `install_kiosk_session` is its interface; nothing above it decides which manager or which supervisor to use.
 - `src/machine-fixture.sh` – the fixture Machine adapter, emitted only into test builds (`build.sh --fixtures`) between markers; the plain build never carries it, and `require_machine_adapter` refuses its name in a build that does not ([ADR-0008](docs/adr/0008-the-suite-tests-two-builds.md)).
