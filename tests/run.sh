@@ -1509,6 +1509,20 @@ case_reachability_plans_the_whole_run() {
   assert_appended /home/cybernexus/.ssh/authorized_keys "$AGENT_KEY_FIXTURE" 'the appended key is not the agent key'
 }
 
+case_reachability_legacy_dry_run_env() {
+  # The pre-seam script honored this env interface. Losing it under sudo could
+  # turn an expected preview into a real SSH installation and key write.
+  DRY_RUN=1 capture_reachability
+  assert_ok
+  assert_contains 'Dry-run mode' 'legacy DRY_RUN=1 no longer selects a Reachability dry run'
+  assert_planned "exec${TAB}apt-get" 'legacy DRY_RUN=1 did not produce a Reachability plan'
+
+  DRY_RUN=maybe capture_reachability -n
+  assert_died 'DRY_RUN must be 0 or 1' 'an invalid Reachability DRY_RUN value was accepted'
+  assert_not_planned "exec${TAB}" 'an invalid Reachability DRY_RUN value reached side effects'
+  unset DRY_RUN
+}
+
 case_reachability_plan_is_the_record() {
   export AGENT_KEY="$AGENT_KEY_FIXTURE" SUDO_USER=cybernexus
   in_process enable-ssh.sh --dry-run
@@ -1613,6 +1627,10 @@ case_health_plans_the_whole_run() {
   assert_not_planned "exec${TAB}ufw" 'a machine with no firewall plans a ufw command'
   assert_not_planned "exec${TAB}firewall-cmd" 'a machine with no firewall plans a firewalld command'
   assert_not_planned "chown${TAB}-R" 'the installer reowns the whole .config tree'
+  assert_planned "exec${TAB}mkdir${TAB}-p${TAB}/home/kiosk/.config${TAB}/home/kiosk/.config/systemd${TAB}/home/kiosk/.config/systemd/user" \
+    'the explicit unit directories are not created without mode-forcing'
+  assert_not_planned "install${TAB}-d${TAB}-m${TAB}755${TAB}/home/kiosk/.config" \
+    'the installer resets modes on existing config directories'
   assert_contains 'http://10.0.1.50:8421/health' 'the monitor URL does not come from Machine addresses'
   assert_contains 'Summary:' 'the health run has no record-derived sign-off'
 }
@@ -1630,6 +1648,9 @@ case_health_legacy_dry_run_env() {
   assert_ok
   assert_contains 'Dry-run mode' 'legacy DRY_RUN=1 no longer selects a dry run'
   assert_planned "exec${TAB}curl" 'legacy DRY_RUN=1 did not produce a plan'
+
+  DRY_RUN=0 capture_health -n
+  assert_ok
 
   DRY_RUN=maybe capture_health -n
   assert_died 'DRY_RUN must be 0 or 1' 'an invalid legacy DRY_RUN value was accepted'

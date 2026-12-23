@@ -57,8 +57,10 @@ gained **Reachability** and **Tunnel**. In brief:
   guard was rewritten from "count == 1" to containment inside the adapter bodies
   — the seam grew, and the old proxy no longer expressed its intent.
 - Interface changes: `AGENT_KEY` is a required environment variable (it was a
-  committed literal); `--dry-run`/`-n` replaces `DRY_RUN=1`; `--plan-fail` added
-  for parity; `HUB=` kept; the Tunnel keeps `StrictHostKeyChecking=accept-new`
+  committed literal); `--dry-run`/`-n` initially replaced `DRY_RUN=1`;
+  `--plan-fail` was added for parity (PR #45 later restored `DRY_RUN=1` as an
+  alias after review found that erasing it could turn a preview into a real
+  root run); `HUB=` kept; the Tunnel keeps `StrictHostKeyChecking=accept-new`
   (TOFU), now documented in `SECURITY.md`.
 - The suite went `239 → 288` cases; `tests/plans.list` gained `ssh-base` and
   `ssh-tunnel` rows pinning whole plans, and the four existing pins re-recorded

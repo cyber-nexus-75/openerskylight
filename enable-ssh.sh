@@ -162,7 +162,7 @@ tcp_reachable() {
 # Preserve a legacy one-run script's env value before initializing the shared
 # flag. A one-run module must explicitly honor or refuse it; silently erasing
 # DRY_RUN=1 could turn an expected dry run into a real root install.
-# shellcheck disable=SC2034 # only the health module reads this; other scripts do not.
+# shellcheck disable=SC2034 # only the one-run modules read this; the Flow does not.
 OSL_DRY_RUN_ENV="${DRY_RUN:-0}"
 DRY_RUN=0
 PLAN_FAIL_WORDS="${OSL_PLAN_FAIL:-}"
@@ -570,11 +570,18 @@ Environment:
   SUDO_USER   the account to authorize (default: whoever ran sudo)
   HUB         user@host — the hub to dial out to
 
+DRY_RUN=0 selects a real run; DRY_RUN=1 remains an alias for --dry-run/-n.
+Values other than 0 or 1 are refused.
 USAGE
 }
 
 parse_reachability_args() {
   local n
+  case "${OSL_DRY_RUN_ENV:-0}" in
+    0) ;;
+    1) DRY_RUN=1 ;;
+    *) die "DRY_RUN must be 0 or 1 (use --dry-run/-n)" ;;
+  esac
   while [ $# -gt 0 ]; do
     # The shared flags come from the seam, so --plan-fail means here what it
     # means in the Flow: repeatable, appending.

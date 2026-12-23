@@ -30,8 +30,9 @@ Environment (all optional):
   RAW_BASE=URL          override the published-file base URL
   GRANT_USER=NAME       additionally grant NAME one no-argument root installer
 
-DRY_RUN=1 remains an alias for --dry-run/-n; other DRY_RUN values are refused.
---plan-fail is repeatable and appends, like every script crossing this seam.
+DRY_RUN=0 selects a real run; DRY_RUN=1 remains an alias for --dry-run/-n.
+Values other than 0 or 1 are refused. --plan-fail is repeatable and appends,
+like every script crossing this seam.
 USAGE
 }
 
@@ -246,8 +247,9 @@ health_user_unit() {
   require_safe_words "$KIOSK_HOME" "the kiosk home"
 
   # Name only the directories this installer owns; never reown the kiosk
-  # user's whole .config tree. The login group resolves on the target.
-  run install -d -m 755 "$config_dir" "$systemd_dir" "$unit_dir"
+  # user's whole .config tree or force modes on existing, hardened directories.
+  # The login group resolves on the target.
+  run mkdir -p "$config_dir" "$systemd_dir" "$unit_dir"
   run chown "$KIOSK_USER": "$config_dir" "$systemd_dir" "$unit_dir"
   write_file "$staging" <<UNIT
 [Unit]

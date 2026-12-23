@@ -148,7 +148,7 @@ tcp_reachable() {
 # Preserve a legacy one-run script's env value before initializing the shared
 # flag. A one-run module must explicitly honor or refuse it; silently erasing
 # DRY_RUN=1 could turn an expected dry run into a real root install.
-# shellcheck disable=SC2034 # only the health module reads this; other scripts do not.
+# shellcheck disable=SC2034 # only the one-run modules read this; the Flow does not.
 OSL_DRY_RUN_ENV="${DRY_RUN:-0}"
 DRY_RUN=0
 PLAN_FAIL_WORDS="${OSL_PLAN_FAIL:-}"

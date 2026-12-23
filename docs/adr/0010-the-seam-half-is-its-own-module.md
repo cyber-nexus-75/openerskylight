@@ -64,10 +64,13 @@ systemd's, not a URL's percent-encoding.
   the shared flag, so a one-run module cannot silently erase an expected dry
   run. This capture belongs to the seam because the seam owns `DRY_RUN`
   initialization; it is not a Health procedure waiting for a second consumer.
-  Health honors `DRY_RUN=1` as an alias for `--dry-run` and refuses other
-  values. Its real installs compare staged bytes; a real-machine dry run wrote
-  no staging file and therefore conservatively plans replacement rather than
-  claiming an identical-file skip.
+  Reachability and Health honor `DRY_RUN=1` as an alias for `--dry-run`;
+  `DRY_RUN=0` selects a real run, and values other than 0 or 1 are refused.
+  The setup Flow never had this legacy env interface and does not consume the
+  capture. Health's real installs compare staged bytes; a real-machine dry run
+  wrote no staging file and therefore conservatively plans replacement rather
+  than claiming an identical-file skip. It creates missing directories with
+  `mkdir -p`, so existing hardened directory modes are not reset.
 - Every script crossing the seam uses the same repeatable, append-style
   `--plan-fail` parser; Reachability's separate parser is gone. Current `main`
   had already changed Reachability's own copy to append, so this PR preserves

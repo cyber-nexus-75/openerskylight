@@ -3,7 +3,7 @@ plan	exec	chown	root:	/usr/local/sbin/openskylight-health.new
 plan	exec	chmod	755	/usr/local/sbin/openskylight-health.new
 plan	exec	mv	-f	/usr/local/sbin/openskylight-health.new	/usr/local/sbin/openskylight-health
 plan	exec	loginctl	enable-linger	kiosk
-plan	exec	install	-d	-m	755	/home/kiosk/.config	/home/kiosk/.config/systemd	/home/kiosk/.config/systemd/user
+plan	exec	mkdir	-p	/home/kiosk/.config	/home/kiosk/.config/systemd	/home/kiosk/.config/systemd/user
 plan	exec	chown	kiosk:	/home/kiosk/.config	/home/kiosk/.config/systemd	/home/kiosk/.config/systemd/user
 plan	write	/home/kiosk/.config/systemd/user/openskylight-health.service.new
 plan	exec	chown	kiosk:	/home/kiosk/.config/systemd/user/openskylight-health.service.new
