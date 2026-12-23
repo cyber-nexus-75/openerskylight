@@ -105,11 +105,22 @@ capture_reachability() {
   capture env AGENT_KEY="$AGENT_KEY_FIXTURE" SUDO_USER=cybernexus ${HUB:+HUB="$HUB"} bash "$PUBLISHED_FIXTURES/enable-ssh.sh" "$@"
 }
 
-# The entry point a Published script runs when executed: the Flow's main, or
-# Reachability's own (ADR-0009).
+# Health keeps its public scripts/ path and its env configuration. Every case
+# starts with a kiosk account and python3; case-specific shapes come after, so
+# they can remove or change what the base health shape added.
+capture_health() {
+  MACHINE_SHAPE="shape_health${MACHINE_SHAPE:+ $MACHINE_SHAPE}"
+  capture env ${GRANT_USER:+GRANT_USER="$GRANT_USER"} ${HEALTH_SRC:+HEALTH_SRC="$HEALTH_SRC"} \
+    ${HEALTH_PORT:+HEALTH_PORT="$HEALTH_PORT"} ${KIOSK_USER:+KIOSK_USER="$KIOSK_USER"} \
+    ${RAW_BASE:+RAW_BASE="$RAW_BASE"} bash "$PUBLISHED_FIXTURES/scripts/enable-health.sh" "$@"
+}
+
+# The entry point a Published script runs when executed: the Flow's main, or a
+# one-run script's own (Reachability, Health endpoint).
 entry_of() {
   case "$1" in
     enable-ssh.sh) printf 'reachability_main' ;;
+    scripts/enable-health.sh) printf 'health_main' ;;
     *) printf 'main' ;;
   esac
 }
@@ -153,6 +164,14 @@ SDDM_CONF=/etc/sddm.conf.d/70-openskylight-kiosk.conf
 GDM_CONF=/etc/gdm/custom.conf
 ACCOUNTS_FILE=/var/lib/AccountsService/users/kiosk
 NOLOCK_ENTRY=/home/kiosk/.config/autostart/osl-disable-screen-lock.desktop
+HEALTH_SERVER=/usr/local/sbin/openskylight-health
+HEALTH_SERVER_STAGING=/usr/local/sbin/openskylight-health.new
+HEALTH_UNIT=/home/kiosk/.config/systemd/user/openskylight-health.service
+HEALTH_UNIT_STAGING=/home/kiosk/.config/systemd/user/openskylight-health.service.new
+HEALTH_INSTALLER=/usr/local/sbin/openskylight-health-install
+HEALTH_INSTALLER_STAGING=/usr/local/sbin/openskylight-health-install.new
+HEALTH_SUDOERS=/etc/sudoers.d/openskylight-health-install
+HEALTH_SUDOERS_STAGING=/etc/sudoers.d/openskylight-health-install.new
 
 # ── machine shapes ──────────────────────────────────────────────────────
 # The machines the cases need, each a rewrite of the base tree. A shape takes the
@@ -229,6 +248,47 @@ shape_firewalld() { printf 'firewalld-active\n' > "$1/firewall"; }
 # The login account the fixture machine carries, removed or pre-authorized.
 shape_no_account() { rm -f "$1/users/cybernexus"; rm -rf "$1/home/cybernexus"; }
 shape_key_authorized() { printf '%s\n' "$AGENT_KEY_FIXTURE" > "$1/home/cybernexus/.ssh/authorized_keys"; }
+
+# Health cases never add kiosk to the shared base: the Flow's own kiosk-user
+# check reads that base and its pinned plans must not move. These shapes are
+# applied only by capture_health, before any case-specific rewrite.
+shape_health() {
+  local root="$1"
+  mkdir -p "$root/users" "$root/home/kiosk" "$root/bin" "$root/linger" "$root/units/kiosk"
+  : > "$root/users/kiosk"
+  printf '#!/bin/sh\nexit 0\n' > "$root/bin/python3"
+  chmod 755 "$root/bin/python3"
+  printf '10.0.1.50\nfe80::1\n' > "$root/addresses"
+}
+shape_health_no_kiosk() { rm -f "$1/users/kiosk"; rm -rf "$1/home/kiosk"; }
+shape_health_no_python() { rm -f "$1/bin/python3"; }
+shape_linger_on() { mkdir -p "$1/linger"; : > "$1/linger/kiosk"; }
+shape_health_port_busy() { printf '8421\n' > "$1/listening"; }
+shape_health_unit_active() {
+  mkdir -p "$1/units/kiosk"
+  : > "$1/units/kiosk/openskylight-health.service"
+}
+shape_health_identical_server() {
+  mkdir -p "$1/usr/local/sbin"
+  printf 'identical\n' > "$1/usr/local/sbin/openskylight-health"
+  printf 'identical\n' > "$1/usr/local/sbin/openskylight-health.new"
+}
+shape_health_changed_server() {
+  mkdir -p "$1/usr/local/sbin"
+  printf 'old\n' > "$1/usr/local/sbin/openskylight-health"
+  printf 'new\n' > "$1/usr/local/sbin/openskylight-health.new"
+}
+shape_health_identical_unit() {
+  local dir="$1/home/kiosk/.config/systemd/user"
+  mkdir -p "$dir"
+  printf 'identical\n' > "$dir/openskylight-health.service"
+  printf 'identical\n' > "$dir/openskylight-health.service.new"
+}
+shape_health_same_files() {
+  mkdir -p "$1/etc"
+  printf 'same\n' > "$1/etc/health-a"
+  printf 'same\n' > "$1/etc/health-b"
+}
 
 # What a published release looks like from the API: the AppImage, and — unless
 # the shape says otherwise — the update metadata that lets an AppImage find its
@@ -427,6 +487,9 @@ run_plan_row() {
     linux) capture_linux "$@" ;;
     ssh) capture_reachability "$@" ;;
     ssh-hub) HUB=agent@10.0.1.148 capture_reachability "$@"; unset HUB ;;
+    health) capture_health "$@" ;;
+    health-grant) GRANT_USER=cybernexus capture_health "$@"; unset GRANT_USER ;;
+    health-ufw-inactive) MACHINE_SHAPE=shape_ufw_inactive capture_health "$@" ;;
     *) die_plan "$port" ;;
   esac
 }
@@ -457,7 +520,7 @@ record_plans() {
 # is a defect: the same build the cases just ran produced these bytes.
 case_the_published_scripts_are_current() {
   local name stale=""
-  for name in setup-linux.sh setup-cachyos.sh enable-ssh.sh; do
+  for name in setup-linux.sh setup-cachyos.sh enable-ssh.sh scripts/enable-health.sh; do
     cmp -s "$PUBLISHED/$name" "$name" || stale="$stale $name"
   done
   cmp -s "$PUBLISHED/scripts/openskylight-admin" scripts/openskylight-admin \
@@ -496,7 +559,7 @@ case_machine_adapter_name_is_proved() {
 # the suite, so this check runs on every push ([ADR-0008](docs/adr/0008-the-suite-tests-two-builds.md)).
 case_test_build_differs_only_by_the_fixture_adapter() {
   local name problem=""
-  for name in setup-linux.sh setup-cachyos.sh enable-ssh.sh; do
+  for name in setup-linux.sh setup-cachyos.sh enable-ssh.sh scripts/enable-health.sh; do
     grep -q 'fixture adapter (test builds only)' "$PUBLISHED_FIXTURES/$name" \
       || problem="$problem $name:no-fixture-adapter"
     grep -q 'fixture adapter (test builds only)' "$PUBLISHED/$name" \
@@ -600,7 +663,7 @@ case_the_machine_is_read_through_one_seam() {
     /^machine_[a-z-]+\(\) \{/ { inseam = 1; next }
     /^}/ { inseam = 0; next }
     (/command -v / || /df -Pm /) && !/printf/ && !inseam { print FILENAME ":" FNR ": " $0 }
-  ' src/flow-seam.sh src/flow.sh src/kiosk.sh src/adapter-*.sh src/reachability.sh src/machine-fixture.sh)"
+  ' src/flow-seam.sh src/flow.sh src/kiosk.sh src/adapter-*.sh src/reachability.sh src/health.sh src/machine-fixture.sh)"
   if [ -z "$bad" ]; then
     pass
   else
@@ -787,7 +850,15 @@ DRY_RUN_TARGETS="/tmp/linux-surface-key.asc
 /usr/local/bin/openskylight-kiosk
 /etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf
 /etc/gdm/custom.conf
-/var/lib/AccountsService/users/kiosk"
+/var/lib/AccountsService/users/kiosk
+/usr/local/sbin/openskylight-health
+/usr/local/sbin/openskylight-health.new
+/usr/local/sbin/openskylight-health-install
+/usr/local/sbin/openskylight-health-install.new
+/etc/sudoers.d/openskylight-health-install
+/etc/sudoers.d/openskylight-health-install.new
+/home/kiosk/.config/systemd/user/openskylight-health.service
+/home/kiosk/.config/systemd/user/openskylight-health.service.new"
 
 # A path's state, without reading it: whether it is there at all, and its size
 # and mtime when it is. Enough to notice a write, and it works on files this
@@ -811,6 +882,9 @@ case_dry_run_changes_nothing() {
   assert_ok
   capture_arch --dry-run --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
   assert_ok
+  GRANT_USER=cybernexus capture_health --dry-run
+  assert_ok
+  unset GRANT_USER
   for path in $DRY_RUN_TARGETS; do path_state "$path"; done > "$dir/after"
   if cmp -s "$dir/before" "$dir/after"; then
     pass
@@ -1519,6 +1593,203 @@ case_firewall_state_is_the_checks_question() {
   assert_ok
   assert_check firewall warn "ufw-inactive (installed but inactive" 'an installed-but-inactive firewall is not warned about'
   assert_planned "exec${TAB}ufw${TAB}allow${TAB}8420/tcp" 'the allow is not still planned under warn'
+}
+
+# ── Health endpoint (ADR-0010) ───────────────────────────────────────────
+
+case_health_plans_the_whole_run() {
+  capture_health -n
+  assert_ok
+  assert_planned "exec${TAB}curl${TAB}-fsSL${TAB}--max-time${TAB}30${TAB}-o${TAB}${HEALTH_SERVER_STAGING}${TAB}https://raw.githubusercontent.com/cyber-nexus-75/openerskylight/main/scripts/openskylight-health" \
+    'the health server fetch is not planned'
+  assert_planned "write${TAB}${HEALTH_UNIT_STAGING}" 'the health unit is not written through the seam'
+  assert_written "$HEALTH_UNIT_STAGING" 'Environment=OSL_HEALTH_PORT=8421' 'the unit does not carry the declared port'
+  assert_written "$HEALTH_UNIT_STAGING" 'ExecStart=/usr/local/sbin/openskylight-health' 'the unit does not start the server'
+  assert_planned "exec${TAB}loginctl${TAB}enable-linger${TAB}kiosk" 'linger is not enabled'
+  assert_planned "exec${TAB}systemctl${TAB}--user${TAB}--machine=kiosk@.host${TAB}enable${TAB}--now${TAB}openskylight-health.service" \
+    'the health unit is not enabled'
+  assert_not_planned "exec${TAB}ufw" 'a machine with no firewall plans a ufw command'
+  assert_not_planned "exec${TAB}firewall-cmd" 'a machine with no firewall plans a firewalld command'
+  assert_contains 'http://10.0.1.50:8421/health' 'the monitor URL does not come from Machine addresses'
+  assert_contains 'Summary:' 'the health run has no record-derived sign-off'
+}
+
+case_health_plan_is_the_record() {
+  MACHINE_SHAPE=shape_health in_process scripts/enable-health.sh -n
+  assert_ok
+  assert_plan_is_the_record 'health base run'
+}
+
+case_health_firewall_states() {
+  MACHINE_SHAPE=shape_ufw capture_health -n
+  assert_ok
+  assert_planned "exec${TAB}ufw${TAB}allow${TAB}8421/tcp" 'an active ufw is not opened'
+
+  # The old script parsed ufw status prose and planned nothing while inactive.
+  # The shared mapping still plans the persisted allow, and a failed allow is
+  # a degradation rather than a silent success.
+  MACHINE_SHAPE=shape_ufw_inactive capture_health -n --plan-fail ufw
+  assert_ok
+  assert_planned "fail${TAB}warn${TAB}ufw${TAB}allow${TAB}8421/tcp" \
+    'an inactive ufw does not plan its persisted allow under warn'
+  assert_contains '1 would degrade' 'the inactive-firewall degradation is not signed off'
+
+  MACHINE_SHAPE=shape_firewalld capture_health -n
+  assert_ok
+  assert_planned "exec${TAB}firewall-cmd${TAB}--permanent${TAB}--add-port=8421/tcp" \
+    'an active firewalld is not opened by port'
+  assert_planned "exec${TAB}firewall-cmd${TAB}--reload" 'an active firewalld is not reloaded'
+}
+
+case_health_linger_and_content_idempotence() {
+  MACHINE_SHAPE=shape_linger_on capture_health -n
+  assert_ok
+  assert_not_planned "exec${TAB}loginctl${TAB}enable-linger" 'linger is enabled when it is already on'
+  assert_contains 'linger: already on for kiosk' 'the existing linger state is not read'
+
+  MACHINE_SHAPE=shape_health_identical_server capture_health -n
+  assert_ok
+  assert_planned "skip${TAB}install ${HEALTH_SERVER} (identical)" 'identical bytes are not recorded as a skip'
+  assert_not_planned "exec${TAB}mv${TAB}-f${TAB}${HEALTH_SERVER_STAGING}" 'an identical server is replaced'
+  assert_planned "exec${TAB}rm${TAB}-f${TAB}${HEALTH_SERVER_STAGING}" 'the identical staging file is not removed'
+
+  MACHINE_SHAPE=shape_health_changed_server capture_health -n
+  assert_ok
+  assert_planned "exec${TAB}mv${TAB}-f${TAB}${HEALTH_SERVER_STAGING}${TAB}${HEALTH_SERVER}" \
+    'a different server is not replaced'
+  assert_not_planned "skip${TAB}install ${HEALTH_SERVER} (identical)" 'different bytes are called identical'
+
+  MACHINE_SHAPE=shape_health_identical_unit capture_health -n
+  assert_ok
+  assert_planned "skip${TAB}install ${HEALTH_UNIT} (identical)" 'an identical unit is not recorded as a skip'
+  assert_not_planned "exec${TAB}mv${TAB}-f${TAB}${HEALTH_UNIT_STAGING}" 'an identical unit is replaced'
+}
+
+case_health_refuses_invalid_accounts_before_writing() {
+  MACHINE_SHAPE=shape_health_no_kiosk capture_health -n
+  assert_died "no 'kiosk' account or home" 'a missing kiosk account was accepted'
+  assert_not_planned "exec${TAB}" 'a missing kiosk account did not stop before side effects'
+  assert_not_planned "write${TAB}" 'a missing kiosk account planned a write'
+
+  GRANT_USER=root capture_health -n
+  assert_died 'Refusing GRANT_USER=root' 'root was granted a sudo rule'
+  assert_not_planned "exec${TAB}" 'a refused root grant did not stop before side effects'
+
+  GRANT_USER=kiosk capture_health -n
+  assert_died 'Refusing GRANT_USER=kiosk' 'the kiosk account was granted sudo rights'
+  assert_not_planned "write${TAB}" 'a refused kiosk grant planned a write'
+
+  KIOSK_USER=cybernexus GRANT_USER=kiosk capture_health -n
+  assert_died 'Refusing GRANT_USER=kiosk' 'the literal kiosk account was granted when KIOSK_USER was overridden'
+  unset KIOSK_USER GRANT_USER
+
+  GRANT_USER=ghost capture_health -n
+  assert_died 'GRANT_USER=ghost: no such account' 'an unknown grant account was accepted'
+  assert_not_planned "exec${TAB}" 'an unknown grant account did not stop before side effects'
+  unset GRANT_USER
+}
+
+case_health_grant_plan_and_validation() {
+  GRANT_USER=cybernexus capture_health -n
+  assert_ok
+  assert_planned "exec${TAB}curl${TAB}-fsSL${TAB}--max-time${TAB}30${TAB}-o${TAB}${HEALTH_INSTALLER_STAGING}${TAB}https://raw.githubusercontent.com/cyber-nexus-75/openerskylight/main/scripts/enable-health.sh" \
+    'the published installer is not fetched from the stable URL'
+  assert_planned "exec${TAB}bash${TAB}-n${TAB}${HEALTH_INSTALLER_STAGING}" 'the fetched installer is not validated'
+  assert_written "$HEALTH_SUDOERS_STAGING" \
+    'cybernexus ALL=(root) NOPASSWD: /usr/local/sbin/openskylight-health-install ""' \
+    'the sudoers rule does not name exactly one no-argument installer'
+  assert_planned "exec${TAB}chmod${TAB}600${TAB}${HEALTH_SUDOERS_STAGING}" 'the sudoers staging file is not private before validation'
+  assert_planned "exec${TAB}visudo${TAB}-c${TAB}-f${TAB}${HEALTH_SUDOERS_STAGING}" 'the sudoers staging file is not validated'
+  assert_planned "exec${TAB}chmod${TAB}440${TAB}${HEALTH_SUDOERS_STAGING}" 'the sudoers file is not mode 440'
+  assert_planned "exec${TAB}sudo${TAB}-u${TAB}cybernexus${TAB}sudo${TAB}-n${TAB}-l${TAB}${HEALTH_INSTALLER}" \
+    'the grant is not proven'
+  assert_lacks 'PASS — cybernexus' 'a dry run claimed the grant proof had passed'
+
+  GRANT_USER=cybernexus capture_health -n --plan-fail visudo
+  assert_died 'sudoers syntax check failed' 'a failed visudo check did not stop the grant'
+  assert_planned "fail${TAB}fallback${TAB}visudo${TAB}-c${TAB}-f${TAB}${HEALTH_SUDOERS_STAGING}" \
+    'the visudo failure is not recorded'
+  assert_not_planned "exec${TAB}mv${TAB}-f${TAB}${HEALTH_SUDOERS_STAGING}" 'a failed sudoers validation reached the rename'
+  assert_not_planned "exec${TAB}sudo${TAB}-u${TAB}cybernexus" 'a failed sudoers validation reached the proof'
+  unset GRANT_USER
+}
+
+case_health_local_source_python_and_port_busy() {
+  HEALTH_SRC=/tmp/health-server-local capture_health -n
+  assert_ok
+  assert_planned "exec${TAB}cp${TAB}/tmp/health-server-local${TAB}${HEALTH_SERVER_STAGING}" \
+    'HEALTH_SRC is not staged locally'
+  assert_not_planned "exec${TAB}curl" 'HEALTH_SRC still fetched the server'
+  unset HEALTH_SRC
+
+  MACHINE_SHAPE=shape_health_no_python capture_health -n
+  assert_ok
+  assert_planned "exec${TAB}apt-get${TAB}update${TAB}-y" 'a missing python3 does not update apt-get'
+  assert_planned "exec${TAB}apt-get${TAB}install${TAB}-y${TAB}python3" 'a missing python3 is not installed'
+
+  MACHINE_SHAPE=shape_health_port_busy capture_health -n
+  assert_ok
+  assert_contains 'already listening on port 8421' 'a busy health port does not warn'
+}
+
+case_health_refuses_unsafe_configuration() {
+  HEALTH_PORT='8421;id' capture_health -n
+  assert_died 'HEALTH_PORT contains characters that are not allowed' 'shell metacharacters in HEALTH_PORT were accepted'
+  assert_not_planned "exec${TAB}" 'an unsafe port did not stop before side effects'
+
+  HEALTH_PORT='8421%h' capture_health -n
+  assert_died 'systemd ExecStart expands % specifiers' 'a systemd percent specifier in HEALTH_PORT was accepted'
+  assert_not_planned "write${TAB}" 'an unsafe port planned a write'
+
+  HEALTH_PORT=70000 capture_health -n
+  assert_died 'HEALTH_PORT must be an integer between 1 and 65535' 'an out-of-range port was accepted'
+
+  KIOSK_USER='bad;user' capture_health -n
+  assert_died 'KIOSK_USER must be a plain lowercase account name' 'an unsafe kiosk account was accepted'
+
+  KIOSK_USER=root capture_health -n
+  assert_died 'KIOSK_USER=root is refused' 'the health endpoint accepted a root service account'
+  assert_not_planned "exec${TAB}" 'a root service account did not stop before side effects'
+  unset HEALTH_PORT KIOSK_USER
+}
+
+case_health_machine_questions() {
+  MACHINE_SHAPE='shape_health shape_linger_on shape_health_unit_active shape_health_same_files' \
+    capture bash -c '
+      source "$1"
+      machine linger kiosk
+      machine unit-active kiosk openskylight-health.service
+      machine same-file /etc/health-a /etc/health-b
+    ' _ "$PUBLISHED_FIXTURES/scripts/enable-health.sh"
+  assert_ok
+
+  MACHINE_SHAPE=shape_health capture bash -c '
+    source "$1"
+    ! machine linger kiosk
+    ! machine unit-active kiosk openskylight-health.service
+  ' _ "$PUBLISHED_FIXTURES/scripts/enable-health.sh"
+  assert_ok
+
+  local tmp
+  tmp="$(mktemp -d)"
+  cat > "$tmp/curl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*"
+EOF
+  chmod 755 "$tmp/curl"
+  capture env PATH="$tmp:$PATH" bash -c '
+    source "$1"
+    MACHINE_ADAPTER=real machine fetch http://example.test 3
+  ' _ "$PUBLISHED_FIXTURES/scripts/enable-health.sh"
+  assert_ok
+  assert_contains '-q -fsSL --max-time 3 http://example.test' 'the real fetch question did not preserve the proof timeout'
+  rm -rf "$tmp"
+}
+
+case_health_plain_build_refuses_fixture() {
+  capture bash "$PUBLISHED/scripts/enable-health.sh" -n
+  assert_died "unknown machine adapter 'fixture'" 'the plain health build accepted a fixture machine'
+  assert_not_planned "exec${TAB}" 'the plain health build planned before the adapter guard'
 }
 
 # ── the admin helper's configure command ────────────────────────────────

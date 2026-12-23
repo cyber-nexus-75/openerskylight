@@ -17,9 +17,9 @@ ADR-0002 killed were alive again there.
 
 The split: `src/flow-seam.sh` holds the seam, `src/flow.sh` keeps the depth, and
 `build.sh` emits the seam half after a Port adapter and before `flow.sh` in every
-Flow/Reachability Published script — `flow.sh`'s check table calls `log` and
-`die` at source time (ADR-0005) — and alone with `reachability.sh` for
-`enable-ssh.sh`. The generated admin helper is a separate root tool with its own
+seam-crossing Published script — `flow.sh`'s check table calls `log` and `die` at
+source time (ADR-0005) — and alone with `reachability.sh` or `health.sh` for the
+one-run scripts. The generated admin helper is a separate root tool with its own
 module, not a consumer of this seam. The machinery that more than one Published
 script needs was promoted into the seam while it moved:
 `parse_common_flags` (the shared flags, `--plan-fail` repeatable with the Flow's
@@ -55,25 +55,27 @@ systemd's, not a URL's percent-encoding.
   byte-identical, because the split removed code no run ever executed.
 - The firewall state→action mapping exists once. The divergences are resolved:
   the caller owns the policy for an *active* firewall (the Flow warns,
-  Reachability is fatal — without the port open, Reachability has not done the
-  one thing it exists to do); an installed-but-inactive firewall always plans
-  the allow under `warn` (ADR-0009's reasoning); firewalld uses `--add-port`
+  Reachability and the Health endpoint are fatal — without the port open, the
+  one-run script has not done the one thing it exists to do); an
+  installed-but-inactive firewall always plans the allow under `warn`
+  (ADR-0009's reasoning); firewalld uses `--add-port`
   uniformly and reloads only when active.
 - Every script crossing the seam uses the same repeatable, append-style
   `--plan-fail` parser; Reachability's separate parser is gone. Current `main`
   had already changed Reachability's own copy to append, so this PR preserves
   that behavior rather than changing it.
 - Every script crossing the seam can sign off from its own run record
-  (`summarize_records`); Reachability now calls it, and the Flow's `summary`
-  composes it with the step table's next actions and the MOK facts.
+  (`summarize_records`); Reachability and the Health endpoint call it, and the
+  Flow's `summary` composes it with the step table's next actions and the MOK facts.
 - The ADR-0009 shape — seam-only module in `src/`, own entry point, built by
   `build.sh`, pinned whole in `tests/plans.list` — now governs every one-run
-  script. The three hand-written `scripts/` files migrate in follow-up PRs
-  (health, then admin, then backup), each landing in the same PR the pinned
-  plans and fixture cases that see it. Procedures only a trio script needs
-  (`fetch_and_install`, `grant_sudoers`, `ensure_linger`, `kiosk_user`) and the
-  Machine questions only it asks (`unit-active`, `linger`, `uid`) land in the
-  PR that first uses them, so no script crossing the seam ships dead depth.
+  script. The Health endpoint has migrated as `src/health.sh` → `health_main` →
+  `scripts/enable-health.sh`, preserving its public URL; admin and backup remain.
+  Procedures (`fetch_and_install`, `grant_sudoers`, `ensure_linger`, `kiosk_user`)
+  start in the first consumer's module and move into the shared seam only when a
+  second consumer makes that seam real. Health's Machine questions (`linger`,
+  `unit-active`, `same-file`) land with their first caller; `uid` remains for the
+  backup migration, so no module ships a procedure before it has a consumer.
 - GLOSSARY's **Published script** no longer says "the one file a Port ships
   as": a one-run script is a Published script too, while the generated admin
   helper remains a separate root tool.

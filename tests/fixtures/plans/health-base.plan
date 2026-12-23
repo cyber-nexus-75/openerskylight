@@ -1,0 +1,13 @@
+plan	exec	curl	-fsSL	--max-time	30	-o	/usr/local/sbin/openskylight-health.new	https://raw.githubusercontent.com/cyber-nexus-75/openerskylight/main/scripts/openskylight-health
+plan	exec	chown	root:	/usr/local/sbin/openskylight-health.new
+plan	exec	chmod	755	/usr/local/sbin/openskylight-health.new
+plan	exec	mv	-f	/usr/local/sbin/openskylight-health.new	/usr/local/sbin/openskylight-health
+plan	exec	loginctl	enable-linger	kiosk
+plan	exec	install	-d	-m	755	/home/kiosk/.config/systemd/user
+plan	exec	chown	-R	kiosk:	/home/kiosk/.config
+plan	write	/home/kiosk/.config/systemd/user/openskylight-health.service.new
+plan	exec	chown	kiosk:	/home/kiosk/.config/systemd/user/openskylight-health.service.new
+plan	exec	chmod	644	/home/kiosk/.config/systemd/user/openskylight-health.service.new
+plan	exec	mv	-f	/home/kiosk/.config/systemd/user/openskylight-health.service.new	/home/kiosk/.config/systemd/user/openskylight-health.service
+plan	exec	systemctl	--user	--machine=kiosk@.host	daemon-reload
+plan	exec	systemctl	--user	--machine=kiosk@.host	enable	--now	openskylight-health.service

@@ -1,12 +1,12 @@
 # shellcheck shell=bash
 #
-# The seam half of the Flow: everything a Flow/Reachability Published script
-# needs to ask the machine and record what it did, without the Flow's depth.
-# build.sh emits this module after a Port adapter and before flow.sh, whose
-# check table calls log and die at source time (ADR-0005), and alone with
-# reachability.sh for enable-ssh.sh, so a one-run script ships the seam and not
-# the bring-up depth it never calls (ADR-0009, ADR-0010). The generated admin
-# helper is a separate root tool and does not cross this seam.
+# The seam half of the Flow: everything a seam-crossing Published script needs
+# to ask the machine and record what it did, without the Flow's depth. build.sh
+# emits this module after a Port adapter and before flow.sh, whose check table
+# calls log and die at source time (ADR-0005), and alone with reachability.sh or
+# health.sh for the one-run scripts, so they ship the seam and not the bring-up
+# depth they never call (ADR-0009, ADR-0010). The generated admin helper is a
+# separate root tool and does not cross this seam.
 #
 # What lives here: the Machine question and its real adapter (the fixture
 # adapter is emitted separately into test builds), the run record and the plan,
@@ -41,7 +41,7 @@ SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
 #   byte <path> <offset>     that byte as a decimal number
 #   command <name>           where the command resolves to
 #   free-mb <path>           megabytes free on that filesystem
-#   fetch <url>              the response body
+#   fetch <url> [timeout]       the response body (default 15s)
 #   home <name>              the account's home directory
 #   firewall                 the firewall's state: none, <name>-inactive, <name>-active
 #   addresses                the machine's IP addresses, one per line
@@ -49,6 +49,9 @@ SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
 # Questions that are a yes or no return a status instead:
 #   exists <path>            the path is there
 #   user <name>              the account exists
+#   same-file <a> <b>        two paths have identical bytes
+#   linger <user>            the account's user manager starts at boot
+#   unit-active <user> <unit>  that account's user unit is active
 #   reachable <url>          the host answered
 #   listening <port>         something listens on that TCP port
 #   tcp-reachable <host> <port>  the host answers on that TCP port
@@ -70,15 +73,17 @@ machine_real() {
   case "$question" in
     read) cat "$1" 2>/dev/null || true ;;
     exists) [ -e "$1" ] ;;
+    same-file) cmp -s "$1" "$2" ;;
     list) for path in "$1"/$2; do [ -e "$path" ] && basename "$path"; done; return 0 ;;
     link) [ -L "$1" ] && readlink "$1" || true ;;
     byte) od -An -tu1 -j"$2" -N1 "$1" 2>/dev/null | tr -d '[:space:]' || true ;;
     command) command -v "$1" 2>/dev/null || true ;;
     free-mb) df -Pm "$1" 2>/dev/null | awk 'NR==2 {print $4}' || true ;;
     user) id "$1" >/dev/null 2>&1 ;;
-    fetch) curl -q -fsSL --max-time 15 "$1" 2>/dev/null || true ;;
+    fetch) curl -q -fsSL --max-time "${2:-15}" "$1" 2>/dev/null || true ;;
     reachable) http_reachable "$1" ;;
     home) getent passwd "$1" 2>/dev/null | cut -d: -f6 || true ;;
+    linger) [ "$(loginctl show-user "$1" -p Linger --value 2>/dev/null || true)" = "yes" ] ;;
     firewall)
       # The state, not the binary: installed-but-inactive opens nothing now,
       # though ufw persists a rule added while inactive. Asked through systemd
@@ -94,6 +99,7 @@ machine_real() {
     addresses) hostname -I 2>/dev/null || true ;;
     hostname) hostname 2>/dev/null || true ;;
     listening) ss -ltn 2>/dev/null | grep "LISTEN.*:$1 " >/dev/null ;;
+    unit-active) systemctl --user --machine="$1@.host" is-active "$2" >/dev/null 2>&1 ;;
     tcp-reachable) tcp_reachable "$1" "$2" ;;
     package-manager)
       # The binary name, not a declaration: a one-run script has no Port adapter
@@ -363,14 +369,14 @@ require_root() {
   [ "$(id -u)" -eq 0 ] || die "run with sudo (or pass --dry-run to preview changes)"
 }
 
-# ── The flags every Published script shares ─────────────────────────────
+# ── The flags every seam-crossing script shares ─────────────────────────
 # parse_common_flags parses one shared flag per call, so each script's own
 # parser can hand the shared vocabulary here and keep only its own options. It
 # returns the number of arguments consumed (1 or 2), or 0 when $1 is not a
 # shared flag; the count travels as the return status because a command
 # substitution would run the parser in a subshell and lose the globals it sets.
 # --plan-fail appends — and OSL_PLAN_FAIL seeds the list above — so the flag is
-# repeatable and every Published script means the same thing by it.
+# repeatable and every script crossing this seam means the same thing by it.
 parse_common_flags() {
   case "${1:-}" in
     --dry-run|-n)
@@ -388,7 +394,7 @@ parse_common_flags() {
   esac
 }
 
-# ── The sign-off every Published script shares ──────────────────────────
+# ── The sign-off every seam-crossing script shares ───────────────────────
 # The sign-off is a report, so it derives from the run's own record stream:
 # what the run did, what failed and what it declined. A failure carries the
 # policy that produced it, and the policy is the outcome: `fallback` means the
@@ -427,10 +433,10 @@ summarize_records() {
   done < <(run_records_of skip)
 }
 
-# ── The firewall action every Published script shares ───────────────────
+# ── The firewall action every seam-crossing script shares ────────────────
 # Open a TCP port in the firewall the machine answers, from a state word: the
 # Flow passes the firewall fact its Check recorded, a one-run script asks the
-# machine directly. One mapping for every Published script — the copies that
+# machine directly. One mapping for every seam-crossing script — the copies that
 # lived in configure_firewall and reachability_firewall had already diverged
 # (fatal vs warn on an active ufw, --add-service vs --add-port on firewalld,
 # reload vs no reload). The caller owns the policy for an ACTIVE firewall; an

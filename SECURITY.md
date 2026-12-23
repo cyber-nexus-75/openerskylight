@@ -28,7 +28,7 @@ sudo ufw allow from 192.168.1.0/24 to any port 8420 proto tcp
 
 The companion app's own authentication (e.g. `OSL_SERVER_TOKEN`) is the app's concern, not this script's — see the OpenSkyLight repo.
 
-**Wall health port (TCP 8421).** `scripts/enable-health.sh` optionally installs a read-only status server that runs as the `kiosk` user (never root) and answers on `0.0.0.0:8421`, opened in ufw/firewalld for the whole LAN like 8420. It serves facts the kiosk account could read anyway — display unit state, restart count, payload sha256 and size, uptime, time sync, the app's own health — and nothing else: it writes no files, accepts no commands, and refuses POST. It does reveal the wall's app version and payload hash to the LAN, the same exposure as the companion port. Restrict it the same way if wanted:
+**Wall health port (TCP 8421).** `scripts/enable-health.sh` optionally installs a read-only status server that runs as the `kiosk` user (never root) and answers on `0.0.0.0:8421`, opened through the shared ufw/firewalld mapping for the whole LAN like 8420; an installed-but-inactive firewall keeps the persisted allow under `warn`. It serves facts the kiosk account could read anyway — display unit state, restart count, payload sha256 and size, uptime, time sync, the app's own health — and nothing else: it writes no files, accepts no commands, and refuses POST. It does reveal the wall's app version and payload hash to the LAN, the same exposure as the companion port. Restrict it the same way if wanted:
 
 ```bash
 sudo ufw allow from 192.168.1.0/24 to any port 8421 proto tcp
