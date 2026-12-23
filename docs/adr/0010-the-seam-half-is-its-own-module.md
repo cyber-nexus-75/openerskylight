@@ -60,6 +60,14 @@ systemd's, not a URL's percent-encoding.
   installed-but-inactive firewall always plans the allow under `warn`
   (ADR-0009's reasoning); firewalld uses `--add-port`
   uniformly and reloads only when active.
+- The seam preserves a legacy `DRY_RUN` environment value before initializing
+  the shared flag, so a one-run module cannot silently erase an expected dry
+  run. This capture belongs to the seam because the seam owns `DRY_RUN`
+  initialization; it is not a Health procedure waiting for a second consumer.
+  Health honors `DRY_RUN=1` as an alias for `--dry-run` and refuses other
+  values. Its real installs compare staged bytes; a real-machine dry run wrote
+  no staging file and therefore conservatively plans replacement rather than
+  claiming an identical-file skip.
 - Every script crossing the seam uses the same repeatable, append-style
   `--plan-fail` parser; Reachability's separate parser is gone. Current `main`
   had already changed Reachability's own copy to append, so this PR preserves

@@ -159,6 +159,11 @@ tcp_reachable() {
   timeout 5 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null
 }
 
+# Preserve a legacy one-run script's env value before initializing the shared
+# flag. A one-run module must explicitly honor or refuse it; silently erasing
+# DRY_RUN=1 could turn an expected dry run into a real root install.
+# shellcheck disable=SC2034 # only the health module reads this; other scripts do not.
+OSL_DRY_RUN_ENV="${DRY_RUN:-0}"
 DRY_RUN=0
 PLAN_FAIL_WORDS="${OSL_PLAN_FAIL:-}"
 
@@ -569,13 +574,18 @@ Environment (all optional):
   RAW_BASE=URL          override the published-file base URL
   GRANT_USER=NAME       additionally grant NAME one no-argument root installer
 
-The old DRY_RUN=1 interface is replaced by --dry-run/-n. --plan-fail is
-repeatable and appends, like every script crossing this seam.
+DRY_RUN=1 remains an alias for --dry-run/-n; other DRY_RUN values are refused.
+--plan-fail is repeatable and appends, like every script crossing this seam.
 USAGE
 }
 
 parse_health_args() {
   local n
+  case "${OSL_DRY_RUN_ENV:-0}" in
+    0) ;;
+    1) DRY_RUN=1 ;;
+    *) die "DRY_RUN must be 0 or 1 (use --dry-run/-n)" ;;
+  esac
   while [ $# -gt 0 ]; do
     n=0
     parse_common_flags "$@" || n=$?
@@ -625,7 +635,9 @@ ensure_linger() {
 # Install an already-staged file atomically, with byte-exact idempotence. The
 # owner’s login group is resolved on the target by chown owner:. A same-file
 # answer records a skip; an existing destination with different bytes is
-# replaced, because existence is not idempotence.
+# replaced, because existence is not idempotence. A real run has staging bytes
+# to compare. A real-machine dry run wrote no staging file, so it conservatively
+# plans replacement; fixture shapes can supply both files to prove the skip.
 install_staged() {
   local staging="$1" dest="$2" mode="$3" owner="$4"
   run chown "$owner": "$staging"
@@ -719,8 +731,14 @@ health_preflight() {
   if [ -n "${GRANT_USER:-}" ]; then
     require_account_name "$GRANT_USER" "GRANT_USER"
     case "$GRANT_USER" in
-      root|kiosk|"$KIOSK_USER")
-        die "Refusing GRANT_USER=$GRANT_USER: root needs no grant, and the kiosk account must never hold sudo rights (see SECURITY.md)"
+      root)
+        die "Refusing GRANT_USER=root: root needs no grant (see SECURITY.md)"
+        ;;
+      kiosk)
+        die "Refusing GRANT_USER=kiosk: the literal kiosk account must never hold sudo rights (see SECURITY.md)"
+        ;;
+      "$KIOSK_USER")
+        die "Refusing GRANT_USER=$GRANT_USER: the service account must not grant itself sudo rights (see SECURITY.md)"
         ;;
     esac
     machine user "$GRANT_USER" \
@@ -763,16 +781,18 @@ health_install_server() {
 }
 
 health_user_unit() {
-  local unit_dir="$KIOSK_HOME/.config/systemd/user"
+  local config_dir="$KIOSK_HOME/.config"
+  local systemd_dir="$config_dir/systemd"
+  local unit_dir="$systemd_dir/user"
   local staging="$unit_dir/$UNIT_NAME$WALL_SWAP_STAGING_SUFFIX"
   ensure_linger "$KIOSK_USER"
   require_safe_words "$SERVER_DEST" "the health server path"
   require_safe_words "$KIOSK_HOME" "the kiosk home"
 
-  run install -d -m 755 "$unit_dir"
-  # Include the parents install -d may have created; the login group is
-  # resolved on the target, not guessed in the plan.
-  run chown -R "$KIOSK_USER": "$KIOSK_HOME/.config"
+  # Name only the directories this installer owns; never reown the kiosk
+  # user's whole .config tree. The login group resolves on the target.
+  run install -d -m 755 "$config_dir" "$systemd_dir" "$unit_dir"
+  run chown "$KIOSK_USER": "$config_dir" "$systemd_dir" "$unit_dir"
   write_file "$staging" <<UNIT
 [Unit]
 Description=OpenSkyLight wall health endpoint (read-only status for the LAN monitor)
@@ -822,7 +842,7 @@ health_prove() {
     sleep 1
   done
   if [ -z "$answered" ]; then
-    die "nothing answered on port $HEALTH_PORT after 10s — check: systemctl --user --machine=$KIOSK_USER@.host status $UNIT_NAME; journalctl --user --machine=$KIOSK_USER@.host -u $UNIT_NAME -n 20 --no-pager"
+    die "nothing answered on port $HEALTH_PORT after 10 attempts — check: systemctl --user --machine=$KIOSK_USER@.host status $UNIT_NAME; journalctl --user --machine=$KIOSK_USER@.host -u $UNIT_NAME -n 20 --no-pager"
   fi
   log "PASS — the endpoint answers:"
   printf '%s\n' "$answered" | sed 's/^/    /' | head -20

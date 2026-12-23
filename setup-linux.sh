@@ -218,6 +218,11 @@ tcp_reachable() {
   timeout 5 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null
 }
 
+# Preserve a legacy one-run script's env value before initializing the shared
+# flag. A one-run module must explicitly honor or refuse it; silently erasing
+# DRY_RUN=1 could turn an expected dry run into a real root install.
+# shellcheck disable=SC2034 # only the health module reads this; other scripts do not.
+OSL_DRY_RUN_ENV="${DRY_RUN:-0}"
 DRY_RUN=0
 PLAN_FAIL_WORDS="${OSL_PLAN_FAIL:-}"
 

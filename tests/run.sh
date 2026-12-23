@@ -244,6 +244,7 @@ shape_small_boot() { printf '/boot 50\n/ 90000\n' > "$1/df"; }
 shape_ufw() { printf 'ufw-active\n' > "$1/firewall"; }
 shape_ufw_inactive() { printf 'ufw-inactive\n' > "$1/firewall"; }
 shape_firewalld() { printf 'firewalld-active\n' > "$1/firewall"; }
+shape_firewalld_inactive() { printf 'firewalld-inactive\n' > "$1/firewall"; }
 
 # The login account the fixture machine carries, removed or pre-authorized.
 shape_no_account() { rm -f "$1/users/cybernexus"; rm -rf "$1/home/cybernexus"; }
@@ -490,6 +491,7 @@ run_plan_row() {
     health) capture_health "$@" ;;
     health-grant) GRANT_USER=cybernexus capture_health "$@"; unset GRANT_USER ;;
     health-ufw-inactive) MACHINE_SHAPE=shape_ufw_inactive capture_health "$@" ;;
+    health-firewalld-inactive) MACHINE_SHAPE=shape_firewalld_inactive capture_health "$@" ;;
     *) die_plan "$port" ;;
   esac
 }
@@ -1610,6 +1612,7 @@ case_health_plans_the_whole_run() {
     'the health unit is not enabled'
   assert_not_planned "exec${TAB}ufw" 'a machine with no firewall plans a ufw command'
   assert_not_planned "exec${TAB}firewall-cmd" 'a machine with no firewall plans a firewalld command'
+  assert_not_planned "chown${TAB}-R" 'the installer reowns the whole .config tree'
   assert_contains 'http://10.0.1.50:8421/health' 'the monitor URL does not come from Machine addresses'
   assert_contains 'Summary:' 'the health run has no record-derived sign-off'
 }
@@ -1618,6 +1621,20 @@ case_health_plan_is_the_record() {
   MACHINE_SHAPE=shape_health in_process scripts/enable-health.sh -n
   assert_ok
   assert_plan_is_the_record 'health base run'
+}
+
+case_health_legacy_dry_run_env() {
+  # The legacy one-run interface must never be erased by the shared default:
+  # DRY_RUN=1 without a flag still plans, and an invalid value fails closed.
+  DRY_RUN=1 capture_health
+  assert_ok
+  assert_contains 'Dry-run mode' 'legacy DRY_RUN=1 no longer selects a dry run'
+  assert_planned "exec${TAB}curl" 'legacy DRY_RUN=1 did not produce a plan'
+
+  DRY_RUN=maybe capture_health -n
+  assert_died 'DRY_RUN must be 0 or 1' 'an invalid legacy DRY_RUN value was accepted'
+  assert_not_planned "exec${TAB}" 'an invalid legacy DRY_RUN value reached side effects'
+  unset DRY_RUN
 }
 
 case_health_firewall_states() {
@@ -1639,6 +1656,13 @@ case_health_firewall_states() {
   assert_planned "exec${TAB}firewall-cmd${TAB}--permanent${TAB}--add-port=8421/tcp" \
     'an active firewalld is not opened by port'
   assert_planned "exec${TAB}firewall-cmd${TAB}--reload" 'an active firewalld is not reloaded'
+
+  MACHINE_SHAPE=shape_firewalld_inactive capture_health -n --plan-fail firewall-cmd
+  assert_ok
+  assert_planned "fail${TAB}warn${TAB}firewall-cmd${TAB}--permanent${TAB}--add-port=8421/tcp" \
+    'an inactive firewalld failure is not recorded under warn'
+  assert_not_planned "exec${TAB}firewall-cmd${TAB}--reload" 'an inactive firewalld is reloaded'
+  assert_contains '1 would degrade' 'the inactive-firewalld degradation is not signed off'
 }
 
 case_health_linger_and_content_idempotence() {
@@ -1683,6 +1707,11 @@ case_health_refuses_invalid_accounts_before_writing() {
   assert_died 'Refusing GRANT_USER=kiosk' 'the literal kiosk account was granted when KIOSK_USER was overridden'
   unset KIOSK_USER GRANT_USER
 
+  KIOSK_USER=cybernexus GRANT_USER=cybernexus capture_health -n
+  assert_died 'the service account must not grant itself sudo rights' 'the service account granted itself sudo rights'
+  assert_not_planned "exec${TAB}" 'a self-grant did not stop before side effects'
+  unset KIOSK_USER GRANT_USER
+
   GRANT_USER=ghost capture_health -n
   assert_died 'GRANT_USER=ghost: no such account' 'an unknown grant account was accepted'
   assert_not_planned "exec${TAB}" 'an unknown grant account did not stop before side effects'
@@ -1711,6 +1740,14 @@ case_health_grant_plan_and_validation() {
     'the visudo failure is not recorded'
   assert_not_planned "exec${TAB}mv${TAB}-f${TAB}${HEALTH_SUDOERS_STAGING}" 'a failed sudoers validation reached the rename'
   assert_not_planned "exec${TAB}sudo${TAB}-u${TAB}cybernexus" 'a failed sudoers validation reached the proof'
+
+  GRANT_USER=cybernexus capture_health -n --plan-fail bash
+  assert_died 'fetched file failed validation: bash -n' 'a fetched installer that failed bash -n was installed'
+  assert_planned "fail${TAB}fallback${TAB}bash${TAB}-n${TAB}${HEALTH_INSTALLER_STAGING}" \
+    'the fetched-installer validation failure is not recorded'
+  assert_not_planned "exec${TAB}mv${TAB}-f${TAB}${HEALTH_INSTALLER_STAGING}" 'an invalid fetched installer reached the rename'
+  assert_not_planned "write${TAB}${HEALTH_SUDOERS_STAGING}" 'an invalid fetched installer reached the sudoers write'
+  assert_not_planned "exec${TAB}sudo${TAB}-u${TAB}cybernexus" 'an invalid fetched installer reached the proof'
   unset GRANT_USER
 }
 
