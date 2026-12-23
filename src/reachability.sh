@@ -6,7 +6,8 @@
 # effect crosses run/step_write with a policy word, and the Plan records are the
 # review surface the suite pins. No Check table, no Fact store, no step table:
 # those are the Flow's depth for a repeatable bring-up, and this is five
-# procedural steps plus an optional Tunnel.
+# procedural steps plus an optional Tunnel. The seam itself is flow-seam.sh,
+# emitted before this module by build.sh (ADR-0009).
 #
 # The entry point is reachability_main, emitted last by build.sh, so sourcing the
 # Published script defines this module without running anything.
@@ -29,14 +30,20 @@ USAGE
 }
 
 parse_reachability_args() {
+  local n
   while [ $# -gt 0 ]; do
+    # The shared flags come from the seam, so --plan-fail means here what it
+    # means in the Flow: repeatable, appending.
+    n=0
+    parse_common_flags "$@" || n=$?
+    if [ "$n" -gt 0 ]; then
+      shift "$n"
+      continue
+    fi
     case "$1" in
-      --dry-run|-n) DRY_RUN=1 ;;
-      --plan-fail) PLAN_FAIL_WORDS="$2"; shift ;;
       -h|--help) reachability_usage; exit 0 ;;
       *) die "unknown argument $1 (try --help)" ;;
     esac
-    shift
   done
 }
 
@@ -59,16 +66,14 @@ reachability_account() {
 reachability_ssh_server() {
   if [ -n "$(machine command sshd)" ] || machine exists /usr/sbin/sshd; then
     log "openssh-server is already installed"
-  elif [ -n "$(machine command pacman)" ]; then
-    run pacman -S --needed --noconfirm openssh
-  elif [ -n "$(machine command apt-get)" ]; then
-    run apt-get update -y
-    run apt-get install -y openssh-server
-  elif [ -n "$(machine command dnf)" ]; then
-    run dnf install -y openssh-server
-  else
-    die "no package manager I recognise (pacman, apt-get, dnf) — install openssh-server by hand"
+    return 0
   fi
+  # Which package provides the server differs per manager; the argv does not —
+  # machine_install owns it, and the machine answers which manager there is.
+  case "$(machine package-manager)" in
+    pacman) machine_install fatal openssh ;;
+    *)      machine_install fatal openssh-server ;;
+  esac
 }
 
 reachability_ssh_enabled() {
@@ -83,31 +88,11 @@ reachability_ssh_enabled() {
 }
 
 reachability_firewall() {
-  case "$(machine firewall)" in
-    ufw-active)
-      log "opening TCP 22 (ufw)"
-      run ufw allow 22/tcp
-      ;;
-    ufw-inactive)
-      # Not open now, but ufw persists a rule added while inactive: plan the
-      # allow under warn, so the sign-off reports the degradation.
-      log "ufw is installed but inactive; the rule is persisted and takes effect if ufw is enabled"
-      run warn ufw allow 22/tcp
-      ;;
-    firewalld-active)
-      log "opening SSH (firewalld)"
-      run firewall-cmd --permanent --add-service=ssh
-      run firewall-cmd --reload
-      ;;
-    firewalld-inactive)
-      log "firewalld is installed but inactive; the allow is planned under warn and may degrade"
-      run warn firewall-cmd --permanent --add-service=ssh
-      run warn firewall-cmd --reload
-      ;;
-    *)
-      log "no active firewall; nothing to open for TCP 22"
-      ;;
-  esac
+  # The state→action mapping is the seam's firewall_open, shared with the Flow's
+  # configure_firewall — the two copies had already diverged. Reachability owns
+  # the policy for an active firewall: without the port open, the run has not
+  # done the one thing it exists to do.
+  firewall_open "$(machine firewall)" 22 fatal
 }
 
 reachability_authorize() {
@@ -141,6 +126,9 @@ reachability_listening() {
 reachability_tunnel() {
   local tunnel_key=/root/.ssh/id_ed25519_walltunnel hub_host ssh_bin unit_content pub
   hub_host="${HUB#*@}"
+  # HUB and the ssh binary are interpolated into the unit's ExecStart, which
+  # systemd executes: the seam's charset guard applies before anything is written.
+  require_safe_words "$HUB" "HUB"
   log "reverse tunnel to $HUB"
   if ! machine exists "$tunnel_key"; then
     run install -d -m 700 /root/.ssh
@@ -148,6 +136,7 @@ reachability_tunnel() {
   fi
   ssh_bin="$(machine command ssh)"
   [ -n "$ssh_bin" ] || ssh_bin=/usr/bin/ssh
+  require_safe_words "$ssh_bin" "the ssh binary path"
   unit_content="$(cat <<UNIT
 [Unit]
 Description=Reverse SSH tunnel from the wall to the agent hub
@@ -215,4 +204,7 @@ reachability_main() {
     reachability_tunnel
   fi
   reachability_summary
+  # The sign-off derives from the run's own record, like every Published
+  # script's: what was performed, what degraded, what was declined.
+  summarize_records
 }

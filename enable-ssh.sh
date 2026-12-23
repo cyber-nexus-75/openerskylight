@@ -1,86 +1,29 @@
 #!/usr/bin/env bash
-# Generated from src/flow.sh src/reachability.sh by build.sh. Edit those files, not this one.
+# Generated from src/flow-seam.sh src/reachability.sh by build.sh. Edit those files, not this one.
 
 #
+# The seam half of the Flow: everything a Published script needs to ask the
+# machine and record what it did, without the Flow's depth. build.sh emits this
+# module first in every Published script — before flow.sh, whose check table
+# calls log and die at source time (ADR-0005) — and alone with reachability.sh
+# for enable-ssh.sh, so a one-run script ships the seam and not the bring-up
+# depth it never calls (ADR-0008, ADR-0009).
+#
+# What lives here: the Machine question and its two adapters, the run record and
+# the plan, run/step_write with their policy words, log/die, require_root, the
+# shared flags, the shared sign-off, the shared firewall action, and package
+# installation for scripts that have no Port adapter to declare one.
+#
+# What stays in flow.sh: the adapter contract, the Fact store, the Check and
+# step tables, the Probes and judges, the steps, and main.
+
 # The flow carries its own shell flags: a sourced test and the published script
 # must fail the same way, so this is not the generator's business.
 set -euo pipefail
 
-# Shared bring-up flow, concatenated after a port adapter and before the kiosk
-# session by build.sh, which also appends the entry point at the end.
-#
-# The flow probes the machine, plans, and performs the bring-up. The adapter is
-# what differs between distributions, in two halves.
-#
-# Declarations: the datum that varies. The probes below read it, so a fact is
-# discovered here exactly once.
-#   ADAPTER_SUPPORTED_IDS              distro IDs this port supports outright
-#   ADAPTER_DERIVATIVE_TOKENS          ID_LIKE tokens whose tooling this port assumes
-#   ADAPTER_PACKAGE_MANAGER            the package manager this port expects
-#   ADAPTER_SURFACE_REPO_URL           endpoint that must answer before the kernel step
-#   ADAPTER_SURFACE_PACKAGES           packages that make up the Surface kernel step
-#   ADAPTER_BROWSER_PACKAGES           browser packages, in order of preference
-#   ADAPTER_APPIMAGE_RUNTIME_PACKAGES  FUSE 2 runtime packages, in order of preference
-#   ADAPTER_INSTALL_COMMAND            argv that installs packages named after it
-#
-# Procedures: what a port does differently, and cannot be declared.
-#   adapter_add_surface_repo           add the repository and its signing key
-#   adapter_install_surface_kernel     install the kernel, headers and touch support
-#   adapter_mok_notice                 tell the operator how Secure Boot enrollment happens
-#
-# Everything below is platform-neutral.
-
-# The adapter interface as data. require_adapter_contract checks every name here
-# is defined before the first side effect, so keep it in step with the two
-# halves listed above and with the adapters in src/.
-ADAPTER_CONTRACT_DECLARATIONS="ADAPTER_SUPPORTED_IDS ADAPTER_DERIVATIVE_TOKENS ADAPTER_PACKAGE_MANAGER ADAPTER_SURFACE_REPO_URL ADAPTER_SURFACE_PACKAGES ADAPTER_BROWSER_PACKAGES ADAPTER_APPIMAGE_RUNTIME_PACKAGES ADAPTER_INSTALL_COMMAND"
-ADAPTER_CONTRACT_FUNCTIONS="adapter_add_surface_repo adapter_install_surface_kernel adapter_mok_notice"
-
 # BASH_SOURCE[0] is this file even when it is sourced, so the prefix names the
 # script rather than the shell that sourced it.
 SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
-SURFACE_KEY_URL="https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc"
-MOK_PACKAGE="linux-surface-secureboot-mok"
-INSTALL_DIR="/opt/openskylight"
-DEFAULT_KIOSK_USER="kiosk"
-DEFAULT_APPIMAGE_REPO="cyber-nexus-75/OpenSkyLight"
-# Overridable so a case can point the release lookup at an endpoint it controls
-# instead of depending on the state of a real repository.
-GITHUB_API="${GITHUB_API:-https://api.github.com}"
-# electron-builder's update metadata for the Linux AppImage: the file the app
-# reads to find its next version. A release that publishes the asset without it
-# installs a kiosk that cannot update itself.
-UPDATE_METADATA_ASSET="latest-linux.yml"
-COMPANION_PORT=8420
-# Display managers a machine can plausibly run. greetd is deliberately absent:
-# it is Wayland-first, and its binary's presence does not imply an X11 session
-# this kiosk can autologin into.
-KNOWN_DISPLAY_MANAGERS="sddm lightdm gdm3 xdm lxdm"
-APPIMAGE_URL=""
-APPIMAGE_REPO=""
-KIOSK_URL=""
-KIOSK_USER="$DEFAULT_KIOSK_USER"
-
-# Facts discovered during the run, in one channel. A probe or an install records
-# a fact, and every reader asks for it by name, so each fact has exactly one
-# writer and no reader depends on the order of main. Options are inputs and stay
-# plain globals above; what lives here is what the run finds out.
-declare -A FACTS=()
-
-record_fact() { FACTS["$1"]="$2"; }
-
-# Empty for a fact the run has not discovered, so `set -u` stays quiet and a
-# caller can ask before deciding.
-fact() { printf '%s' "${FACTS[$1]:-}"; }
-
-# A fact the next step cannot proceed without: die by name rather than expand to
-# nothing and build a broken command line out of it.
-require_fact() {
-  local value
-  value="$(fact "$1")"
-  [ -n "$value" ] || die "the run never discovered the '$1' fact this step needs"
-  printf '%s' "$value"
-}
 
 # ── The machine ─────────────────────────────────────────────────────────
 # Everything the run learns about the machine goes through the questions below,
@@ -109,6 +52,7 @@ require_fact() {
 #   reachable <url>          the host answered
 #   listening <port>         something listens on that TCP port
 #   tcp-reachable <host> <port>  the host answers on that TCP port
+#   package-manager          the package manager binary: pacman, apt-get, dnf or none
 #
 # MACHINE_ROOT points the run at a fixture machine instead; the suite is its only
 # caller.
@@ -148,6 +92,16 @@ machine_real() {
     hostname) hostname 2>/dev/null || true ;;
     listening) ss -ltn 2>/dev/null | grep "LISTEN.*:$1 " >/dev/null ;;
     tcp-reachable) tcp_reachable "$1" "$2" ;;
+    package-manager)
+      # The binary name, not a declaration: a one-run script has no Port adapter
+      # to declare one (ADR-0008), so the machine answers. Ordered preference,
+      # the same shape as everywhere else.
+      if [ -n "$(command -v pacman 2>/dev/null)" ]; then printf 'pacman\n'
+      elif [ -n "$(command -v apt-get 2>/dev/null)" ]; then printf 'apt-get\n'
+      elif [ -n "$(command -v dnf 2>/dev/null)" ]; then printf 'dnf\n'
+      else printf 'none\n'
+      fi
+      ;;
     *) die "unknown machine question '$question'" ;;
   esac
 }
@@ -182,354 +136,38 @@ machine_fixture() {
     hostname) cat "$root/hostname" 2>/dev/null || true ;;
     listening) grep -x "$1" "$root/listening" >/dev/null 2>&1 ;;
     tcp-reachable) grep -x "$1:$2" "$root/network" >/dev/null 2>&1 ;;
+    package-manager)
+      # Answered from bin/, the same place the command question looks, so a
+      # fixture that already carries a package manager needs no new file.
+      local pm
+      for pm in pacman apt-get dnf; do
+        if [ -x "$root/bin/$pm" ]; then printf '%s\n' "$pm"; return 0; fi
+      done
+      printf 'none\n'
+      ;;
     *) die "unknown machine question '$question'" ;;
   esac
 }
 
-CHECK_WARNINGS=0
-CHECK_FAILURES=0
-CHECK_FAILED_FACTS=""
-DISK_BOOT_MIN_MB=200
-DISK_PAYLOAD_MIN_MB=1024
-WITH_KERNEL=1
-WITH_MOK=1
-WITH_AUTOLOGIN=1
-WITH_FIREWALL=1
+# An HTTP response of any code means the host answered; 000 means it did not.
+http_reachable() {
+  local code
+  code="$(curl -q -sS -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null)" || return 1
+  [ -n "$code" ] && [ "$code" != "000" ]
+}
+
+# Whether a host answers on a bare TCP port — the question the tunnel's hub
+# check asks, where no HTTP speaks.
+tcp_reachable() {
+  timeout 5 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null
+}
+
 DRY_RUN=0
 PLAN_FAIL_WORDS="${OSL_PLAN_FAIL:-}"
 
 log() { printf '[%s] %s\n' "$SCRIPT_NAME" "$*"; }
 
 die() { printf '[%s] ERROR: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 1; }
-
-# ── The check table ─────────────────────────────────────────────────────
-# A preflight report is a list of named checks, one plan record each. A check is
-# written down once, as a call: the label the record prints, how it behaves in a
-# dry run, the step whose gate decides whether it is asked, the facts it records,
-# the facts it reads, and the remedy a failure prints. One call writes all six
-# columns, so a column cannot be forgotten — `-` is how a row declares it has
-# none, which is a statement rather than a default.
-#
-# The question and the verdict are not columns: they are named after the label
-# (probe_<label>, judge_<label>), because a second spelling of one name is the
-# list this table replaced. A judge answers through verdict(), so the status
-# vocabulary exists once. require_check_table proves the members agree, the words
-# are known, and no row reads a fact that is recorded below it.
-#
-# A row reads the facts of the rows above it because the run asks them in this
-# order: `curl` is third for that reason alone, and the guard is what holds it
-# there.
-
-check_row() {
-  # The arity is checked before the columns are expanded: under `set -u` a short
-  # row would otherwise die as "unbound variable" and name no column at all.
-  [ $# -eq 6 ] || die "check_row needs label, dry policy, gate, records, reads and remedy; got $# for '${1:-?}'"
-  local label="$1" dry="$2" needs="$3" records="$4" reads="$5" remedy="$6"
-  CHECK_ORDER="${CHECK_ORDER:+$CHECK_ORDER }$label"
-  CHECK_DRY["$label"]="$dry"
-  CHECK_NEEDS["$label"]="$needs"
-  CHECK_RECORDS["$label"]="$records"
-  CHECK_READS["$label"]="$reads"
-  CHECK_REMEDY["$label"]="$remedy"
-}
-
-CHECK_ORDER=""
-declare -A CHECK_DRY=() CHECK_NEEDS=() CHECK_RECORDS=() CHECK_READS=() CHECK_REMEDY=()
-
-# The columns, in order: label, dry-run policy, the step whose gate decides
-# whether the question is asked (`-` for every machine in every mode), the facts
-# the Probe records, the facts the judge reads, and the remedy a failure prints.
-#
-# target: the machine the kiosk will run on, and a --dry-run often runs
-# somewhere else (a CI runner, a laptop), so a failure there is reported as a
-# warning. local: a truth about this machine either way, so it stays fatal.
-#
-# The remedy is only for a check whose judge can fail: secure-boot, firewall and
-# kiosk-user report ok or warn, so a remedy for them would be text nothing can
-# print, and check_remedy says so by name rather than printing a fallback.
-check_row distro local - "distro_name distro_support" - \
-  "the ports target Debian 13+ / Ubuntu 22.04+ and CachyOS / Arch; the package-manager check is the real blocker"
-check_row package-manager local - package_manager - \
-  "install apt-get (Debian port) or pacman (Arch port), or run the port that matches this machine"
-check_row curl local - curl - \
-  "install curl (apt-get install curl, or pacman -S curl) and rerun"
-check_row x11-session target autologin x11_session - \
-  "install an X11 session, e.g. xfce4-session, and rerun"
-check_row display-manager target autologin "display_manager display_managers_installed" - \
-  "switch to a display manager the check record lists, or configure autologin for this one by hand"
-check_row surface-repo local kernel surface_repo curl \
-  "the linux-surface mirror did not answer; check the network and rerun"
-check_row secure-boot local - secure_boot - -
-check_row disk-boot target kernel disk_boot_mb - \
-  "/boot needs at least $DISK_BOOT_MIN_MB MB free for the surface kernel"
-check_row disk-payload target payload disk_payload_mb - \
-  "free at least $DISK_PAYLOAD_MIN_MB MB for the AppImage"
-check_row payload target payload "payload payload_url payload_update_metadata" curl \
-  "pass --appimage <url> with a release asset, or publish an .AppImage release in the repo"
-check_row kiosk-url target browser "kiosk_url kiosk_url_origin" curl \
-  "the kiosk URL did not answer; check the server is running and the address is reachable"
-check_row firewall local firewall firewall - -
-check_row kiosk-user local autologin kiosk_user - -
-
-# The status vocabulary, in one place: a judge answers through this, so a word
-# the report does not know is a failure at start-up rather than a record that
-# means nothing. "<status><TAB><detail>", which is what plan check prints.
-verdict() {
-  local status="$1" detail="${2:-}"
-  case "$status" in
-    ok|warn|fail) : ;;
-    *) die "unknown verdict '$status': a judge answers ok, warn or fail" ;;
-  esac
-  if [ -n "$detail" ]; then
-    printf '%s\t%s' "$status" "$detail"
-  else
-    printf '%s' "$status"
-  fi
-}
-
-# The remedy a failed check prints. A row that declares none is a row whose judge
-# cannot fail, so this is reached only by a judge and a table that disagree.
-check_remedy() {
-  local remedy="${CHECK_REMEDY[$1]:-}"
-  [ -n "$remedy" ] || die "no check row for '$1'"
-  [ "$remedy" != - ] \
-    || die "the '$1' check declares no remedy, so it cannot fail; judge_${1//-/_} failed anyway"
-  printf '%s' "$remedy"
-}
-
-# The step whose gate decides whether a Check is asked, or empty for a row that
-# declares none. One reader, so `-` is spelled in one place and a label that is
-# not a row is named rather than quietly treated as always-asked.
-check_gate() {
-  local gate="${CHECK_NEEDS[$1]:-}"
-  [ -n "$gate" ] || die "no check row for '$1'"
-  [ "$gate" != - ] || gate=""
-  printf '%s' "$gate"
-}
-
-# Whether a Check is asked, and therefore reported: the step its row names has
-# to be on. Both passes over the table ask this one function, so the record and
-# the Probe behind it cannot disagree about whether the run asked.
-check_enabled() {
-  local gate
-  gate="$(check_gate "$1")"
-  [ -z "$gate" ] || step_enabled "$gate"
-}
-
-# What the kiosk shows: an OpenSkyLight AppImage, or a server-hosted web app in
-# a browser. The two are exclusive, so the mode is one answer, not a pair of
-# globals each step re-tests.
-payload_mode() {
-  if [ -n "$KIOSK_URL" ]; then
-    printf 'browser'
-  else
-    printf 'appimage'
-  fi
-}
-
-payload_mode_is() { [ "$(payload_mode)" = "$1" ]; }
-
-# ── The step table ──────────────────────────────────────────────────────
-# One row per step of the bring-up, in the order the run performs them: the flag
-# that turns it off, the state that flag clears, the mode that selects it, the
-# step it needs, the line it logs when it does not run, the usage text and the
-# procedure that performs it. Every reader — step_enabled, parse_args, usage,
-# probe_all and main — asks this table, so a new gated step is one row here and
-# the flag's spelling, default, gate, skip line and help text cannot drift apart.
-STEP_ORDER="kernel mok payload browser autologin firewall"
-
-declare -A STEP_FLAG=(
-  [kernel]=--skip-kernel [mok]=--skip-mok [payload]="" [browser]=""
-  [autologin]=--skip-autologin [firewall]=--skip-firewall
-)
-
-# The state the flag clears. Empty for a step the payload mode selects instead.
-declare -A STEP_STATE=(
-  [kernel]=WITH_KERNEL [mok]=WITH_MOK [payload]=""
-  [browser]="" [autologin]=WITH_AUTOLOGIN [firewall]=WITH_FIREWALL
-)
-
-declare -A STEP_MODE=( [payload]=appimage [browser]=browser )
-
-# A step that cannot run unless another one does: the MOK package enrols a key
-# the kernel step installed, so it is off whenever the kernel step is.
-declare -A STEP_NEEDS=( [mok]=kernel )
-
-# What a skipped step says, without the verb: skip() adds "Skipping" and records
-# the rest, so the same words reach the operator and the summary.
-declare -A STEP_SKIP=(
-  [kernel]="kernel installation (--skip-kernel)"
-  [mok]="Secure Boot key enrollment (--skip-mok)"
-  [payload]="AppImage installation (browser mode)"
-  [browser]="the browser kiosk (AppImage mode)"
-  [autologin]="autologin and autostart (--skip-autologin)"
-  [firewall]="firewall configuration (--skip-firewall)"
-)
-
-declare -A STEP_USAGE=(
-  [kernel]="Do not add the linux-surface repo or install the kernel (for an already-converted machine)"
-  [mok]="Do not enroll the linux-surface Secure Boot key"
-  [autologin]="Do not configure the display manager autologin or the autostart entry"
-  [firewall]="Do not open the companion web app port (TCP $COMPANION_PORT)"
-)
-
-declare -A STEP_RUN=(
-  [kernel]=run_kernel_step [mok]=enroll_mok [payload]=install_appimage
-  [browser]=install_browser_kiosk [autologin]=install_kiosk_session
-  [firewall]=configure_firewall
-)
-
-# Whether a step runs. One gate, read by preflight and main alike, so a check and
-# the step it gates cannot disagree about whether something will happen.
-step_enabled() {
-  local step="$1" state mode needs
-  case " $STEP_ORDER " in
-    *" $step "*) : ;;
-    *) die "unknown step '$step'" ;;
-  esac
-  state="${STEP_STATE[$step]:-}"
-  if [ -n "$state" ] && [ "${!state}" -eq 0 ]; then
-    return 1
-  fi
-  mode="${STEP_MODE[$step]:-}"
-  if [ -n "$mode" ] && ! payload_mode_is "$mode"; then
-    return 1
-  fi
-  needs="${STEP_NEEDS[$step]:-}"
-  if [ -n "$needs" ] && ! step_enabled "$needs"; then
-    return 1
-  fi
-  return 0
-}
-
-# Why a step does not run, in the terms the table records: the step it depends
-# on, or the mode that selects it, or the flag the operator passed.
-step_skip_line() {
-  local step="$1" needs
-  needs="${STEP_NEEDS[$step]:-}"
-  if [ -n "$needs" ] && ! step_enabled "$needs"; then
-    printf '%s (%s step is off)' "$step" "$needs"
-    return 0
-  fi
-  printf '%s' "${STEP_SKIP[$step]:-}"
-}
-
-# The step a --skip-* flag turns off, so parse_args carries no copy of the flag
-# vocabulary and an unknown --skip-* is refused like any other unknown option.
-step_for_flag() {
-  local flag="$1" step
-  for step in $STEP_ORDER; do
-    if [ -n "${STEP_FLAG[$step]:-}" ] && [ "${STEP_FLAG[$step]}" = "$flag" ]; then
-      printf '%s' "$step"
-      return 0
-    fi
-  done
-}
-
-# A row with no procedure, no skip line, a state that is not declared or a flag
-# with no help text would make main log nothing or fail at the last moment, so
-# the table proves itself before the run starts, as the check table does.
-require_step_table() {
-  local step state missing=""
-  for step in $STEP_ORDER; do
-    declare -F "${STEP_RUN[$step]:-}" >/dev/null 2>&1 \
-      || missing="$missing STEP_RUN[$step]=${STEP_RUN[$step]:-}"
-    [ -n "${STEP_SKIP[$step]:-}" ] || missing="$missing STEP_SKIP[$step]"
-    state="${STEP_STATE[$step]:-}"
-    [ -z "$state" ] || declare -p "$state" >/dev/null 2>&1 || missing="$missing $state"
-    [ -z "${STEP_FLAG[$step]:-}" ] || [ -n "${STEP_USAGE[$step]:-}" ] \
-      || missing="$missing STEP_USAGE[$step]"
-  done
-  [ -z "$missing" ] || die "the step table is incomplete; missing:$missing"
-}
-
-# A row that names a missing Probe or judge, a dry-run policy that is not one of
-# the two, a gate that is not a step, a Fact nobody records, or a read of a Fact
-# recorded below it would put a record in the plan that means nothing — or ask a
-# question of a Fact the run has not discovered yet, which is the order bug this
-# column exists to stop. Everything here is proved before preflight.
-require_check_table() {
-  local label missing="" name word seen="" policy gate records reads remedy
-  for label in $CHECK_ORDER; do
-    name="judge_${label//-/_}"
-    declare -F "$name" >/dev/null 2>&1 || missing="$missing $name"
-    name="probe_${label//-/_}"
-    declare -F "$name" >/dev/null 2>&1 || missing="$missing $name"
-    policy="${CHECK_DRY[$label]:-}"
-    case "$policy" in
-      local|target) : ;;
-      *) missing="$missing CHECK_DRY[$label]='$policy'" ;;
-    esac
-    gate="${CHECK_NEEDS[$label]:--}"
-    case "$gate" in
-      -) : ;;
-      *)
-        case " $STEP_ORDER " in
-          *" $gate "*) : ;;
-          *) missing="$missing CHECK_NEEDS[$label]='$gate' (not a step)" ;;
-        esac
-        ;;
-    esac
-    records="${CHECK_RECORDS[$label]:-}"
-    [ -n "$records" ] || missing="$missing CHECK_RECORDS[$label]"
-    reads="${CHECK_READS[$label]:-}"
-    [ -n "$reads" ] || missing="$missing CHECK_READS[$label]"
-    remedy="${CHECK_REMEDY[$label]:-}"
-    [ -n "$remedy" ] || missing="$missing CHECK_REMEDY[$label]"
-    # A row may only read what a row above it records: preflight asks the rows in
-    # this order, so a reader above its writer asks an empty store.
-    for word in $reads; do
-      [ "$word" = - ] && continue
-      case " $seen " in
-        *" $word "*) : ;;
-        *) missing="$missing CHECK_READS[$label] reads '$word', recorded by no row above it" ;;
-      esac
-    done
-    for word in $records; do
-      [ "$word" = - ] || seen="${seen:+$seen }$word"
-    done
-  done
-  for name in $(compgen -A function | grep '^judge_' | tr '\n' ' '); do
-    label="${name#judge_}"
-    label="${label//_/-}"
-    case " $CHECK_ORDER " in
-      *" $label "*) : ;;
-      *) missing="$missing $name (no row)" ;;
-    esac
-  done
-  # The reverse direction for Probes too: probe_all is the loop over the table,
-  # not a question, so it is the one name here that needs no row.
-  for name in $(compgen -A function | grep '^probe_' | grep -v '^probe_all$' | tr '\n' ' '); do
-    label="${name#probe_}"
-    label="${label//_/-}"
-    case " $CHECK_ORDER " in
-      *" $label "*) : ;;
-      *) missing="$missing $name (no row)" ;;
-    esac
-  done
-  [ -z "$missing" ] || die "the check table is incomplete; missing:$missing"
-}
-
-# A port whose adapter is incomplete must not reach the first side effect. A
-# missing procedure is "command not found" halfway through the bring-up, once
-# the kernel and the payload are installed; a missing declaration is worse,
-# because the probe answers a wrong fact and the plan lies instead of stopping.
-require_adapter_contract() {
-  local missing="" name
-  for name in $ADAPTER_CONTRACT_FUNCTIONS; do
-    declare -F "$name" >/dev/null 2>&1 || missing="$missing $name"
-  done
-  for name in $ADAPTER_CONTRACT_DECLARATIONS; do
-    declare -p "$name" >/dev/null 2>&1 || missing="$missing $name"
-  done
-  if [ -n "$missing" ]; then
-    die "the adapter for this port is incomplete; missing:$missing (edit the adapter in src/, then run build.sh)"
-  fi
-  # declare -p is satisfied by an empty array, and an install command with no
-  # words in it would plan a step that installs nothing.
-  [ -n "${ADAPTER_INSTALL_COMMAND[*]:-}" ] \
-    || die "ADAPTER_INSTALL_COMMAND is empty; this port declares no way to install a package"
-}
 
 # Security: APPIMAGE_URL/KIOSK_URL/APPIMAGE_REPO/KIOSK_USER are interpolated
 # into generated shell scripts (the kiosk launcher and the systemd unit Exec
@@ -690,35 +328,6 @@ plan_fails() {
   return 1
 }
 
-# Install packages by name with the port's command. The command is the
-# adapter's declaration and the policy is this side's, so a port cannot decide
-# what happens when an install fails.
-install_packages() {
-  local policy=fatal
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
-  run "$policy" "${ADAPTER_INSTALL_COMMAND[@]}" "$@"
-}
-
-# Try the port's ordered list until one installs, and record which one won as a
-# fact. Ordered preference is the same shape wherever it appears, so it is not
-# a port's business.
-install_first() {
-  local winner="$1" pkg
-  shift
-  for pkg in "$@"; do
-    if install_packages fallback "$pkg"; then
-      record_fact "$winner" "$pkg"
-      return 0
-    fi
-  done
-  return 1
-}
-
 # Writing a file is a side effect, so it crosses the same seam `run` is: the
 # policy word, the Plan record, the --plan-fail word and the error prefix are one
 # vocabulary for both shapes, and the content arrives on stdin. Inlining either
@@ -774,603 +383,6 @@ write_file() { step_write write "$@"; }
 # Append stdin to a file, or just print the content in dry-run mode.
 append_file() { step_write append "$@"; }
 
-# One verdict per row of the check table, in the same order. A judge reads the
-# facts its row declares and answers through verdict(), so it cannot print a
-# status the report does not know and cannot decide whether its own question is
-# asked — that is the row's gate. A judge is still a pure reader, so the decision
-# for a check can be tested on its own, without a machine and without a plan.
-judge_distro() {
-  case "$(fact distro_support)" in
-    supported) verdict ok "$(fact distro_name)" ;;
-    derivative) verdict warn "$(fact distro_name) (derivative; this port assumes its tooling)" ;;
-    *) verdict warn "$(fact distro_name) (unrecognised; the toolchain checks below are the blocker)" ;;
-  esac
-}
-
-judge_package_manager() {
-  local pm
-  pm="$(fact package_manager)"
-  if [ -n "$pm" ]; then
-    verdict ok "$pm"
-  else
-    verdict fail 'no package manager found'
-  fi
-}
-
-judge_curl() {
-  local bin
-  bin="$(fact curl)"
-  if [ -n "$bin" ]; then
-    verdict ok "$bin"
-  else
-    verdict fail 'curl not found; the surface key and the payload are fetched with it'
-  fi
-}
-
-judge_x11_session() {
-  local session
-  session="$(fact x11_session)"
-  if [ -n "$session" ]; then
-    verdict ok "$session"
-  else
-    verdict fail 'no X11 session in /usr/share/xsessions'
-  fi
-}
-
-judge_display_manager() {
-  local dm installed
-  dm="$(fact display_manager)"
-  installed="$(fact display_managers_installed)"
-  if [ -z "$dm" ]; then
-    if [ -n "$installed" ]; then
-      verdict warn "no display manager active; installed: $installed"
-    else
-      verdict fail 'no display manager found'
-    fi
-    return 0
-  fi
-  if autologin_writer_exists "$dm"; then
-    verdict ok "$dm (active)"
-  else
-    verdict fail "$dm is active; this flow writes autologin for $(autologin_writers)"
-  fi
-}
-
-judge_surface_repo() {
-  case "$(fact surface_repo)" in
-    reachable) verdict ok 'mirror answered' ;;
-    *) verdict warn 'the linux-surface mirror did not answer' ;;
-  esac
-}
-
-judge_secure_boot() {
-  case "$(fact secure_boot)" in
-    enabled) verdict ok 'enabled' ;;
-    disabled) verdict ok 'disabled' ;;
-    *) verdict warn 'unreadable (no efivars); verify after reboot' ;;
-  esac
-}
-
-judge_disk_boot() {
-  local mb
-  mb="$(fact disk_boot_mb)"
-  if [ -z "$mb" ]; then
-    verdict warn 'could not measure free space on /boot'
-  elif [ "$mb" -ge "$DISK_BOOT_MIN_MB" ]; then
-    verdict ok "$mb MB free"
-  else
-    verdict fail "$mb MB free, need $DISK_BOOT_MIN_MB MB"
-  fi
-}
-
-judge_disk_payload() {
-  local mb
-  mb="$(fact disk_payload_mb)"
-  if [ -z "$mb" ]; then
-    verdict warn 'could not measure free space for the payload'
-  elif [ "$mb" -ge "$DISK_PAYLOAD_MIN_MB" ]; then
-    verdict ok "$mb MB free"
-  else
-    verdict fail "$mb MB free, need $DISK_PAYLOAD_MIN_MB MB"
-  fi
-}
-
-judge_payload() {
-  local url
-  url="$(fact payload_url)"
-  case "$(fact payload)" in
-    ready)
-      # A release without the update metadata installs a kiosk that can never
-      # replace itself, so the record names it while the operator is still here
-      # rather than leaving an updater that fails quietly at 3am.
-      if [ "$(fact payload_update_metadata)" = absent ]; then
-        verdict warn "$url (that release publishes no $UPDATE_METADATA_ASSET, so the kiosk cannot update itself)"
-      else
-        verdict ok "$url"
-      fi
-      ;;
-    unresolved) verdict fail "no .AppImage asset in the latest release of ${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}" ;;
-    unknown) verdict warn 'not checked (curl missing)' ;;
-  esac
-}
-
-judge_kiosk_url() {
-  local origin
-  origin="$(fact kiosk_url_origin)"
-  case "$(fact kiosk_url)" in
-    reachable) verdict ok "${origin:-the server} answered" ;;
-    unknown) verdict warn 'not checked (could not derive a probe endpoint)' ;;
-    *) verdict warn "${origin:-the server} did not answer" ;;
-  esac
-}
-
-judge_firewall() {
-  local fw
-  fw="$(fact firewall)"
-  case "$fw" in
-    none) verdict warn "no ufw or firewalld; nothing to open for TCP $COMPANION_PORT" ;;
-    *-active) verdict ok "$fw" ;;
-    *) verdict warn "$fw (installed but inactive; TCP $COMPANION_PORT is not open now)" ;;
-  esac
-}
-
-# The kiosk user is a fact, not a session question: with --skip-autologin the row's
-# gate keeps the whole check out of the run (ADR-0003), so this judge answers the
-# one question it has left — does the account exist, or will the run create it.
-judge_kiosk_user() {
-  case "$(fact kiosk_user)" in
-    exists) verdict ok "$KIOSK_USER (existing account)" ;;
-    *) verdict ok "$KIOSK_USER (will be created)" ;;
-  esac
-}
-
-# One check record: the verdict from the judge, the dry-run policy and the
-# wording from the table. A caller decides nothing, so there is no third status
-# for it to get wrong — not even a skipped one: a Check the run did not ask has
-# no verdict, so preflight never calls this for one (ADR-0003).
-report_check() {
-  local label="$1" record status detail policy
-  record="$("judge_${label//-/_}")"
-  if [ -z "$record" ]; then
-    die "the '$label' check produced no verdict; judge_${label//-/_} does not cover the fact it was given"
-  fi
-  status="${record%%$'\t'*}"
-  if [ "$status" = "$record" ]; then
-    detail=""
-  else
-    detail="${record#*$'\t'}"
-  fi
-  policy="${CHECK_DRY[$label]}"
-  if [ "$status" = "fail" ] && [ "$DRY_RUN" -eq 1 ] && [ "$policy" = "target" ]; then
-    status="warn"
-    detail="$detail (dry-run: not fatal on this machine)"
-  fi
-  case "$status" in
-    warn) CHECK_WARNINGS=$((CHECK_WARNINGS + 1)) ;;
-    fail)
-      CHECK_FAILURES=$((CHECK_FAILURES + 1))
-      CHECK_FAILED_FACTS="$CHECK_FAILED_FACTS $label"
-      ;;
-  esac
-  if [ "$DRY_RUN" -eq 1 ]; then
-    if [ -n "$detail" ]; then
-      plan check "$status" "$label" "$detail"
-    else
-      plan check "$status" "$label"
-    fi
-    return 0
-  fi
-  case "$status" in
-    ok) log "  ok    $label${detail:+: $detail}" ;;
-    warn) log "  warn  $label${detail:+: $detail}" ;;
-    *) log "  FAIL  $label${detail:+: $detail}" ;;
-  esac
-}
-
-# An HTTP response of any code means the host answered; 000 means it did not.
-http_reachable() {
-  local code
-  code="$(curl -q -sS -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null)" || return 1
-  [ -n "$code" ] && [ "$code" != "000" ]
-}
-
-# Whether a host answers on a bare TCP port — the question the tunnel's hub
-# check asks, where no HTTP speaks.
-tcp_reachable() {
-  timeout 5 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null
-}
-
-# scheme://host[:port]/ from a URL, with path, query and fragment dropped.
-# The kiosk URL can carry OSL_SERVER_TOKEN in its query string, and a probe must
-# not replay it to the server nor print it in a check record.
-url_origin() {
-  local url="$1" rest scheme
-  url="${url%%#*}"
-  url="${url%%\?*}"
-  case "$url" in
-    https://*) scheme="https://" ; rest="${url#https://}" ;;
-    http://*) scheme="http://" ; rest="${url#http://}" ;;
-    *) return 1 ;;
-  esac
-  rest="${rest%%/*}"
-  [ -n "$rest" ] || return 1
-  printf '%s%s/' "$scheme" "$rest"
-}
-
-# The facts below are read from the machine the same way on every port; only the
-# datum the adapter declares differs, so the discovery lives here, and each Probe
-# asks the machine a question instead of reading the machine itself.
-# A distribution's release file is machine text, and the flow's rule is that a
-# seam takes argv and never a string to execute — so this reads the assignments
-# it needs instead of sourcing the file. A line that is not KEY=value matches
-# nothing, so a malformed file is a distro the run reports rather than a line it
-# runs, and a fixture can express a computed ID without the run computing it.
-# An absent key reads empty, the way fact does, so `set -e` is not a trap for a
-# file that simply omits one.
-os_release_value() {
-  local release="$1" key="$2" line
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in
-      "$key="*) : ;;
-      *) continue ;;
-    esac
-    line="${line#*=}"
-    # One layer of matching quotes, the way the shell's own reader would.
-    case "$line" in
-      \"*\") line="${line#\"}" ; line="${line%\"}" ;;
-      \'*\') line="${line#\'}" ; line="${line%\'}" ;;
-    esac
-    printf '%s' "$line"
-    return 0
-  done <<< "$release"
-  return 0
-}
-
-probe_distro() {
-  local os_release="/etc/os-release" token id id_like release
-  local name="unknown" support="unsupported"
-  release="$(machine read "$os_release")"
-  if [ -n "$release" ]; then
-    id="$(os_release_value "$release" ID)"
-    id_like="$(os_release_value "$release" ID_LIKE)"
-    name="$(os_release_value "$release" PRETTY_NAME)"
-    [ -n "$name" ] || name="${id:-unknown}"
-    case " ${ADAPTER_SUPPORTED_IDS:-} " in
-      *" $id "*) support="supported" ;;
-      *)
-        for token in ${ADAPTER_DERIVATIVE_TOKENS:-}; do
-          case " $id_like " in
-            *" $token "*) support="derivative"; break ;;
-          esac
-        done
-        ;;
-    esac
-  fi
-  record_fact distro_name "$name"
-  record_fact distro_support "$support"
-}
-
-probe_package_manager() {
-  local found=""
-  # The port names the manager; the machine says whether it is installed, and the
-  # fact keeps the name the port declared.
-  if [ -n "${ADAPTER_PACKAGE_MANAGER:-}" ] \
-    && [ -n "$(machine command "$ADAPTER_PACKAGE_MANAGER")" ]; then
-    found="$ADAPTER_PACKAGE_MANAGER"
-  fi
-  record_fact package_manager "$found"
-}
-
-# First .desktop session in the directory, alphabetically, as autologin needs a
-# session name and not a path. The directory is the machine's, so a fixture
-# machine answers it too.
-probe_x11_session() {
-  local entry session=""
-  for entry in $(machine list /usr/share/xsessions '*.desktop'); do
-    session="${entry%.desktop}"
-    break
-  done
-  record_fact x11_session "$session"
-}
-
-# The display manager that will start the session is the one systemd points
-# display-manager.service at, which is the same symlink on every port. The
-# installed managers are reported beside it: a machine with a manager installed
-# but not active cannot be autologged into, and saying so beats picking one and
-# writing a file nothing reads.
-probe_display_manager() {
-  local active="" installed="" dm
-  active="$(machine link /etc/systemd/system/display-manager.service)"
-  case "$active" in
-    # A manager masked with `systemctl mask` points at /dev/null: nothing will
-    # start the session, so it is not an active manager either.
-    ""|/dev/null) active="" ;;
-    *) active="${active##*/}" ; active="${active%.service}" ;;
-  esac
-  for dm in $KNOWN_DISPLAY_MANAGERS; do
-    if [ -n "$(machine command "$dm")" ]; then
-      installed="${installed:+$installed }$dm"
-    fi
-  done
-  record_fact display_manager "$active"
-  record_fact display_managers_installed "$installed"
-}
-
-probe_surface_repo() {
-  local state="unreachable"
-  if [ -n "${ADAPTER_SURFACE_REPO_URL:-}" ] && [ -n "$(fact curl)" ] \
-    && machine reachable "$ADAPTER_SURFACE_REPO_URL"; then
-    state="reachable"
-  fi
-  record_fact surface_repo "$state"
-}
-
-probe_curl() {
-  record_fact curl "$(machine command curl)"
-}
-
-# Secure Boot state lives in the same efivars on every distro, so this probe is
-# platform-neutral and needs no extra package to answer.
-probe_secure_boot() {
-  local f value state="unknown"
-  for f in $(machine list /sys/firmware/efi/efivars 'SecureBoot-*'); do
-    value="$(machine byte "/sys/firmware/efi/efivars/$f" 4)"
-    case "$value" in
-      1) state="enabled" ;;
-      0) state="disabled" ;;
-    esac
-    break
-  done
-  record_fact secure_boot "$state"
-}
-
-# Where the payload will land: the install directory, or the nearest directory
-# above it that exists. Only the payload's disk Check asks this.
-payload_dir() {
-  local dir="$INSTALL_DIR"
-  while ! machine exists "$dir" && [ "$dir" != "/" ]; do
-    dir="$(dirname "$dir")"
-  done
-  printf '%s' "$dir"
-}
-
-# Two Checks ask about free space, one per path: the question is the same, so the
-# Probes are too, and each answers only its own Fact.
-probe_disk_boot() {
-  if machine exists /boot; then
-    record_fact disk_boot_mb "$(machine free-mb /boot)"
-  fi
-}
-
-probe_disk_payload() {
-  record_fact disk_payload_mb "$(machine free-mb "$(payload_dir)")"
-}
-
-# One release lookup, asked once per run rather than once per step. The URL
-# recorded here is the one the download uses, and no step writes it again: a
-# plan that cannot resolve an asset says so instead of inventing one. Browser
-# mode runs no AppImage, and its row's gate is what keeps this question out of it.
-#
-# That one answer also says whether the release can update itself: an AppImage
-# finds its next version through `latest-linux.yml`, so an asset published
-# without it installs a kiosk that never updates and never says why. An explicit
-# --appimage URL is a bare asset with no release behind it to ask, so its answer
-# stays unknown rather than guessed.
-probe_payload() {
-  local repo body url
-  record_fact payload_url ""
-  if [ -n "$APPIMAGE_URL" ]; then
-    record_fact payload ready
-    record_fact payload_url "$APPIMAGE_URL"
-    record_fact payload_update_metadata unknown
-    return 0
-  fi
-  if [ -z "$(fact curl)" ]; then
-    record_fact payload unknown
-    return 0
-  fi
-  repo="${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}"
-  log "Checking $GITHUB_API/repos/$repo/releases/latest for a .AppImage asset"
-  body="$(machine fetch "$GITHUB_API/repos/$repo/releases/latest")"
-  url="$(printf '%s\n' "$body" \
-    | grep -oE '"browser_download_url":\s*"[^"]+\.AppImage"' \
-    | head -n1 \
-    | sed -E 's/.*"(https:[^"]+)"$/\1/')" || true
-  if [ -n "$url" ]; then
-    record_fact payload ready
-    record_fact payload_url "$url"
-    if printf '%s\n' "$body" | grep -qF -- "$UPDATE_METADATA_ASSET"; then
-      record_fact payload_update_metadata present
-    else
-      record_fact payload_update_metadata absent
-    fi
-  else
-    record_fact payload unresolved
-  fi
-}
-
-# The origin, not the URL: the kiosk URL can carry OSL_SERVER_TOKEN in its query
-# string, and a probe must not replay it to the server nor print it in a record.
-# AppImage mode has no kiosk URL to ask about, and its row's gate keeps this
-# question out of that mode.
-probe_kiosk_url() {
-  local origin state="unknown"
-  record_fact kiosk_url_origin ""
-  if [ -n "$(fact curl)" ]; then
-    origin="$(url_origin "$KIOSK_URL")" || origin=""
-    if [ -n "$origin" ]; then
-      record_fact kiosk_url_origin "$origin"
-      if machine reachable "$origin"; then
-        state="reachable"
-      else
-        state="unreachable"
-      fi
-    fi
-  fi
-  record_fact kiosk_url "$state"
-}
-
-probe_firewall() {
-  # One question, one answer: the seam states the firewall's condition, and
-  # every reader — this Check and Reachability alike — reads the same word.
-  record_fact firewall "$(machine firewall)"
-}
-
-probe_kiosk_user() {
-  local state="missing"
-  if machine user "$KIOSK_USER"; then
-    state="exists"
-  fi
-  record_fact kiosk_user "$state"
-}
-
-# Every question is asked here, before the first side effect, so a run reports
-# all of its problems at once instead of one per attempt. The order is the check
-# table's, which is why a row may only read facts from rows above it: `curl` is
-# asked before the two Checks that fetch with it.
-probe_all() {
-  local label
-  for label in $CHECK_ORDER; do
-    check_enabled "$label" || continue
-    "probe_${label//-/_}"
-  done
-}
-
-preflight() {
-  local label failed
-  log "Preflight: checking this machine before changing anything"
-  probe_all
-  # A Check whose step is off is not asked, so it has no verdict to report: the
-  # run says which question it did not put, and why.
-  for label in $CHECK_ORDER; do
-    if check_enabled "$label"; then
-      report_check "$label"
-    else
-      log "  skip  $label ($(check_gate "$label") step is off)"
-    fi
-  done
-  log "Preflight: ${CHECK_WARNINGS} warning(s), ${CHECK_FAILURES} failure(s)"
-  if [ "$CHECK_FAILURES" -gt 0 ]; then
-    for failed in $CHECK_FAILED_FACTS; do
-      log "  fix $failed: $(check_remedy "$failed")"
-    done
-    die "$CHECK_FAILURES preflight failure(s); fix them and rerun"
-  fi
-}
-
-usage() {
-  local step flag
-  cat <<EOF
-Usage: sudo ./$SCRIPT_NAME (--appimage <url> | --appimage-repo <owner/repo> | --kiosk-url <url>) [options]
-
-Payload (exactly one):
-  --appimage <url>        https URL of the OpenSkyLight .AppImage (GitHub Releases asset) — run the app locally
-  --appimage-repo <r>     owner/repo to auto-resolve the latest .AppImage release from (default: $DEFAULT_APPIMAGE_REPO)
-  --kiosk-url <url>       http(s) URL of a server-hosted OpenSkyLight web app (npm run start:server on the server) — the device opens it in a browser kiosk
-
-Options:
-  --kiosk-user <name>     Autologin account (default: kiosk, created if missing)
-EOF
-  # One line per step that has a flag, in the step table's order.
-  for step in $STEP_ORDER; do
-    flag="${STEP_FLAG[$step]:-}"
-    [ -n "$flag" ] || continue
-    printf '  %-23s %s\n' "$flag" "${STEP_USAGE[$step]}"
-  done
-  cat <<EOF
-  --dry-run, -n           Print the plan (one tab-separated record per action) without modifying the system
-  --plan-fail <word>      In a dry run, fail any planned step whose argv or write destination contains <word> (repeatable; also OSL_PLAN_FAIL)
-  -h, --help              Show this help
-EOF
-}
-
-parse_args() {
-  local step
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --appimage)
-        [ $# -ge 2 ] || die "--appimage needs a URL"
-        APPIMAGE_URL="$2"
-        shift 2
-        ;;
-      --appimage-repo)
-        [ $# -ge 2 ] || die "--appimage-repo needs owner/repo"
-        APPIMAGE_REPO="$2"
-        shift 2
-        ;;
-      --kiosk-url)
-        [ $# -ge 2 ] || die "--kiosk-url needs a URL"
-        KIOSK_URL="$2"
-        shift 2
-        ;;
-      --kiosk-user)
-        [ $# -ge 2 ] || die "--kiosk-user needs a name"
-        KIOSK_USER="$2"
-        shift 2
-        ;;
-      --skip-*)
-        # One arm for every gated step: the table says which state the flag
-        # clears, so a new step needs no line here.
-        step="$(step_for_flag "$1")"
-        if [ -z "$step" ]; then
-          usage >&2
-          die "unknown option: $1"
-        fi
-        printf -v "${STEP_STATE[$step]}" '%s' 0
-        shift
-        ;;
-      --dry-run|-n)
-        DRY_RUN=1
-        shift
-        ;;
-      --plan-fail)
-        [ $# -ge 2 ] || die "--plan-fail needs a word"
-        PLAN_FAIL_WORDS="${PLAN_FAIL_WORDS:+$PLAN_FAIL_WORDS }$2"
-        shift 2
-        ;;
-      -h|--help)
-        usage
-        exit 0
-        ;;
-      *)
-        usage >&2
-        die "unknown option: $1"
-        ;;
-    esac
-  done
-  if [ -n "$APPIMAGE_URL" ] && [ -n "$APPIMAGE_REPO" ]; then
-    die "--appimage and --appimage-repo are mutually exclusive"
-  fi
-  if { [ -n "$APPIMAGE_URL" ] || [ -n "$APPIMAGE_REPO" ]; } && [ -n "$KIOSK_URL" ]; then
-    usage >&2
-    die "pass only one of --appimage/--appimage-repo or --kiosk-url"
-  fi
-  if [ -n "$APPIMAGE_URL" ]; then
-    case "$APPIMAGE_URL" in
-      https://*.AppImage) : ;;
-      *) die "--appimage must be an https URL ending in .AppImage" ;;
-    esac
-    url_is_safe "$APPIMAGE_URL" \
-      || die "--appimage URL contains characters that are not allowed (URL-safe charset only)"
-  elif [ -n "$APPIMAGE_REPO" ]; then
-    printf '%s' "$APPIMAGE_REPO" | grep -qE '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' \
-      || die "--appimage-repo must be owner/repo (letters, digits, '.', '_', '-' only)"
-  elif [ -n "$KIOSK_URL" ]; then
-    case "$KIOSK_URL" in
-      http://*|https://*) : ;;
-      *) die "--kiosk-url must be an http(s) URL" ;;
-    esac
-    url_is_safe "$KIOSK_URL" \
-      || die "--kiosk-url contains characters that are not allowed (URL-safe charset only)"
-  else
-    usage >&2
-    die "one of --appimage, --appimage-repo or --kiosk-url is required"
-  fi
-  # KIOSK_USER is interpolated into useradd/chown/systemd paths as root.
-  printf '%s' "$KIOSK_USER" | grep -qE '^[a-z_][a-z0-9_-]*$' \
-    || die "--kiosk-user must be a plain lowercase account name (letters, digits, '_', '-')"
-}
-
 require_root() {
   if [ "$DRY_RUN" -eq 1 ]; then
     log "Dry-run mode: no changes will be made"
@@ -1379,156 +391,45 @@ require_root() {
   [ "$(id -u)" -eq 0 ] || die "run with sudo (or pass --dry-run to preview changes)"
 }
 
-detect_distro() {
-  log "Detected $(fact distro_name)"
-}
-
-enroll_mok() {
-  case "$(fact secure_boot)" in
-    enabled)
-      log "Secure Boot is enabled; enrolling the linux-surface signing key"
-      install_packages fallback "$MOK_PACKAGE" \
-        || die "could not install $MOK_PACKAGE; disable Secure Boot in the firmware or enroll the key manually"
-      # A dry run enrols nothing, so it has no password to record and no notice to
-      # give: the enrollment happens in the run, and the summary prints it.
-      if [ "$DRY_RUN" -eq 0 ]; then
-        adapter_mok_notice
-      fi
+# ── The flags every Published script shares ─────────────────────────────
+# parse_common_flags parses one shared flag per call, so each script's own
+# parser can hand the shared vocabulary here and keep only its own options. It
+# returns the number of arguments consumed (1 or 2), or 0 when $1 is not a
+# shared flag; the count travels as the return status because a command
+# substitution would run the parser in a subshell and lose the globals it sets.
+# --plan-fail appends — and OSL_PLAN_FAIL seeds the list above — so the flag is
+# repeatable and every Published script means the same thing by it.
+parse_common_flags() {
+  case "${1:-}" in
+    --dry-run|-n)
+      DRY_RUN=1
+      return 1
       ;;
-    disabled)
-      log "Secure Boot is disabled; skipping MOK enrollment"
-      ;;
-    *)
-      log "Secure Boot state is unreadable (no efivars); no enrollment was staged for this run"
-      log "Verify after reboot: if firmware has Secure Boot on and the surface kernel does not boot, enroll the key manually"
-      ;;
-  esac
-}
-
-configure_firewall() {
-  case "$(fact firewall)" in
-    ufw-active)
-      log "Allowing companion web app on TCP $COMPANION_PORT (ufw)"
-      run warn ufw allow "$COMPANION_PORT/tcp" comment "OpenSkyLight companion"
-      ;;
-    ufw-inactive)
-      # The port is not open now, but ufw persists a rule added while inactive:
-      # plan the allow under warn, so the sign-off reports the degradation.
-      log "ufw is installed but inactive; the rule is persisted and takes effect if ufw is enabled"
-      run warn ufw allow "$COMPANION_PORT/tcp" comment "OpenSkyLight companion"
-      ;;
-    firewalld-active)
-      log "Allowing companion web app on TCP $COMPANION_PORT (firewalld)"
-      run warn firewall-cmd --add-port="$COMPANION_PORT/tcp"
-      run warn firewall-cmd --permanent --add-port="$COMPANION_PORT/tcp"
-      ;;
-    firewalld-inactive)
-      log "firewalld is installed but inactive; the allow is planned under warn and may degrade"
-      run warn firewall-cmd --add-port="$COMPANION_PORT/tcp"
-      run warn firewall-cmd --permanent --add-port="$COMPANION_PORT/tcp"
+    --plan-fail)
+      [ $# -ge 2 ] || die "--plan-fail needs a word"
+      PLAN_FAIL_WORDS="${PLAN_FAIL_WORDS:+$PLAN_FAIL_WORDS }$2"
+      return 2
       ;;
     *)
-      log "No firewall detected; nothing to open for TCP $COMPANION_PORT"
-      ;;
-  esac
-}
-
-# Ordered preference: the first FUSE 2 runtime that installs wins. A dry run
-# cannot fail a step, so the plan shows the port's first choice.
-install_appimage_runtime() {
-  if install_first fuse_runtime "${ADAPTER_APPIMAGE_RUNTIME_PACKAGES[@]}"; then
-    log "FUSE 2 runtime: $(fact fuse_runtime)"
-    return 0
-  fi
-  log "warning: no FUSE 2 runtime available; the AppImage may need --appimage-extract-and-run"
-  return 0
-}
-
-# The download target is the payload_url fact and nothing else, so what the
-# payload check record reported is what this step fetches. A run that resolved
-# no asset has nothing to fetch: it says so by name, and plans no download,
-# rather than inventing a URL the check record never reported.
-install_appimage() {
-  local url tmp
-  url="$(fact payload_url)"
-  if [ -z "$url" ]; then
-    if [ "$DRY_RUN" -eq 1 ]; then
-      skip "install_appimage: no .AppImage asset resolved (pass --appimage, or publish a release)"
       return 0
-    fi
-    die "no .AppImage asset found in the latest release of ${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}; build one or pass --appimage"
-  fi
-  if [ -n "$APPIMAGE_URL" ]; then
-    log "Using explicit AppImage URL"
-  else
-    log "Latest AppImage: $url"
-  fi
-  log "Installing AppImage to $INSTALL_DIR"
-  install_appimage_runtime
-  run mkdir -p "$INSTALL_DIR"
-  # The payload is replaced by rename, never by writing over the file. A running
-  # kiosk keeps its AppImage both executing and FUSE-mounted, and writing to a
-  # busy executable fails with ETXTBSY (curl: (23) client returned ERROR on
-  # write) — which is what a second run used to hit. A rename swaps the directory
-  # entry, so the running instance keeps the old inode and the next start, or the
-  # next boot, gets the new one.
-  tmp="$INSTALL_DIR/.openskylight.AppImage.download"
-  run curl -fsSL "$url" -o "$tmp"
-  run chmod 755 "$tmp"
-  run mv -f "$tmp" "$INSTALL_DIR/openskylight.AppImage"
+      ;;
+  esac
 }
 
-# Ordered preference again, and the install is the same shape on both ports
-# (only the package names differ), so it happens once here. The binary path is
-# not recorded: the launcher resolves it when the kiosk starts, on the machine
-# that has it, so nothing here guesses one.
-install_browser() {
-  install_first browser_package "${ADAPTER_BROWSER_PACKAGES[@]}" \
-    || die "no browser package installed from: ${ADAPTER_BROWSER_PACKAGES[*]}"
-  log "Browser package: $(fact browser_package)"
-  # A dry run installs nothing, so this belongs to a real run: it stops the run
-  # now rather than leaving a kiosk that restarts forever.
-  if [ "$DRY_RUN" -eq 0 ] \
-    && [ -z "$(machine command chromium)" ] \
-    && [ -z "$(machine command chromium-browser)" ]; then
-    die "no chromium binary after install; the web kiosk needs one"
-  fi
-}
-
-# Server mode: the app runs on another machine (npm run start:server there);
-# this device just boots into a fullscreen browser pointed at it.
-install_browser_kiosk() {
-  local origin=""
-  # The URL can carry OSL_SERVER_TOKEN; log the endpoint, not the credential.
-  origin="$(url_origin "$KIOSK_URL")" || origin=""
-  log "Installing Chromium for the web kiosk (${origin:-the configured URL})"
-  install_browser
-}
-
-
-# ── The summary ─────────────────────────────────────────────────────────
-# The sign-off is a report, so it derives from the run like every other report:
-# what the run did, what failed and what it declined from its own record stream,
-# and what the operator has to do next from the step table and the facts it left
-# behind. It used to be two unconditional lines, so a --skip-kernel run told the
-# operator to reboot to activate the kernel it had just declined to install, and
-# the MOK password was printed halfway up the output instead of where the
-# operator is looking when the run ends.
-# The sign-off reports outcomes, not attempts. A failure carries the policy that
-# produced it, and the policy is the outcome: `fallback` means the caller had an
-# alternative, so in a run that finished it is a recovery; `warn` means the run
-# went on without it; `fatal` stops the run, so seeing one here is a dry-run
-# finding. Counting all three as "failed" made a bring-up that worked sign off as
-# a bring-up that broke.
-summary() {
-  local acted skipped entry policy counted
+# ── The sign-off every Published script shares ──────────────────────────
+# The sign-off is a report, so it derives from the run's own record stream:
+# what the run did, what failed and what it declined. A failure carries the
+# policy that produced it, and the policy is the outcome: `fallback` means the
+# caller had an alternative, so in a run that finished it is a recovery; `warn`
+# means the run went on without it; `fatal` stops the run, so seeing one here
+# is a dry-run finding. The Flow's summary composes this with what only the
+# Flow knows — the step table's next actions and the facts the run left behind.
+summarize_records() {
+  local acted skipped entry policy
   local failed=0 recovered=0 degraded=0
   local verb="performed" faillabel="failed" recoverlabel="recovered" degradelabel="degraded"
   if [ "$DRY_RUN" -eq 1 ]; then
-    verb="planned"
-    faillabel="would fail"
-    recoverlabel="would recover"
-    degradelabel="would degrade"
+    verb="planned" faillabel="would fail" recoverlabel="would recover" degradelabel="would degrade"
   fi
   acted="$( { run_records_of exec; run_records_of write; run_records_of append; } | wc -l | tr -d ' ')"
   skipped="$(run_records_of skip | wc -l | tr -d ' ')"
@@ -1552,51 +453,100 @@ summary() {
   while IFS= read -r entry; do
     log "  skipped: ${entry//$'\t'/ }"
   done < <(run_records_of skip)
-  if step_enabled kernel; then
-    log "Next: reboot to activate the surface kernel, then verify: uname -r   (output must contain 'surface')"
-  elif step_enabled autologin; then
-    log "Next: reboot when convenient; the kiosk session starts on its own from the next boot"
-  else
-    log "Next: this run installed no kernel and configured no session; there is nothing to reboot for"
-  fi
-  case "$(fact mok_enrollment)" in
-    password)
-      log "Secure Boot: at the next reboot, MOK Manager asks for this one-time password: $(fact mok_password)"
+}
+
+# ── The firewall action every Published script shares ───────────────────
+# Open a TCP port in the firewall the machine answers, from a state word: the
+# Flow passes the firewall fact its Check recorded, a one-run script asks the
+# machine directly. One mapping for every Published script — the copies that
+# lived in configure_firewall and reachability_firewall had already diverged
+# (fatal vs warn on an active ufw, --add-service vs --add-port on firewalld,
+# reload vs no reload). The caller owns the policy for an ACTIVE firewall; an
+# installed-but-inactive firewall always plans the allow under warn, because
+# ufw persists a rule added while inactive and firewalld keeps its permanent
+# configuration (ADR-0008). firewalld reloads only when active: a reload applies
+# the permanent configuration to the running firewall, and an inactive one has
+# nothing to apply it to yet.
+#   firewall_open <state> <port> <policy> [comment]
+firewall_open() {
+  local state="$1" port="$2" policy="$3" comment="${4:-}"
+  case "$state" in
+    ufw-active)
+      log "opening TCP $port (ufw)"
+      if [ -n "$comment" ]; then
+        run "$policy" ufw allow "$port/tcp" comment "$comment"
+      else
+        run "$policy" ufw allow "$port/tcp"
+      fi
       ;;
-    manual)
-      log "Secure Boot: at the next reboot, enroll the linux-surface key with the one-time password the package printed during install"
+    ufw-inactive)
+      log "ufw is installed but inactive; the rule is persisted and takes effect if ufw is enabled"
+      if [ -n "$comment" ]; then
+        run warn ufw allow "$port/tcp" comment "$comment"
+      else
+        run warn ufw allow "$port/tcp"
+      fi
+      ;;
+    firewalld-active)
+      log "opening TCP $port (firewalld)"
+      run "$policy" firewall-cmd --permanent --add-port="$port/tcp"
+      run "$policy" firewall-cmd --reload
+      ;;
+    firewalld-inactive)
+      log "firewalld is installed but inactive; the allow is planned under warn and may degrade"
+      run warn firewall-cmd --permanent --add-port="$port/tcp"
+      ;;
+    *)
+      log "no firewall detected; nothing to open for TCP $port"
       ;;
   esac
 }
 
-# The kernel step is the only one a port performs in two procedures: the
-# repository has to exist before the packages can be installed from it.
-run_kernel_step() {
-  adapter_add_surface_repo
-  adapter_install_surface_kernel
+# ── Package installation for scripts with no Port adapter ───────────────
+# A one-run script has no adapter to declare ADAPTER_INSTALL_COMMAND, so the
+# machine answers which package manager it has and this table owns the argv.
+# The caller owns which package provides what it needs — that name genuinely
+# differs per manager (openssh vs openssh-server) and is not a seam concern.
+machine_install() {
+  local policy=fatal pm
+  case "${1:-}" in
+    fatal|warn|fallback)
+      policy="$1"
+      shift
+      ;;
+  esac
+  pm="$(machine package-manager)"
+  case "$pm" in
+    pacman)
+      run "$policy" pacman -S --needed --noconfirm "$@"
+      ;;
+    apt-get)
+      run "$policy" apt-get update -y
+      run "$policy" apt-get install -y "$@"
+      ;;
+    dnf)
+      run "$policy" dnf install -y "$@"
+      ;;
+    *)
+      die "no package manager I recognise (pacman, apt-get, dnf) — install $* by hand"
+      ;;
+  esac
 }
 
-main() {
-  local step
-  parse_args "$@"
-  require_adapter_contract
-  require_check_table
-  require_step_table
-  preflight
-  require_root
-  detect_distro
-  # The run is the step table, in order: the row that says whether a step runs is
-  # the same row that says how to perform it and what a skipped one logs.
-  for step in $STEP_ORDER; do
-    if step_enabled "$step"; then
-      "${STEP_RUN[$step]}"
-    else
-      skip "$(step_skip_line "$step")"
-    fi
-  done
-  summary
+# Words interpolated into generated, executed text — a systemd unit's
+# ExecStart, a launcher — must come from a strict charset: quoting alone is not
+# a sufficient defense. The same rule url_is_safe applies to URLs, stated once
+# beside step_write so every Published script gets the guard by construction.
+require_safe_words() {
+  case "$1" in
+    *[!A-Za-z0-9._~:/?#@!%=-]*)
+      die "$2 contains characters that are not allowed (safe charset only)"
+      ;;
+    *)
+      return 0
+      ;;
+  esac
 }
-
 
 # ── Reachability ─────────────────────────────────────────────────────────
 # Making the wall reachable over SSH (GLOSSARY: Reachability, Tunnel): a one-run,
@@ -1605,7 +555,8 @@ main() {
 # effect crosses run/step_write with a policy word, and the Plan records are the
 # review surface the suite pins. No Check table, no Fact store, no step table:
 # those are the Flow's depth for a repeatable bring-up, and this is five
-# procedural steps plus an optional Tunnel.
+# procedural steps plus an optional Tunnel. The seam itself is flow-seam.sh,
+# emitted before this module by build.sh (ADR-0009).
 #
 # The entry point is reachability_main, emitted last by build.sh, so sourcing the
 # Published script defines this module without running anything.
@@ -1628,14 +579,20 @@ USAGE
 }
 
 parse_reachability_args() {
+  local n
   while [ $# -gt 0 ]; do
+    # The shared flags come from the seam, so --plan-fail means here what it
+    # means in the Flow: repeatable, appending.
+    n=0
+    parse_common_flags "$@" || n=$?
+    if [ "$n" -gt 0 ]; then
+      shift "$n"
+      continue
+    fi
     case "$1" in
-      --dry-run|-n) DRY_RUN=1 ;;
-      --plan-fail) PLAN_FAIL_WORDS="$2"; shift ;;
       -h|--help) reachability_usage; exit 0 ;;
       *) die "unknown argument $1 (try --help)" ;;
     esac
-    shift
   done
 }
 
@@ -1658,16 +615,14 @@ reachability_account() {
 reachability_ssh_server() {
   if [ -n "$(machine command sshd)" ] || machine exists /usr/sbin/sshd; then
     log "openssh-server is already installed"
-  elif [ -n "$(machine command pacman)" ]; then
-    run pacman -S --needed --noconfirm openssh
-  elif [ -n "$(machine command apt-get)" ]; then
-    run apt-get update -y
-    run apt-get install -y openssh-server
-  elif [ -n "$(machine command dnf)" ]; then
-    run dnf install -y openssh-server
-  else
-    die "no package manager I recognise (pacman, apt-get, dnf) — install openssh-server by hand"
+    return 0
   fi
+  # Which package provides the server differs per manager; the argv does not —
+  # machine_install owns it, and the machine answers which manager there is.
+  case "$(machine package-manager)" in
+    pacman) machine_install fatal openssh ;;
+    *)      machine_install fatal openssh-server ;;
+  esac
 }
 
 reachability_ssh_enabled() {
@@ -1682,31 +637,11 @@ reachability_ssh_enabled() {
 }
 
 reachability_firewall() {
-  case "$(machine firewall)" in
-    ufw-active)
-      log "opening TCP 22 (ufw)"
-      run ufw allow 22/tcp
-      ;;
-    ufw-inactive)
-      # Not open now, but ufw persists a rule added while inactive: plan the
-      # allow under warn, so the sign-off reports the degradation.
-      log "ufw is installed but inactive; the rule is persisted and takes effect if ufw is enabled"
-      run warn ufw allow 22/tcp
-      ;;
-    firewalld-active)
-      log "opening SSH (firewalld)"
-      run firewall-cmd --permanent --add-service=ssh
-      run firewall-cmd --reload
-      ;;
-    firewalld-inactive)
-      log "firewalld is installed but inactive; the allow is planned under warn and may degrade"
-      run warn firewall-cmd --permanent --add-service=ssh
-      run warn firewall-cmd --reload
-      ;;
-    *)
-      log "no active firewall; nothing to open for TCP 22"
-      ;;
-  esac
+  # The state→action mapping is the seam's firewall_open, shared with the Flow's
+  # configure_firewall — the two copies had already diverged. Reachability owns
+  # the policy for an active firewall: without the port open, the run has not
+  # done the one thing it exists to do.
+  firewall_open "$(machine firewall)" 22 fatal
 }
 
 reachability_authorize() {
@@ -1740,6 +675,9 @@ reachability_listening() {
 reachability_tunnel() {
   local tunnel_key=/root/.ssh/id_ed25519_walltunnel hub_host ssh_bin unit_content pub
   hub_host="${HUB#*@}"
+  # HUB and the ssh binary are interpolated into the unit's ExecStart, which
+  # systemd executes: the seam's charset guard applies before anything is written.
+  require_safe_words "$HUB" "HUB"
   log "reverse tunnel to $HUB"
   if ! machine exists "$tunnel_key"; then
     run install -d -m 700 /root/.ssh
@@ -1747,6 +685,7 @@ reachability_tunnel() {
   fi
   ssh_bin="$(machine command ssh)"
   [ -n "$ssh_bin" ] || ssh_bin=/usr/bin/ssh
+  require_safe_words "$ssh_bin" "the ssh binary path"
   unit_content="$(cat <<UNIT
 [Unit]
 Description=Reverse SSH tunnel from the wall to the agent hub
@@ -1814,6 +753,9 @@ reachability_main() {
     reachability_tunnel
   fi
   reachability_summary
+  # The sign-off derives from the run's own record, like every Published
+  # script's: what was performed, what degraded, what was declined.
+  summarize_records
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

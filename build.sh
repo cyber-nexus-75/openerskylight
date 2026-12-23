@@ -51,7 +51,10 @@ tree="$(cd "$tree" && pwd)"
 # emit <name> <entry-point> <module>… — the modules in order and the entry point
 # last, so sourcing the published script defines every module without running
 # anything: that is how the suite drives the flow. The bring-up scripts take the
-# Flow's main; Reachability has its own (ADR-0008).
+# Flow's main; Reachability has its own (ADR-0008). The seam half comes first in
+# every script but the adapter: the Flow's check table calls log and die at
+# source time (ADR-0005), and a one-run script ships the seam without the Flow's
+# depth (ADR-0009).
 emit() {
   local name="$1" entry="$2" module header=""
   shift 2
@@ -70,8 +73,8 @@ emit() {
   } > "$out/$name"
 }
 
-emit setup-linux.sh main "$tree/src/adapter-debian.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
-emit setup-cachyos.sh main "$tree/src/adapter-arch.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
-emit enable-ssh.sh reachability_main "$tree/src/flow.sh" "$tree/src/reachability.sh"
+emit setup-linux.sh main "$tree/src/adapter-debian.sh" "$tree/src/flow-seam.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
+emit setup-cachyos.sh main "$tree/src/adapter-arch.sh" "$tree/src/flow-seam.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
+emit enable-ssh.sh reachability_main "$tree/src/flow-seam.sh" "$tree/src/reachability.sh"
 
 printf 'Regenerated the published scripts in %s\n' "$out"

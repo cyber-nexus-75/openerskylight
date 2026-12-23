@@ -1277,7 +1277,8 @@ case_reachability_firewall_states() {
 
   MACHINE_SHAPE=shape_firewalld capture_reachability -n
   assert_ok
-  assert_planned "exec${TAB}firewall-cmd${TAB}--permanent${TAB}--add-service=ssh" 'an active firewalld is not opened'
+  assert_planned "exec${TAB}firewall-cmd${TAB}--permanent${TAB}--add-port=22/tcp" 'an active firewalld is not opened'
+  assert_planned "exec${TAB}firewall-cmd${TAB}--reload" 'an active firewalld is not reloaded to apply the rule'
 
   MACHINE_SHAPE=shape_ufw_inactive capture_reachability -n --plan-fail ufw
   assert_ok

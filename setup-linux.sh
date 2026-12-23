@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generated from src/adapter-debian.sh src/flow.sh src/kiosk.sh by build.sh. Edit those files, not this one.
+# Generated from src/adapter-debian.sh src/flow-seam.sh src/flow.sh src/kiosk.sh by build.sh. Edit those files, not this one.
 
 # OpenSkyLight Linux kiosk bring-up for Microsoft Surface devices on Debian/Ubuntu.
 #
@@ -61,12 +61,561 @@ adapter_mok_notice() {
 }
 
 #
+# The seam half of the Flow: everything a Published script needs to ask the
+# machine and record what it did, without the Flow's depth. build.sh emits this
+# module first in every Published script — before flow.sh, whose check table
+# calls log and die at source time (ADR-0005) — and alone with reachability.sh
+# for enable-ssh.sh, so a one-run script ships the seam and not the bring-up
+# depth it never calls (ADR-0008, ADR-0009).
+#
+# What lives here: the Machine question and its two adapters, the run record and
+# the plan, run/step_write with their policy words, log/die, require_root, the
+# shared flags, the shared sign-off, the shared firewall action, and package
+# installation for scripts that have no Port adapter to declare one.
+#
+# What stays in flow.sh: the adapter contract, the Fact store, the Check and
+# step tables, the Probes and judges, the steps, and main.
+
 # The flow carries its own shell flags: a sourced test and the published script
 # must fail the same way, so this is not the generator's business.
 set -euo pipefail
 
-# Shared bring-up flow, concatenated after a port adapter and before the kiosk
-# session by build.sh, which also appends the entry point at the end.
+# BASH_SOURCE[0] is this file even when it is sourced, so the prefix names the
+# script rather than the shell that sourced it.
+SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
+
+# ── The machine ─────────────────────────────────────────────────────────
+# Everything the run learns about the machine goes through the questions below,
+# and one of two adapters answers them: the real machine, or a fixture machine
+# assembled from a directory. A Probe asks a question instead of running
+# command -v, df or id itself, so the same Probe can be exercised on a laptop, on
+# the Surface and in CI without a second code path, and "which machine is this"
+# is one answer rather than six overrides.
+#
+# Questions that produce a value read empty when there is nothing to answer, so a
+# caller never trips `set -e` on a machine that simply lacks the file:
+#   read <path>              the file's contents
+#   list <dir> <glob>        matching entries, one per line
+#   link <path>              what the symlink points at
+#   byte <path> <offset>     that byte as a decimal number
+#   command <name>           where the command resolves to
+#   free-mb <path>           megabytes free on that filesystem
+#   fetch <url>              the response body
+#   home <name>              the account's home directory
+#   firewall                 the firewall's state: none, <name>-inactive, <name>-active
+#   addresses                the machine's IP addresses, one per line
+#   hostname                 the machine's hostname
+# Questions that are a yes or no return a status instead:
+#   exists <path>            the path is there
+#   user <name>              the account exists
+#   reachable <url>          the host answered
+#   listening <port>         something listens on that TCP port
+#   tcp-reachable <host> <port>  the host answers on that TCP port
+#   package-manager          the package manager binary: pacman, apt-get, dnf or none
+#
+# MACHINE_ROOT points the run at a fixture machine instead; the suite is its only
+# caller.
+MACHINE_ADAPTER="${MACHINE_ADAPTER:-${MACHINE_ROOT:+fixture}}"
+MACHINE_ADAPTER="${MACHINE_ADAPTER:-real}"
+
+machine() { "machine_$MACHINE_ADAPTER" "$@"; }
+
+machine_real() {
+  local question="$1" path
+  shift
+  case "$question" in
+    read) cat "$1" 2>/dev/null || true ;;
+    exists) [ -e "$1" ] ;;
+    list) for path in "$1"/$2; do [ -e "$path" ] && basename "$path"; done; return 0 ;;
+    link) [ -L "$1" ] && readlink "$1" || true ;;
+    byte) od -An -tu1 -j"$2" -N1 "$1" 2>/dev/null | tr -d '[:space:]' || true ;;
+    command) command -v "$1" 2>/dev/null || true ;;
+    free-mb) df -Pm "$1" 2>/dev/null | awk 'NR==2 {print $4}' || true ;;
+    user) id "$1" >/dev/null 2>&1 ;;
+    fetch) curl -q -fsSL --max-time 15 "$1" 2>/dev/null || true ;;
+    reachable) http_reachable "$1" ;;
+    home) getent passwd "$1" 2>/dev/null | cut -d: -f6 || true ;;
+    firewall)
+      # The state, not the binary: installed-but-inactive opens nothing now,
+      # though ufw persists a rule added while inactive. Asked through systemd
+      # so a dry run needs no root to answer it.
+      if [ -n "$(command -v ufw 2>/dev/null)" ]; then
+        if systemctl is-active --quiet ufw 2>/dev/null; then printf 'ufw-active\n'; else printf 'ufw-inactive\n'; fi
+      elif [ -n "$(command -v firewall-cmd 2>/dev/null)" ]; then
+        if systemctl is-active --quiet firewalld 2>/dev/null; then printf 'firewalld-active\n'; else printf 'firewalld-inactive\n'; fi
+      else
+        printf 'none\n'
+      fi
+      ;;
+    addresses) hostname -I 2>/dev/null || true ;;
+    hostname) hostname 2>/dev/null || true ;;
+    listening) ss -ltn 2>/dev/null | grep "LISTEN.*:$1 " >/dev/null ;;
+    tcp-reachable) tcp_reachable "$1" "$2" ;;
+    package-manager)
+      # The binary name, not a declaration: a one-run script has no Port adapter
+      # to declare one (ADR-0008), so the machine answers. Ordered preference,
+      # the same shape as everywhere else.
+      if [ -n "$(command -v pacman 2>/dev/null)" ]; then printf 'pacman\n'
+      elif [ -n "$(command -v apt-get 2>/dev/null)" ]; then printf 'apt-get\n'
+      elif [ -n "$(command -v dnf 2>/dev/null)" ]; then printf 'dnf\n'
+      else printf 'none\n'
+      fi
+      ;;
+    *) die "unknown machine question '$question'" ;;
+  esac
+}
+
+# The fixture machine: the same questions answered from one directory, so the
+# suite assembles a machine in one place. Files sit at their real paths under
+# MACHINE_ROOT, except the questions a tree cannot express — which command
+# exists (bin/), what the filesystem reports (df), which hosts answer (network,
+# one URL or host:port per line), the firewall's state (firewall, one state word),
+# what listens (listening, one port per line), the machine's names (hostname,
+# addresses) and an account's home (users/<name> exists, answered /home/<name>) —
+# and a fetched URL's body (http/, named after the URL).
+machine_fixture() {
+  local question="$1" root="${MACHINE_ROOT:-}" path
+  shift
+  [ -n "$root" ] || die "a fixture machine needs MACHINE_ROOT: the directory to read the machine from"
+  root="${root%/}"
+  case "$question" in
+    read) cat "$root$1" 2>/dev/null || true ;;
+    exists) [ -e "$root$1" ] ;;
+    list) for path in "$root$1"/$2; do [ -e "$path" ] && basename "$path"; done; return 0 ;;
+    link) [ -L "$root$1" ] && readlink "$root$1" || true ;;
+    byte) od -An -tu1 -j"$2" -N1 "$root$1" 2>/dev/null | tr -d '[:space:]' || true ;;
+    command) [ -x "$root/bin/$1" ] && printf '%s' "$1" || true ;;
+    free-mb) awk -v want="$1" '$1 == want {print $2}' "$root/df" 2>/dev/null || true ;;
+    user) [ -e "$root/users/$1" ] ;;
+    fetch) cat "$root/http/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')" 2>/dev/null || true ;;
+    reachable) awk -v want="$1" '$1 == want {found = 1} END {exit !found}' "$root/network" 2>/dev/null ;;
+    home) [ -e "$root/users/$1" ] && printf '/home/%s\n' "$1" || true ;;
+    firewall) if [ -f "$root/firewall" ]; then cat "$root/firewall"; else printf 'none\n'; fi ;;
+    addresses) cat "$root/addresses" 2>/dev/null || true ;;
+    hostname) cat "$root/hostname" 2>/dev/null || true ;;
+    listening) grep -x "$1" "$root/listening" >/dev/null 2>&1 ;;
+    tcp-reachable) grep -x "$1:$2" "$root/network" >/dev/null 2>&1 ;;
+    package-manager)
+      # Answered from bin/, the same place the command question looks, so a
+      # fixture that already carries a package manager needs no new file.
+      local pm
+      for pm in pacman apt-get dnf; do
+        if [ -x "$root/bin/$pm" ]; then printf '%s\n' "$pm"; return 0; fi
+      done
+      printf 'none\n'
+      ;;
+    *) die "unknown machine question '$question'" ;;
+  esac
+}
+
+# An HTTP response of any code means the host answered; 000 means it did not.
+http_reachable() {
+  local code
+  code="$(curl -q -sS -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null)" || return 1
+  [ -n "$code" ] && [ "$code" != "000" ]
+}
+
+# Whether a host answers on a bare TCP port — the question the tunnel's hub
+# check asks, where no HTTP speaks.
+tcp_reachable() {
+  timeout 5 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null
+}
+
+DRY_RUN=0
+PLAN_FAIL_WORDS="${OSL_PLAN_FAIL:-}"
+
+log() { printf '[%s] %s\n' "$SCRIPT_NAME" "$*"; }
+
+die() { printf '[%s] ERROR: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 1; }
+
+# Security: APPIMAGE_URL/KIOSK_URL/APPIMAGE_REPO/KIOSK_USER are interpolated
+# into generated shell scripts (the kiosk launcher and the systemd unit Exec
+# line), where quoting alone is not a sufficient defense. Restrict them to a
+# strict safe character set up front (defense in depth against command
+# injection through the --appimage/--kiosk-url/--appimage-repo/--kiosk-user
+# arguments, e.g. from a copy-pasted command line).
+# Allowed: letters, digits and . _ ~ : / ? # @ ! % = -
+# (explicitly excludes brackets, quotes, backslash, $, backtick, ;, &, |,
+# <, >, ( ), commas, plus signs and all whitespace).
+url_is_safe() {
+  case "$1" in
+    *[!A-Za-z0-9._~:/?#@!%=-]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# ── The run record ──────────────────────────────────────────────────────
+# One machine-readable line per act, so tests assert on argv not prose. A dry run
+# prints the record — that print is the plan — and every run keeps it, so the
+# summary at the end reads what the run actually did. Lines are
+# "kind<TAB>words<TAB>...": exec, write and append for work done, fail for a step
+# that failed, skip for one the run declined.
+#
+# The record is a file rather than an array because a record must survive the
+# process that writes it: kiosk_write_launcher builds the launcher's content in a
+# pipeline, and an append there lands in a copy the run throws away. Where a
+# caller runs is not something a caller should have to know, so the store does not
+# care which process appends — only that every one of them means the same file.
+#
+# The name is decided once, when this module is read, so a subshell, a pipeline
+# element and a command substitution all inherit it: the record is one stream
+# rather than one per process, and any of them can name it for cleanup. RANDOM
+# keeps a file left by a crashed run from being appended to by the next one.
+RUN_RECORD_NAME="openskylight-record.$$-$RANDOM$RANDOM"
+RUN_RECORD_FILE=""
+
+run_record_path() { printf '%s/%s' "${TMPDIR:-/tmp}" "$RUN_RECORD_NAME"; }
+
+run_record_open() {
+  [ -n "$RUN_RECORD_FILE" ] && return 0
+  RUN_RECORD_FILE="$(run_record_path)"
+  : 2>/dev/null >> "$RUN_RECORD_FILE" || die "could not create the run record"
+}
+
+# One home for the file's lifetime, and it does not depend on having opened it: a
+# run whose only record came from a subshell still cleans up after itself.
+run_record_close() { rm -f "$(run_record_path)"; }
+
+trap run_record_close EXIT
+
+# One line per act, appended. The text is the plan record without its `plan`
+# prefix, so the plan a dry run prints is the record rather than a second
+# rendering of it: a caller that loses a line to a subshell loses it visibly.
+record() {
+  run_record_open
+  printf '%s\n' "$1" >> "$RUN_RECORD_FILE"
+}
+
+plan() {
+  local kind="$1" line word
+  shift
+  # One field per word, so the record is exactly the line a dry run prints with
+  # its `plan` prefix; run_records_of space-joins them again for prose.
+  line="$kind"
+  for word in "$@"; do
+    line="$line"$'\t'"$word"
+  done
+  record "$line"
+  [ "$DRY_RUN" -eq 1 ] || return 0
+  printf 'plan\t%s\n' "$line"
+}
+
+# Every record of one kind, one per line, fields tab-separated: the reader the
+# summary is built from, faithful to the stream so a caller can name a field. A
+# reader that joins on the way out turns every record into one opaque string, and
+# the policy a failure carries is a field. Empty under `set -u` before the first
+# record, like fact.
+run_records_of() {
+  local prefix line
+  prefix="$1"$'\t'
+  [ -n "$RUN_RECORD_FILE" ] || return 0
+  while IFS= read -r line; do
+    case "$line" in
+      "$prefix"*) printf '%s\n' "${line#"$prefix"}" ;;
+    esac
+  done < "$RUN_RECORD_FILE"
+  return 0
+}
+
+# A step the run declined, by name. It is an act like any other, so it goes
+# through plan: the operator reads it, the summary counts it, and a dry run prints
+# it with the rest — a plan that lists what a run would do and silently omits what
+# it would decline is a plan you cannot review.
+skip() {
+  plan skip "$*"
+  log "Skipping $*"
+}
+
+# A side effect, and what happens when it fails. Every step crosses this seam,
+# either as argv (here) or as content on stdin (step_write below), so the failure
+# rule is one word at the call rather than a `|| log` at each of fifty of them:
+#   fatal     the run stops (the default: the bring-up cannot do without it)
+#   warn      log it and carry on (nice-to-have, e.g. camera firmware)
+#   fallback  report the failure to the caller, which has an alternative
+# A dry run cannot fail a step on its own, so --plan-fail <word> fails any step
+# whose argv contains that word: the alternative branch is then planned, which
+# is the only way a test can reach it.
+run() {
+  local policy=fatal
+  case "${1:-}" in
+    fatal|warn|fallback)
+      policy="$1"
+      shift
+      ;;
+  esac
+  if [ "${1:-}" = "--" ]; then
+    shift
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    if plan_fails "$@"; then
+      plan fail "$policy" "$@"
+      if [ "$policy" = "warn" ]; then
+        log "  warning: $* would fail (continuing)"
+        return 0
+      fi
+      return 1
+    fi
+    plan exec "$@"
+    return 0
+  fi
+  if "$@"; then
+    plan exec "$@"
+    return 0
+  fi
+  plan fail "$policy" "$@"
+  case "$policy" in
+    warn)
+      log "warning: $* failed (continuing)"
+      return 0
+      ;;
+    fatal) die "step failed: $*" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Does any word of this step appear in --plan-fail? Word-exact, so `libfuse2`
+# fails the install of libfuse2 and nothing else.
+plan_fails() {
+  local word candidate
+  for word in "$@"; do
+    for candidate in $PLAN_FAIL_WORDS; do
+      if [ "$word" = "$candidate" ]; then
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+# Writing a file is a side effect, so it crosses the same seam `run` is: the
+# policy word, the Plan record, the --plan-fail word and the error prefix are one
+# vocabulary for both shapes, and the content arrives on stdin. Inlining either
+# branch at the seven writes would re-derive the dry-run case, the content indent
+# and the failure policy at each of them.
+step_write() {
+  local verb="$1" policy=fatal dest rc=0
+  shift
+  case "${1:-}" in
+    fatal|warn|fallback)
+      policy="$1"
+      shift
+      ;;
+  esac
+  dest="${1:-}"
+  [ -n "$dest" ] || die "a write step needs a destination path"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    if plan_fails "$dest"; then
+      plan fail "$policy" "$dest"
+      if [ "$policy" = "warn" ]; then
+        log "  warning: $verb $dest would fail (continuing)"
+        return 0
+      fi
+      return 1
+    fi
+    plan "$verb" "$dest"
+    sed 's/^/    /'
+    return 0
+  fi
+  if [ "$verb" = "append" ]; then
+    cat >> "$dest" || rc=$?
+  else
+    cat > "$dest" || rc=$?
+  fi
+  if [ "$rc" -eq 0 ]; then
+    plan "$verb" "$dest"
+    return 0
+  fi
+  plan fail "$policy" "$dest"
+  case "$policy" in
+    warn)
+      log "warning: $verb $dest failed (continuing)"
+      return 0
+      ;;
+    fatal) die "step failed: $verb $dest" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Write stdin to a file, or just print the content in dry-run mode.
+write_file() { step_write write "$@"; }
+
+# Append stdin to a file, or just print the content in dry-run mode.
+append_file() { step_write append "$@"; }
+
+require_root() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "Dry-run mode: no changes will be made"
+    return
+  fi
+  [ "$(id -u)" -eq 0 ] || die "run with sudo (or pass --dry-run to preview changes)"
+}
+
+# ── The flags every Published script shares ─────────────────────────────
+# parse_common_flags parses one shared flag per call, so each script's own
+# parser can hand the shared vocabulary here and keep only its own options. It
+# returns the number of arguments consumed (1 or 2), or 0 when $1 is not a
+# shared flag; the count travels as the return status because a command
+# substitution would run the parser in a subshell and lose the globals it sets.
+# --plan-fail appends — and OSL_PLAN_FAIL seeds the list above — so the flag is
+# repeatable and every Published script means the same thing by it.
+parse_common_flags() {
+  case "${1:-}" in
+    --dry-run|-n)
+      DRY_RUN=1
+      return 1
+      ;;
+    --plan-fail)
+      [ $# -ge 2 ] || die "--plan-fail needs a word"
+      PLAN_FAIL_WORDS="${PLAN_FAIL_WORDS:+$PLAN_FAIL_WORDS }$2"
+      return 2
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+}
+
+# ── The sign-off every Published script shares ──────────────────────────
+# The sign-off is a report, so it derives from the run's own record stream:
+# what the run did, what failed and what it declined. A failure carries the
+# policy that produced it, and the policy is the outcome: `fallback` means the
+# caller had an alternative, so in a run that finished it is a recovery; `warn`
+# means the run went on without it; `fatal` stops the run, so seeing one here
+# is a dry-run finding. The Flow's summary composes this with what only the
+# Flow knows — the step table's next actions and the facts the run left behind.
+summarize_records() {
+  local acted skipped entry policy
+  local failed=0 recovered=0 degraded=0
+  local verb="performed" faillabel="failed" recoverlabel="recovered" degradelabel="degraded"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    verb="planned" faillabel="would fail" recoverlabel="would recover" degradelabel="would degrade"
+  fi
+  acted="$( { run_records_of exec; run_records_of write; run_records_of append; } | wc -l | tr -d ' ')"
+  skipped="$(run_records_of skip | wc -l | tr -d ' ')"
+  while IFS= read -r entry; do
+    case "${entry%%$'\t'*}" in
+      fallback) recovered=$((recovered + 1)) ;;
+      warn) degraded=$((degraded + 1)) ;;
+      *) failed=$((failed + 1)) ;;
+    esac
+  done < <(run_records_of fail)
+  log "Summary: $acted $verb, $failed $faillabel, $recovered $recoverlabel, $degraded $degradelabel, $skipped skipped"
+  while IFS= read -r entry; do
+    policy="${entry%%$'\t'*}"
+    entry="${entry#*$'\t'}"
+    case "$policy" in
+      fallback) log "  recovered: ${entry//$'\t'/ }" ;;
+      warn) log "  degraded: ${entry//$'\t'/ }" ;;
+      *) log "  $faillabel: ${entry//$'\t'/ }" ;;
+    esac
+  done < <(run_records_of fail)
+  while IFS= read -r entry; do
+    log "  skipped: ${entry//$'\t'/ }"
+  done < <(run_records_of skip)
+}
+
+# ── The firewall action every Published script shares ───────────────────
+# Open a TCP port in the firewall the machine answers, from a state word: the
+# Flow passes the firewall fact its Check recorded, a one-run script asks the
+# machine directly. One mapping for every Published script — the copies that
+# lived in configure_firewall and reachability_firewall had already diverged
+# (fatal vs warn on an active ufw, --add-service vs --add-port on firewalld,
+# reload vs no reload). The caller owns the policy for an ACTIVE firewall; an
+# installed-but-inactive firewall always plans the allow under warn, because
+# ufw persists a rule added while inactive and firewalld keeps its permanent
+# configuration (ADR-0008). firewalld reloads only when active: a reload applies
+# the permanent configuration to the running firewall, and an inactive one has
+# nothing to apply it to yet.
+#   firewall_open <state> <port> <policy> [comment]
+firewall_open() {
+  local state="$1" port="$2" policy="$3" comment="${4:-}"
+  case "$state" in
+    ufw-active)
+      log "opening TCP $port (ufw)"
+      if [ -n "$comment" ]; then
+        run "$policy" ufw allow "$port/tcp" comment "$comment"
+      else
+        run "$policy" ufw allow "$port/tcp"
+      fi
+      ;;
+    ufw-inactive)
+      log "ufw is installed but inactive; the rule is persisted and takes effect if ufw is enabled"
+      if [ -n "$comment" ]; then
+        run warn ufw allow "$port/tcp" comment "$comment"
+      else
+        run warn ufw allow "$port/tcp"
+      fi
+      ;;
+    firewalld-active)
+      log "opening TCP $port (firewalld)"
+      run "$policy" firewall-cmd --permanent --add-port="$port/tcp"
+      run "$policy" firewall-cmd --reload
+      ;;
+    firewalld-inactive)
+      log "firewalld is installed but inactive; the allow is planned under warn and may degrade"
+      run warn firewall-cmd --permanent --add-port="$port/tcp"
+      ;;
+    *)
+      log "no firewall detected; nothing to open for TCP $port"
+      ;;
+  esac
+}
+
+# ── Package installation for scripts with no Port adapter ───────────────
+# A one-run script has no adapter to declare ADAPTER_INSTALL_COMMAND, so the
+# machine answers which package manager it has and this table owns the argv.
+# The caller owns which package provides what it needs — that name genuinely
+# differs per manager (openssh vs openssh-server) and is not a seam concern.
+machine_install() {
+  local policy=fatal pm
+  case "${1:-}" in
+    fatal|warn|fallback)
+      policy="$1"
+      shift
+      ;;
+  esac
+  pm="$(machine package-manager)"
+  case "$pm" in
+    pacman)
+      run "$policy" pacman -S --needed --noconfirm "$@"
+      ;;
+    apt-get)
+      run "$policy" apt-get update -y
+      run "$policy" apt-get install -y "$@"
+      ;;
+    dnf)
+      run "$policy" dnf install -y "$@"
+      ;;
+    *)
+      die "no package manager I recognise (pacman, apt-get, dnf) — install $* by hand"
+      ;;
+  esac
+}
+
+# Words interpolated into generated, executed text — a systemd unit's
+# ExecStart, a launcher — must come from a strict charset: quoting alone is not
+# a sufficient defense. The same rule url_is_safe applies to URLs, stated once
+# beside step_write so every Published script gets the guard by construction.
+require_safe_words() {
+  case "$1" in
+    *[!A-Za-z0-9._~:/?#@!%=-]*)
+      die "$2 contains characters that are not allowed (safe charset only)"
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+}
+
+#
+# The flow carries its own shell flags: a sourced test and the published script
+# must fail the same way, so this is not the generator's business.
+set -euo pipefail
+
+# The Flow's depth half, concatenated after the seam half (flow-seam.sh) and
+# before the kiosk session by build.sh, which also appends the entry point at
+# the end. Everything a Published script needs to ask the machine and record
+# what it did lives in the seam half; what lives here is the bring-up itself.
 #
 # The flow probes the machine, plans, and performs the bring-up. The adapter is
 # what differs between distributions, in two halves.
@@ -95,9 +644,6 @@ set -euo pipefail
 ADAPTER_CONTRACT_DECLARATIONS="ADAPTER_SUPPORTED_IDS ADAPTER_DERIVATIVE_TOKENS ADAPTER_PACKAGE_MANAGER ADAPTER_SURFACE_REPO_URL ADAPTER_SURFACE_PACKAGES ADAPTER_BROWSER_PACKAGES ADAPTER_APPIMAGE_RUNTIME_PACKAGES ADAPTER_INSTALL_COMMAND"
 ADAPTER_CONTRACT_FUNCTIONS="adapter_add_surface_repo adapter_install_surface_kernel adapter_mok_notice"
 
-# BASH_SOURCE[0] is this file even when it is sourced, so the prefix names the
-# script rather than the shell that sourced it.
-SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
 SURFACE_KEY_URL="https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc"
 MOK_PACKAGE="linux-surface-secureboot-mok"
 INSTALL_DIR="/opt/openskylight"
@@ -141,110 +687,6 @@ require_fact() {
   printf '%s' "$value"
 }
 
-# ── The machine ─────────────────────────────────────────────────────────
-# Everything the run learns about the machine goes through the questions below,
-# and one of two adapters answers them: the real machine, or a fixture machine
-# assembled from a directory. A Probe asks a question instead of running
-# command -v, df or id itself, so the same Probe can be exercised on a laptop, on
-# the Surface and in CI without a second code path, and "which machine is this"
-# is one answer rather than six overrides.
-#
-# Questions that produce a value read empty when there is nothing to answer, so a
-# caller never trips `set -e` on a machine that simply lacks the file:
-#   read <path>              the file's contents
-#   list <dir> <glob>        matching entries, one per line
-#   link <path>              what the symlink points at
-#   byte <path> <offset>     that byte as a decimal number
-#   command <name>           where the command resolves to
-#   free-mb <path>           megabytes free on that filesystem
-#   fetch <url>              the response body
-#   home <name>              the account's home directory
-#   firewall                 the firewall's state: none, <name>-inactive, <name>-active
-#   addresses                the machine's IP addresses, one per line
-#   hostname                 the machine's hostname
-# Questions that are a yes or no return a status instead:
-#   exists <path>            the path is there
-#   user <name>              the account exists
-#   reachable <url>          the host answered
-#   listening <port>         something listens on that TCP port
-#   tcp-reachable <host> <port>  the host answers on that TCP port
-#
-# MACHINE_ROOT points the run at a fixture machine instead; the suite is its only
-# caller.
-MACHINE_ADAPTER="${MACHINE_ADAPTER:-${MACHINE_ROOT:+fixture}}"
-MACHINE_ADAPTER="${MACHINE_ADAPTER:-real}"
-
-machine() { "machine_$MACHINE_ADAPTER" "$@"; }
-
-machine_real() {
-  local question="$1" path
-  shift
-  case "$question" in
-    read) cat "$1" 2>/dev/null || true ;;
-    exists) [ -e "$1" ] ;;
-    list) for path in "$1"/$2; do [ -e "$path" ] && basename "$path"; done; return 0 ;;
-    link) [ -L "$1" ] && readlink "$1" || true ;;
-    byte) od -An -tu1 -j"$2" -N1 "$1" 2>/dev/null | tr -d '[:space:]' || true ;;
-    command) command -v "$1" 2>/dev/null || true ;;
-    free-mb) df -Pm "$1" 2>/dev/null | awk 'NR==2 {print $4}' || true ;;
-    user) id "$1" >/dev/null 2>&1 ;;
-    fetch) curl -q -fsSL --max-time 15 "$1" 2>/dev/null || true ;;
-    reachable) http_reachable "$1" ;;
-    home) getent passwd "$1" 2>/dev/null | cut -d: -f6 || true ;;
-    firewall)
-      # The state, not the binary: installed-but-inactive opens nothing now,
-      # though ufw persists a rule added while inactive. Asked through systemd
-      # so a dry run needs no root to answer it.
-      if [ -n "$(command -v ufw 2>/dev/null)" ]; then
-        if systemctl is-active --quiet ufw 2>/dev/null; then printf 'ufw-active\n'; else printf 'ufw-inactive\n'; fi
-      elif [ -n "$(command -v firewall-cmd 2>/dev/null)" ]; then
-        if systemctl is-active --quiet firewalld 2>/dev/null; then printf 'firewalld-active\n'; else printf 'firewalld-inactive\n'; fi
-      else
-        printf 'none\n'
-      fi
-      ;;
-    addresses) hostname -I 2>/dev/null || true ;;
-    hostname) hostname 2>/dev/null || true ;;
-    listening) ss -ltn 2>/dev/null | grep "LISTEN.*:$1 " >/dev/null ;;
-    tcp-reachable) tcp_reachable "$1" "$2" ;;
-    *) die "unknown machine question '$question'" ;;
-  esac
-}
-
-# The fixture machine: the same questions answered from one directory, so the
-# suite assembles a machine in one place. Files sit at their real paths under
-# MACHINE_ROOT, except the questions a tree cannot express — which command
-# exists (bin/), what the filesystem reports (df), which hosts answer (network,
-# one URL or host:port per line), the firewall's state (firewall, one state word),
-# what listens (listening, one port per line), the machine's names (hostname,
-# addresses) and an account's home (users/<name> exists, answered /home/<name>) —
-# and a fetched URL's body (http/, named after the URL).
-machine_fixture() {
-  local question="$1" root="${MACHINE_ROOT:-}" path
-  shift
-  [ -n "$root" ] || die "a fixture machine needs MACHINE_ROOT: the directory to read the machine from"
-  root="${root%/}"
-  case "$question" in
-    read) cat "$root$1" 2>/dev/null || true ;;
-    exists) [ -e "$root$1" ] ;;
-    list) for path in "$root$1"/$2; do [ -e "$path" ] && basename "$path"; done; return 0 ;;
-    link) [ -L "$root$1" ] && readlink "$root$1" || true ;;
-    byte) od -An -tu1 -j"$2" -N1 "$root$1" 2>/dev/null | tr -d '[:space:]' || true ;;
-    command) [ -x "$root/bin/$1" ] && printf '%s' "$1" || true ;;
-    free-mb) awk -v want="$1" '$1 == want {print $2}' "$root/df" 2>/dev/null || true ;;
-    user) [ -e "$root/users/$1" ] ;;
-    fetch) cat "$root/http/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')" 2>/dev/null || true ;;
-    reachable) awk -v want="$1" '$1 == want {found = 1} END {exit !found}' "$root/network" 2>/dev/null ;;
-    home) [ -e "$root/users/$1" ] && printf '/home/%s\n' "$1" || true ;;
-    firewall) if [ -f "$root/firewall" ]; then cat "$root/firewall"; else printf 'none\n'; fi ;;
-    addresses) cat "$root/addresses" 2>/dev/null || true ;;
-    hostname) cat "$root/hostname" 2>/dev/null || true ;;
-    listening) grep -x "$1" "$root/listening" >/dev/null 2>&1 ;;
-    tcp-reachable) grep -x "$1:$2" "$root/network" >/dev/null 2>&1 ;;
-    *) die "unknown machine question '$question'" ;;
-  esac
-}
-
 CHECK_WARNINGS=0
 CHECK_FAILURES=0
 CHECK_FAILED_FACTS=""
@@ -254,12 +696,6 @@ WITH_KERNEL=1
 WITH_MOK=1
 WITH_AUTOLOGIN=1
 WITH_FIREWALL=1
-DRY_RUN=0
-PLAN_FAIL_WORDS="${OSL_PLAN_FAIL:-}"
-
-log() { printf '[%s] %s\n' "$SCRIPT_NAME" "$*"; }
-
-die() { printf '[%s] ERROR: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 1; }
 
 # ── The check table ─────────────────────────────────────────────────────
 # A preflight report is a list of named checks, one plan record each. A check is
@@ -590,165 +1026,6 @@ require_adapter_contract() {
     || die "ADAPTER_INSTALL_COMMAND is empty; this port declares no way to install a package"
 }
 
-# Security: APPIMAGE_URL/KIOSK_URL/APPIMAGE_REPO/KIOSK_USER are interpolated
-# into generated shell scripts (the kiosk launcher and the systemd unit Exec
-# line), where quoting alone is not a sufficient defense. Restrict them to a
-# strict safe character set up front (defense in depth against command
-# injection through the --appimage/--kiosk-url/--appimage-repo/--kiosk-user
-# arguments, e.g. from a copy-pasted command line).
-# Allowed: letters, digits and . _ ~ : / ? # @ ! % = -
-# (explicitly excludes brackets, quotes, backslash, $, backtick, ;, &, |,
-# <, >, ( ), commas, plus signs and all whitespace).
-url_is_safe() {
-  case "$1" in
-    *[!A-Za-z0-9._~:/?#@!%=-]*) return 1 ;;
-    *) return 0 ;;
-  esac
-}
-
-# ── The run record ──────────────────────────────────────────────────────
-# One machine-readable line per act, so tests assert on argv not prose. A dry run
-# prints the record — that print is the plan — and every run keeps it, so the
-# summary at the end reads what the run actually did. Lines are
-# "kind<TAB>words<TAB>...": exec, write and append for work done, fail for a step
-# that failed, skip for one the run declined.
-#
-# The record is a file rather than an array because a record must survive the
-# process that writes it: kiosk_write_launcher builds the launcher's content in a
-# pipeline, and an append there lands in a copy the run throws away. Where a
-# caller runs is not something a caller should have to know, so the store does not
-# care which process appends — only that every one of them means the same file.
-#
-# The name is decided once, when this module is read, so a subshell, a pipeline
-# element and a command substitution all inherit it: the record is one stream
-# rather than one per process, and any of them can name it for cleanup. RANDOM
-# keeps a file left by a crashed run from being appended to by the next one.
-RUN_RECORD_NAME="openskylight-record.$$-$RANDOM$RANDOM"
-RUN_RECORD_FILE=""
-
-run_record_path() { printf '%s/%s' "${TMPDIR:-/tmp}" "$RUN_RECORD_NAME"; }
-
-run_record_open() {
-  [ -n "$RUN_RECORD_FILE" ] && return 0
-  RUN_RECORD_FILE="$(run_record_path)"
-  : 2>/dev/null >> "$RUN_RECORD_FILE" || die "could not create the run record"
-}
-
-# One home for the file's lifetime, and it does not depend on having opened it: a
-# run whose only record came from a subshell still cleans up after itself.
-run_record_close() { rm -f "$(run_record_path)"; }
-
-trap run_record_close EXIT
-
-# One line per act, appended. The text is the plan record without its `plan`
-# prefix, so the plan a dry run prints is the record rather than a second
-# rendering of it: a caller that loses a line to a subshell loses it visibly.
-record() {
-  run_record_open
-  printf '%s\n' "$1" >> "$RUN_RECORD_FILE"
-}
-
-plan() {
-  local kind="$1" line word
-  shift
-  # One field per word, so the record is exactly the line a dry run prints with
-  # its `plan` prefix; run_records_of space-joins them again for prose.
-  line="$kind"
-  for word in "$@"; do
-    line="$line"$'\t'"$word"
-  done
-  record "$line"
-  [ "$DRY_RUN" -eq 1 ] || return 0
-  printf 'plan\t%s\n' "$line"
-}
-
-# Every record of one kind, one per line, fields tab-separated: the reader the
-# summary is built from, faithful to the stream so a caller can name a field. A
-# reader that joins on the way out turns every record into one opaque string, and
-# the policy a failure carries is a field. Empty under `set -u` before the first
-# record, like fact.
-run_records_of() {
-  local prefix line
-  prefix="$1"$'\t'
-  [ -n "$RUN_RECORD_FILE" ] || return 0
-  while IFS= read -r line; do
-    case "$line" in
-      "$prefix"*) printf '%s\n' "${line#"$prefix"}" ;;
-    esac
-  done < "$RUN_RECORD_FILE"
-  return 0
-}
-
-# A step the run declined, by name. It is an act like any other, so it goes
-# through plan: the operator reads it, the summary counts it, and a dry run prints
-# it with the rest — a plan that lists what a run would do and silently omits what
-# it would decline is a plan you cannot review.
-skip() {
-  plan skip "$*"
-  log "Skipping $*"
-}
-
-# A side effect, and what happens when it fails. Every step crosses this seam,
-# either as argv (here) or as content on stdin (step_write below), so the failure
-# rule is one word at the call rather than a `|| log` at each of fifty of them:
-#   fatal     the run stops (the default: the bring-up cannot do without it)
-#   warn      log it and carry on (nice-to-have, e.g. camera firmware)
-#   fallback  report the failure to the caller, which has an alternative
-# A dry run cannot fail a step on its own, so --plan-fail <word> fails any step
-# whose argv contains that word: the alternative branch is then planned, which
-# is the only way a test can reach it.
-run() {
-  local policy=fatal
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
-  if [ "${1:-}" = "--" ]; then
-    shift
-  fi
-  if [ "$DRY_RUN" -eq 1 ]; then
-    if plan_fails "$@"; then
-      plan fail "$policy" "$@"
-      if [ "$policy" = "warn" ]; then
-        log "  warning: $* would fail (continuing)"
-        return 0
-      fi
-      return 1
-    fi
-    plan exec "$@"
-    return 0
-  fi
-  if "$@"; then
-    plan exec "$@"
-    return 0
-  fi
-  plan fail "$policy" "$@"
-  case "$policy" in
-    warn)
-      log "warning: $* failed (continuing)"
-      return 0
-      ;;
-    fatal) die "step failed: $*" ;;
-    *) return 1 ;;
-  esac
-}
-
-# Does any word of this step appear in --plan-fail? Word-exact, so `libfuse2`
-# fails the install of libfuse2 and nothing else.
-plan_fails() {
-  local word candidate
-  for word in "$@"; do
-    for candidate in $PLAN_FAIL_WORDS; do
-      if [ "$word" = "$candidate" ]; then
-        return 0
-      fi
-    done
-  done
-  return 1
-}
-
 # Install packages by name with the port's command. The command is the
 # adapter's declaration and the policy is this side's, so a port cannot decide
 # what happens when an install fails.
@@ -777,61 +1054,6 @@ install_first() {
   done
   return 1
 }
-
-# Writing a file is a side effect, so it crosses the same seam `run` is: the
-# policy word, the Plan record, the --plan-fail word and the error prefix are one
-# vocabulary for both shapes, and the content arrives on stdin. Inlining either
-# branch at the seven writes would re-derive the dry-run case, the content indent
-# and the failure policy at each of them.
-step_write() {
-  local verb="$1" policy=fatal dest rc=0
-  shift
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
-  dest="${1:-}"
-  [ -n "$dest" ] || die "a write step needs a destination path"
-  if [ "$DRY_RUN" -eq 1 ]; then
-    if plan_fails "$dest"; then
-      plan fail "$policy" "$dest"
-      if [ "$policy" = "warn" ]; then
-        log "  warning: $verb $dest would fail (continuing)"
-        return 0
-      fi
-      return 1
-    fi
-    plan "$verb" "$dest"
-    sed 's/^/    /'
-    return 0
-  fi
-  if [ "$verb" = "append" ]; then
-    cat >> "$dest" || rc=$?
-  else
-    cat > "$dest" || rc=$?
-  fi
-  if [ "$rc" -eq 0 ]; then
-    plan "$verb" "$dest"
-    return 0
-  fi
-  plan fail "$policy" "$dest"
-  case "$policy" in
-    warn)
-      log "warning: $verb $dest failed (continuing)"
-      return 0
-      ;;
-    fatal) die "step failed: $verb $dest" ;;
-    *) return 1 ;;
-  esac
-}
-
-# Write stdin to a file, or just print the content in dry-run mode.
-write_file() { step_write write "$@"; }
-
-# Append stdin to a file, or just print the content in dry-run mode.
-append_file() { step_write append "$@"; }
 
 # One verdict per row of the check table, in the same order. A judge reads the
 # facts its row declares and answers through verdict(), so it cannot print a
@@ -1024,19 +1246,6 @@ report_check() {
     warn) log "  warn  $label${detail:+: $detail}" ;;
     *) log "  FAIL  $label${detail:+: $detail}" ;;
   esac
-}
-
-# An HTTP response of any code means the host answered; 000 means it did not.
-http_reachable() {
-  local code
-  code="$(curl -q -sS -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null)" || return 1
-  [ -n "$code" ] && [ "$code" != "000" ]
-}
-
-# Whether a host answers on a bare TCP port — the question the tunnel's hub
-# check asks, where no HTTP speaks.
-tcp_reachable() {
-  timeout 5 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null
 }
 
 # scheme://host[:port]/ from a URL, with path, query and fragment dropped.
@@ -1344,8 +1553,16 @@ EOF
 }
 
 parse_args() {
-  local step
+  local step n
   while [ $# -gt 0 ]; do
+    # The shared flags first, so every Published script means the same thing by
+    # them; what remains is this script's own vocabulary.
+    n=0
+    parse_common_flags "$@" || n=$?
+    if [ "$n" -gt 0 ]; then
+      shift "$n"
+      continue
+    fi
     case "$1" in
       --appimage)
         [ $# -ge 2 ] || die "--appimage needs a URL"
@@ -1377,15 +1594,6 @@ parse_args() {
         fi
         printf -v "${STEP_STATE[$step]}" '%s' 0
         shift
-        ;;
-      --dry-run|-n)
-        DRY_RUN=1
-        shift
-        ;;
-      --plan-fail)
-        [ $# -ge 2 ] || die "--plan-fail needs a word"
-        PLAN_FAIL_WORDS="${PLAN_FAIL_WORDS:+$PLAN_FAIL_WORDS }$2"
-        shift 2
         ;;
       -h|--help)
         usage
@@ -1430,14 +1638,6 @@ parse_args() {
     || die "--kiosk-user must be a plain lowercase account name (letters, digits, '_', '-')"
 }
 
-require_root() {
-  if [ "$DRY_RUN" -eq 1 ]; then
-    log "Dry-run mode: no changes will be made"
-    return
-  fi
-  [ "$(id -u)" -eq 0 ] || die "run with sudo (or pass --dry-run to preview changes)"
-}
-
 detect_distro() {
   log "Detected $(fact distro_name)"
 }
@@ -1465,31 +1665,10 @@ enroll_mok() {
 }
 
 configure_firewall() {
-  case "$(fact firewall)" in
-    ufw-active)
-      log "Allowing companion web app on TCP $COMPANION_PORT (ufw)"
-      run warn ufw allow "$COMPANION_PORT/tcp" comment "OpenSkyLight companion"
-      ;;
-    ufw-inactive)
-      # The port is not open now, but ufw persists a rule added while inactive:
-      # plan the allow under warn, so the sign-off reports the degradation.
-      log "ufw is installed but inactive; the rule is persisted and takes effect if ufw is enabled"
-      run warn ufw allow "$COMPANION_PORT/tcp" comment "OpenSkyLight companion"
-      ;;
-    firewalld-active)
-      log "Allowing companion web app on TCP $COMPANION_PORT (firewalld)"
-      run warn firewall-cmd --add-port="$COMPANION_PORT/tcp"
-      run warn firewall-cmd --permanent --add-port="$COMPANION_PORT/tcp"
-      ;;
-    firewalld-inactive)
-      log "firewalld is installed but inactive; the allow is planned under warn and may degrade"
-      run warn firewall-cmd --add-port="$COMPANION_PORT/tcp"
-      run warn firewall-cmd --permanent --add-port="$COMPANION_PORT/tcp"
-      ;;
-    *)
-      log "No firewall detected; nothing to open for TCP $COMPANION_PORT"
-      ;;
-  esac
+  # The state comes from the firewall fact the Check recorded, so the plan and
+  # the check record can never disagree about what the machine answered. The
+  # mapping itself is the seam's, shared with every one-run script.
+  firewall_open "$(fact firewall)" "$COMPANION_PORT" warn "OpenSkyLight companion"
 }
 
 # Ordered preference: the first FUSE 2 runtime that installs wins. A dry run
@@ -1566,51 +1745,16 @@ install_browser_kiosk() {
 
 
 # ── The summary ─────────────────────────────────────────────────────────
-# The sign-off is a report, so it derives from the run like every other report:
-# what the run did, what failed and what it declined from its own record stream,
-# and what the operator has to do next from the step table and the facts it left
-# behind. It used to be two unconditional lines, so a --skip-kernel run told the
-# operator to reboot to activate the kernel it had just declined to install, and
-# the MOK password was printed halfway up the output instead of where the
-# operator is looking when the run ends.
-# The sign-off reports outcomes, not attempts. A failure carries the policy that
-# produced it, and the policy is the outcome: `fallback` means the caller had an
-# alternative, so in a run that finished it is a recovery; `warn` means the run
-# went on without it; `fatal` stops the run, so seeing one here is a dry-run
-# finding. Counting all three as "failed" made a bring-up that worked sign off as
-# a bring-up that broke.
+# The sign-off is a report, so it derives from the run like every other report.
+# The record-derived half — what the run did, what failed and what it declined —
+# is the seam's summarize_records, shared with every Published script; what
+# remains here is what only the Flow knows: the step table's next actions and
+# the facts the run left behind. It used to be two unconditional lines, so a
+# --skip-kernel run told the operator to reboot to activate the kernel it had
+# just declined to install, and the MOK password was printed halfway up the
+# output instead of where the operator is looking when the run ends.
 summary() {
-  local acted skipped entry policy counted
-  local failed=0 recovered=0 degraded=0
-  local verb="performed" faillabel="failed" recoverlabel="recovered" degradelabel="degraded"
-  if [ "$DRY_RUN" -eq 1 ]; then
-    verb="planned"
-    faillabel="would fail"
-    recoverlabel="would recover"
-    degradelabel="would degrade"
-  fi
-  acted="$( { run_records_of exec; run_records_of write; run_records_of append; } | wc -l | tr -d ' ')"
-  skipped="$(run_records_of skip | wc -l | tr -d ' ')"
-  while IFS= read -r entry; do
-    case "${entry%%$'\t'*}" in
-      fallback) recovered=$((recovered + 1)) ;;
-      warn) degraded=$((degraded + 1)) ;;
-      *) failed=$((failed + 1)) ;;
-    esac
-  done < <(run_records_of fail)
-  log "Summary: $acted $verb, $failed $faillabel, $recovered $recoverlabel, $degraded $degradelabel, $skipped skipped"
-  while IFS= read -r entry; do
-    policy="${entry%%$'\t'*}"
-    entry="${entry#*$'\t'}"
-    case "$policy" in
-      fallback) log "  recovered: ${entry//$'\t'/ }" ;;
-      warn) log "  degraded: ${entry//$'\t'/ }" ;;
-      *) log "  $faillabel: ${entry//$'\t'/ }" ;;
-    esac
-  done < <(run_records_of fail)
-  while IFS= read -r entry; do
-    log "  skipped: ${entry//$'\t'/ }"
-  done < <(run_records_of skip)
+  summarize_records
   if step_enabled kernel; then
     log "Next: reboot to activate the surface kernel, then verify: uname -r   (output must contain 'surface')"
   elif step_enabled autologin; then
