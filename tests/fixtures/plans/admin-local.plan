@@ -1,0 +1,12 @@
+plan	exec	cp	/tmp/openskylight-admin-local	/usr/local/sbin/openskylight-admin.new
+plan	exec	bash	-n	/usr/local/sbin/openskylight-admin.new
+plan	exec	chown	root:	/usr/local/sbin/openskylight-admin.new
+plan	exec	chmod	755	/usr/local/sbin/openskylight-admin.new
+plan	exec	mv	-f	/usr/local/sbin/openskylight-admin.new	/usr/local/sbin/openskylight-admin
+plan	write	/etc/sudoers.d/openskylight-admin.new
+plan	exec	chmod	600	/etc/sudoers.d/openskylight-admin.new
+plan	exec	visudo	-c	-f	/etc/sudoers.d/openskylight-admin.new
+plan	exec	chown	root:	/etc/sudoers.d/openskylight-admin.new
+plan	exec	chmod	440	/etc/sudoers.d/openskylight-admin.new
+plan	exec	mv	-f	/etc/sudoers.d/openskylight-admin.new	/etc/sudoers.d/openskylight-admin
+plan	exec	sudo	-u	cybernexus	sudo	-n	/usr/local/sbin/openskylight-admin	status
