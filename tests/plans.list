@@ -4,3 +4,7 @@ arch-kiosk-url	arch	-n --kiosk-url http://127.0.0.1:8420/
 linux-kiosk-url-skips	linux	-n --kiosk-url http://127.0.0.1:8420/ --skip-kernel --skip-autologin --skip-firewall
 ssh-base	ssh	-n
 ssh-tunnel	ssh-hub	-n
+health-base	health	-n
+health-grant	health-grant	-n
+health-ufw-inactive	health-ufw-inactive	-n
+health-firewalld-inactive	health-firewalld-inactive	-n

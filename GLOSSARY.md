@@ -15,10 +15,11 @@ _Avoid_: Distro, target, variant
 The one file `build.sh` emits from `src/` modules under a single entry point,
 with the entry point last so the file can be sourced without being run. A
 **Port**'s script pairs its adapter with the Flow's seam half and depth half; a
-one-run script such as **Reachability** pairs the seam half with its own module.
-The generated admin helper is a separate root tool with its own module, not a
-Flow/Reachability **Published script** and not a consumer of the Flow seam.
-A Published script is what a user downloads and executes, and what the suite tests.
+one-run script such as **Reachability** or the **Health endpoint** pairs the seam
+half with its own module. The generated admin helper is a separate root tool with
+its own module, not a seam-crossing **Published script** and not a consumer of
+the Flow seam. A Published script is what a user downloads and executes, and what
+the suite tests.
 _Avoid_: Artifact, bundle, generated file, output
 
 **Test build**:
@@ -151,12 +152,14 @@ dialled into directly.
 _Avoid_: VPN, reverse proxy
 
 **Health endpoint**:
-The wall's own read-only status server (`scripts/openskylight-health`,
-installed by `scripts/enable-health.sh`), answering on TCP 8421 independently of
-the app: it runs as the kiosk user in a user unit kept up at boot through
-linger, so a wall whose display is down still answers — and says so. A monitor
-alerts on the status code alone (200 only when the display unit is active and
-its process is alive) and reads the JSON for which fact is wrong. One run,
-idempotent, performed by a human — not a step of the bring-up. Not a **Check**:
-a Check is a preflight question the bring-up asks before it changes anything.
+The wall's own read-only status server (`scripts/openskylight-health`, installed
+by `scripts/enable-health.sh`, generated from `src/health.sh` under `health_main`
+with `src/flow-seam.sh`), answering on the declared health port independently of
+the app: it runs as the kiosk user in a user unit kept up at boot through linger,
+so a wall whose display is down still answers — and says so. A monitor alerts on
+the status code alone (200 only when the display unit is active and its process
+is alive) and reads the JSON for which fact is wrong. One run, idempotent by byte
+comparison, performed by a human — not a step of the bring-up. Its Plan records
+are pinned like every seam-crossing Published script. Not a **Check**: a Check is
+a preflight question the bring-up asks before it changes anything.
 _Avoid_: Health check, heartbeat, status page

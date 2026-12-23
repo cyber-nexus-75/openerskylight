@@ -97,14 +97,16 @@ PY
 # emit <name> <entry-point> <module>… — the modules in order, then the entry
 # point last, so sourcing the published script defines every module without
 # running anything: that is how the suite drives the flow. The bring-up scripts
-# take the Flow's main; Reachability has its own (ADR-0009). The seam half comes
-# after a Port adapter and before flow.sh in every Flow/Reachability script: the
-# Flow's check table calls log and die at source time (ADR-0005), and a one-run
-# script ships the seam without the Flow's depth (ADR-0010). The admin helper is
-# emitted separately as a root tool and does not cross this seam.
+# take the Flow's main; one-run scripts have their own. The seam half comes after
+# a Port adapter and before flow.sh in every script crossing it: the Flow's check
+# table calls log and die at source time (ADR-0005), and a one-run script ships
+# the seam without the Flow's depth (ADR-0010). Reachability and Health emit the
+# seam alone with their own module. The admin helper is emitted separately as a
+# root tool and does not cross this seam.
 emit() {
   local name="$1" entry="$2" module header=""
   shift 2
+  mkdir -p "$out/$(dirname "$name")"
   for module in "$@"; do
     header="$header src/$(basename "$module"),"
   done
@@ -152,6 +154,7 @@ emit_helper() {
 emit setup-linux.sh main "$tree/src/adapter-debian.sh" "$tree/src/flow-seam.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
 emit setup-cachyos.sh main "$tree/src/adapter-arch.sh" "$tree/src/flow-seam.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
 emit enable-ssh.sh reachability_main "$tree/src/flow-seam.sh" "$tree/src/reachability.sh"
+emit scripts/enable-health.sh health_main "$tree/src/flow-seam.sh" "$tree/src/health.sh"
 emit_helper
 
 printf 'Regenerated the published scripts in %s\n' "$out"

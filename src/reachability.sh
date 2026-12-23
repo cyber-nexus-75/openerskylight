@@ -26,11 +26,18 @@ Environment:
   SUDO_USER   the account to authorize (default: whoever ran sudo)
   HUB         user@host — the hub to dial out to
 
+DRY_RUN=0 selects a real run; DRY_RUN=1 remains an alias for --dry-run/-n.
+Values other than 0 or 1 are refused.
 USAGE
 }
 
 parse_reachability_args() {
   local n
+  case "${OSL_DRY_RUN_ENV:-0}" in
+    0) ;;
+    1) DRY_RUN=1 ;;
+    *) die "DRY_RUN must be 0 or 1 (use --dry-run/-n)" ;;
+  esac
   while [ $# -gt 0 ]; do
     # The shared flags come from the seam, so --plan-fail means here what it
     # means in the Flow: repeatable, appending.
