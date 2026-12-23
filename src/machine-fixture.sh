@@ -36,6 +36,15 @@ machine_fixture() {
     hostname) cat "$root/hostname" 2>/dev/null || true ;;
     listening) grep -x "$1" "$root/listening" >/dev/null 2>&1 ;;
     tcp-reachable) grep -x "$1:$2" "$root/network" >/dev/null 2>&1 ;;
+    package-manager)
+      # Answered from bin/, the same place the command question looks, so a
+      # fixture that already carries a package manager needs no new file.
+      local pm
+      for pm in pacman apt-get dnf; do
+        if [ -x "$root/bin/$pm" ]; then printf '%s\n' "$pm"; return 0; fi
+      done
+      printf 'none\n'
+      ;;
     *) die "unknown machine question '$question'" ;;
   esac
 }

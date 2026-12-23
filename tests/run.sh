@@ -600,7 +600,7 @@ case_the_machine_is_read_through_one_seam() {
     /^machine_[a-z-]+\(\) \{/ { inseam = 1; next }
     /^}/ { inseam = 0; next }
     (/command -v / || /df -Pm /) && !/printf/ && !inseam { print FILENAME ":" FNR ": " $0 }
-  ' src/flow.sh src/kiosk.sh src/adapter-*.sh src/reachability.sh src/machine-fixture.sh)"
+  ' src/flow-seam.sh src/flow.sh src/kiosk.sh src/adapter-*.sh src/reachability.sh src/machine-fixture.sh)"
   if [ -z "$bad" ]; then
     pass
   else
@@ -1448,7 +1448,8 @@ case_reachability_firewall_states() {
 
   MACHINE_SHAPE=shape_firewalld capture_reachability -n
   assert_ok
-  assert_planned "exec${TAB}firewall-cmd${TAB}--permanent${TAB}--add-service=ssh" 'an active firewalld is not opened'
+  assert_planned "exec${TAB}firewall-cmd${TAB}--permanent${TAB}--add-port=22/tcp" 'an active firewalld is not opened'
+  assert_planned "exec${TAB}firewall-cmd${TAB}--reload" 'an active firewalld is not reloaded to apply the rule'
 
   MACHINE_SHAPE=shape_ufw_inactive capture_reachability -n --plan-fail ufw
   assert_ok
