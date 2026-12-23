@@ -304,6 +304,15 @@ step_skip_line() {
   printf '%s' "${STEP_SKIP[$step]:-}"
 }
 
+# A step the run declined, by name. It is an act like any other, so it goes
+# through plan: the operator reads it, the summary counts it, and a dry run prints
+# it with the rest — a plan that lists what a run would do and silently omits what
+# it would decline is a plan you cannot review.
+skip() {
+  plan skip "$*"
+  log "Skipping $*"
+}
+
 # The step a --skip-* flag turns off, so parse_args carries no copy of the flag
 # vocabulary and an unknown --skip-* is refused like any other unknown option.
 step_for_flag() {
@@ -963,6 +972,12 @@ EOF
   -h, --help              Show this help
 EOF
 }
+
+# Security: APPIMAGE_URL and KIOSK_URL are interpolated into generated shell
+# scripts, where quoting alone is not a sufficient defense. The common predicate
+# lives in the seam; this wrapper keeps URL policy in the Flow's depth. Percent-
+# encoding is allowed here, unlike in require_safe_words for ExecStart.
+url_is_safe() { word_is_safe "$1"; }
 
 parse_args() {
   local step n

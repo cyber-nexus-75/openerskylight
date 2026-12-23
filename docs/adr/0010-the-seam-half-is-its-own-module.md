@@ -16,19 +16,23 @@ them — and the firewall contradiction and the placeholder values ADR-0009 and
 ADR-0002 killed were alive again there.
 
 The split: `src/flow-seam.sh` holds the seam, `src/flow.sh` keeps the depth, and
-`build.sh` emits the seam half first in every Published script — before
-`flow.sh`, whose check table calls `log` and `die` at source time (ADR-0005) —
-and alone with `reachability.sh` for `enable-ssh.sh`. The machinery that more
-than one Published script needs was promoted into the seam while it moved:
+`build.sh` emits the seam half after a Port adapter and before `flow.sh` in every
+Flow/Reachability Published script — `flow.sh`'s check table calls `log` and
+`die` at source time (ADR-0005) — and alone with `reachability.sh` for
+`enable-ssh.sh`. The generated admin helper is a separate root tool with its own
+module, not a consumer of this seam. The machinery that more than one Published
+script needs was promoted into the seam while it moved:
 `parse_common_flags` (the shared flags, `--plan-fail` repeatable with the Flow's
 append semantics everywhere), `summarize_records` (the sign-off derived from the
 run record, which Reachability never had), `firewall_open` (one state→action
 mapping; the Flow's and Reachability's copies had diverged on policy,
 `--add-service` vs `--add-port`, and reload), `machine_install` with a new
 `machine package-manager` question (a one-run script has no Port adapter to
-declare `ADAPTER_INSTALL_COMMAND`), and `require_safe_words` beside
-`step_write` (values interpolated into executed text — `HUB` into a unit's
-`ExecStart` — pass the charset guard by construction).
+declare `ADAPTER_INSTALL_COMMAND`), and `require_safe_words` for values
+interpolated into executed text — `HUB` into a unit's `ExecStart` — pass the
+charset guard by construction. The common `word_is_safe` predicate is stated
+once; the ExecStart wrapper also rejects `%`, whose specifier expansion is
+systemd's, not a URL's percent-encoding.
 
 ## Considered Options
 
@@ -55,11 +59,13 @@ declare `ADAPTER_INSTALL_COMMAND`), and `require_safe_words` beside
   one thing it exists to do); an installed-but-inactive firewall always plans
   the allow under `warn` (ADR-0009's reasoning); firewalld uses `--add-port`
   uniformly and reloads only when active.
-- `--plan-fail` is repeatable with append semantics in every Published script;
-  Reachability's overwrite semantics are gone.
-- Every Published script signs off from its own run record
-  (`summarize_records`); the Flow's `summary` composes it with the step table's
-  next actions and the MOK facts.
+- Every script crossing the seam uses the same repeatable, append-style
+  `--plan-fail` parser; Reachability's separate parser is gone. Current `main`
+  had already changed Reachability's own copy to append, so this PR preserves
+  that behavior rather than changing it.
+- Every script crossing the seam can sign off from its own run record
+  (`summarize_records`); Reachability now calls it, and the Flow's `summary`
+  composes it with the step table's next actions and the MOK facts.
 - The ADR-0009 shape — seam-only module in `src/`, own entry point, built by
   `build.sh`, pinned whole in `tests/plans.list` — now governs every one-run
   script. The three hand-written `scripts/` files migrate in follow-up PRs
@@ -67,6 +73,7 @@ declare `ADAPTER_INSTALL_COMMAND`), and `require_safe_words` beside
   plans and fixture cases that see it. Procedures only a trio script needs
   (`fetch_and_install`, `grant_sudoers`, `ensure_linger`, `kiosk_user`) and the
   Machine questions only it asks (`unit-active`, `linger`, `uid`) land in the
-  PR that first uses them, so no Published script ships dead depth.
+  PR that first uses them, so no script crossing the seam ships dead depth.
 - GLOSSARY's **Published script** no longer says "the one file a Port ships
-  as": a one-run script is a Published script too.
+  as": a one-run script is a Published script too, while the generated admin
+  helper remains a separate root tool.

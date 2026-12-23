@@ -73,12 +73,13 @@ adapter_mok_notice() {
 }
 
 #
-# The seam half of the Flow: everything a Published script needs to ask the
-# machine and record what it did, without the Flow's depth. build.sh emits this
-# module first in every Published script — before flow.sh, whose check table
-# calls log and die at source time (ADR-0005) — and alone with reachability.sh
-# for enable-ssh.sh, so a one-run script ships the seam and not the bring-up
-# depth it never calls (ADR-0009, ADR-0010).
+# The seam half of the Flow: everything a Flow/Reachability Published script
+# needs to ask the machine and record what it did, without the Flow's depth.
+# build.sh emits this module after a Port adapter and before flow.sh, whose
+# check table calls log and die at source time (ADR-0005), and alone with
+# reachability.sh for enable-ssh.sh, so a one-run script ships the seam and not
+# the bring-up depth it never calls (ADR-0009, ADR-0010). The generated admin
+# helper is a separate root tool and does not cross this seam.
 #
 # What lives here: the Machine question and its real adapter (the fixture
 # adapter is emitted separately into test builds), the run record and the plan,
@@ -218,16 +219,12 @@ log() { printf '[%s] %s\n' "$SCRIPT_NAME" "$*"; }
 
 die() { printf '[%s] ERROR: %s\n' "$SCRIPT_NAME" "$*" >&2; exit 1; }
 
-# Security: APPIMAGE_URL/KIOSK_URL/APPIMAGE_REPO/KIOSK_USER are interpolated
-# into generated shell scripts (the kiosk launcher and the systemd unit Exec
-# line), where quoting alone is not a sufficient defense. Restrict them to a
-# strict safe character set up front (defense in depth against command
-# injection through the --appimage/--kiosk-url/--appimage-repo/--kiosk-user
-# arguments, e.g. from a copy-pasted command line).
-# Allowed: letters, digits and . _ ~ : / ? # @ ! % = -
-# (explicitly excludes brackets, quotes, backslash, $, backtick, ;, &, |,
-# <, >, ( ), commas, plus signs and all whitespace).
-url_is_safe() {
+# One predicate for words interpolated into generated, executed text: quoting
+# alone is not a sufficient defense. Allowed: letters, digits and . _ ~ : / ? #
+# @ ! % = - (explicitly excludes brackets, quotes, backslash, $, backtick, ;, &,
+# |, <, >, ( ), commas, plus signs and all whitespace). URL callers use this
+# charset; ExecStart callers reject % as well, below.
+word_is_safe() {
   case "$1" in
     *[!A-Za-z0-9._~:/?#@!%=-]*) return 1 ;;
     *) return 0 ;;
@@ -305,15 +302,6 @@ run_records_of() {
     esac
   done < "$RUN_RECORD_FILE"
   return 0
-}
-
-# A step the run declined, by name. It is an act like any other, so it goes
-# through plan: the operator reads it, the summary counts it, and a dry run prints
-# it with the rest — a plan that lists what a run would do and silently omits what
-# it would decline is a plan you cannot review.
-skip() {
-  plan skip "$*"
-  log "Skipping $*"
 }
 
 # A side effect, and what happens when it fails. Every step crosses this seam,
@@ -590,19 +578,17 @@ machine_install() {
   esac
 }
 
-# Words interpolated into generated, executed text — a systemd unit's
-# ExecStart, a launcher — must come from a strict charset: quoting alone is not
-# a sufficient defense. The same rule url_is_safe applies to URLs, stated once
-# beside step_write so every Published script gets the guard by construction.
+# Words interpolated into a systemd unit's ExecStart must also exclude %:
+# systemd expands percent specifiers, while URL percent-encoding is legal. The
+# common charset predicate is word_is_safe; this wrapper dies by name.
 require_safe_words() {
+  if ! word_is_safe "$1"; then
+    die "$2 contains characters that are not allowed (safe charset only)"
+  fi
   case "$1" in
-    *[!A-Za-z0-9._~:/?#@!%=-]*)
-      die "$2 contains characters that are not allowed (safe charset only)"
-      ;;
-    *)
-      return 0
-      ;;
+    *"%"*) die "$2 contains characters that are not allowed (systemd ExecStart expands % specifiers)" ;;
   esac
+  return 0
 }
 
 #
@@ -908,6 +894,15 @@ step_skip_line() {
     return 0
   fi
   printf '%s' "${STEP_SKIP[$step]:-}"
+}
+
+# A step the run declined, by name. It is an act like any other, so it goes
+# through plan: the operator reads it, the summary counts it, and a dry run prints
+# it with the rest — a plan that lists what a run would do and silently omits what
+# it would decline is a plan you cannot review.
+skip() {
+  plan skip "$*"
+  log "Skipping $*"
 }
 
 # The step a --skip-* flag turns off, so parse_args carries no copy of the flag
@@ -1569,6 +1564,12 @@ EOF
   -h, --help              Show this help
 EOF
 }
+
+# Security: APPIMAGE_URL and KIOSK_URL are interpolated into generated shell
+# scripts, where quoting alone is not a sufficient defense. The common predicate
+# lives in the seam; this wrapper keeps URL policy in the Flow's depth. Percent-
+# encoding is allowed here, unlike in require_safe_words for ExecStart.
+url_is_safe() { word_is_safe "$1"; }
 
 parse_args() {
   local step n

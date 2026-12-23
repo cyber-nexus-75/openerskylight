@@ -16,7 +16,9 @@ The one file `build.sh` emits from `src/` modules under a single entry point,
 with the entry point last so the file can be sourced without being run. A
 **Port**'s script pairs its adapter with the Flow's seam half and depth half; a
 one-run script such as **Reachability** pairs the seam half with its own module.
-It is what a user downloads and executes, and it is what the suite tests.
+The generated admin helper is a separate root tool with its own module, not a
+Flow/Reachability **Published script** and not a consumer of the Flow seam.
+A Published script is what a user downloads and executes, and what the suite tests.
 _Avoid_: Artifact, bundle, generated file, output
 
 **Test build**:
