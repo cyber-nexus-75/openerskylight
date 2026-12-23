@@ -1479,6 +1479,17 @@ case_reachability_tunnel() {
   unset HUB
 }
 
+case_reachability_tunnel_refuses_unsafe_exec_words() {
+  HUB='agent;hub$(id)' capture_reachability -n
+  assert_died "HUB contains characters that are not allowed" 'shell metacharacters in HUB were accepted'
+  assert_not_planned "write${TAB}/etc/systemd/system/wall-tunnel.service" 'an unsafe HUB reached the unit write'
+
+  HUB='agent%h@10.0.1.148' capture_reachability -n
+  assert_died "HUB contains characters that are not allowed" 'a systemd percent specifier in HUB was accepted'
+  assert_not_planned "write${TAB}/etc/systemd/system/wall-tunnel.service" 'a percent specifier reached the unit write'
+  unset HUB
+}
+
 case_reachability_refuses_without_a_key() {
   capture env SUDO_USER=cybernexus bash "$PUBLISHED/enable-ssh.sh" -n
   assert_died "AGENT_KEY is required" 'a run without AGENT_KEY was accepted'

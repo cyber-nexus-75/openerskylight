@@ -98,9 +98,10 @@ PY
 # point last, so sourcing the published script defines every module without
 # running anything: that is how the suite drives the flow. The bring-up scripts
 # take the Flow's main; Reachability has its own (ADR-0009). The seam half comes
-# first in every script but the adapter: the Flow's check table calls log and die
-# at source time (ADR-0005), and a one-run script ships the seam without the
-# Flow's depth (ADR-0010).
+# after a Port adapter and before flow.sh in every Flow/Reachability script: the
+# Flow's check table calls log and die at source time (ADR-0005), and a one-run
+# script ships the seam without the Flow's depth (ADR-0010). The admin helper is
+# emitted separately as a root tool and does not cross this seam.
 emit() {
   local name="$1" entry="$2" module header=""
   shift 2
