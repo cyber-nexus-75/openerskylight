@@ -15,10 +15,10 @@ _Avoid_: Distro, target, variant
 The one file `build.sh` emits from `src/` modules under a single entry point,
 with the entry point last so the file can be sourced without being run. A
 **Port**'s script pairs its adapter with the Flow's seam half and depth half; a
-one-run script such as **Reachability** or the **Health endpoint** pairs the seam
-half with its own module. The generated admin helper is a separate root tool with
-its own module, not a seam-crossing **Published script** and not a consumer of
-the Flow seam. A Published script is what a user downloads and executes, and what
+one-run script such as **Reachability**, the **Health endpoint** or **Admin**
+pairs the seam half with its own module. The generated admin helper is a separate
+root tool with its own module, not a seam-crossing **Published script** and not a
+consumer of the Flow seam; the Admin installer is. A Published script is what a user downloads and executes, and what
 the suite tests.
 _Avoid_: Artifact, bundle, generated file, output
 
@@ -150,6 +150,17 @@ A persistent reverse SSH forward from the wall to a hub, kept open by a systemd
 unit, so the agent reaches the wall through the hub when the wall cannot be
 dialled into directly.
 _Avoid_: VPN, reverse proxy
+
+**Admin**:
+The six privileged jobs on the wall — status, restart, logs, payload install,
+latest-release install and integration configuration — exposed to one login
+account through one helper and one sudo rule, never as a general root shell. The
+Admin installer is a one-run **Published script**; the helper it installs remains
+a separate root tool. Root and the kiosk account are never grant targets. One
+run, idempotent by byte comparison, with missing display facts reported as
+warnings rather than invented as failures. Not **Reachability**: Admin authorizes
+jobs on a wall already reached; Reachability makes the wall reachable.
+_Avoid_: root shell, backdoor, remote access
 
 **Health endpoint**:
 The wall's own read-only status server (`scripts/openskylight-health`, installed

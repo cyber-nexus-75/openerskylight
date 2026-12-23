@@ -100,9 +100,9 @@ PY
 # take the Flow's main; one-run scripts have their own. The seam half comes after
 # a Port adapter and before flow.sh in every script crossing it: the Flow's check
 # table calls log and die at source time (ADR-0005), and a one-run script ships
-# the seam without the Flow's depth (ADR-0010). Reachability and Health emit the
-# seam alone with their own module. The admin helper is emitted separately as a
-# root tool and does not cross this seam.
+# the seam without the Flow's depth (ADR-0010). Reachability, Health and Admin
+# emit the seam alone with their own module. The admin helper is emitted
+# separately as a root tool and does not cross this seam.
 emit() {
   local name="$1" entry="$2" module header=""
   shift 2
@@ -155,6 +155,7 @@ emit setup-linux.sh main "$tree/src/adapter-debian.sh" "$tree/src/flow-seam.sh" 
 emit setup-cachyos.sh main "$tree/src/adapter-arch.sh" "$tree/src/flow-seam.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
 emit enable-ssh.sh reachability_main "$tree/src/flow-seam.sh" "$tree/src/reachability.sh"
 emit scripts/enable-health.sh health_main "$tree/src/flow-seam.sh" "$tree/src/health.sh"
+emit scripts/enable-admin.sh admin_main "$tree/src/flow-seam.sh" "$tree/src/admin.sh"
 emit_helper
 
 printf 'Regenerated the published scripts in %s\n' "$out"

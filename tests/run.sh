@@ -115,12 +115,22 @@ capture_health() {
     ${RAW_BASE:+RAW_BASE="$RAW_BASE"} bash "$PUBLISHED_FIXTURES/scripts/enable-health.sh" "$@"
 }
 
+# Admin keeps its public scripts/ path and sudo-invoker account. ADMIN_USER is
+# the case's override; the Published script still reads SUDO_USER itself.
+capture_admin() {
+  MACHINE_SHAPE="shape_admin${MACHINE_SHAPE:+ $MACHINE_SHAPE}"
+  capture env SUDO_USER="${ADMIN_USER:-cybernexus}" \
+    ${ADMIN_SRC:+ADMIN_SRC="$ADMIN_SRC"} ${RAW_BASE:+RAW_BASE="$RAW_BASE"} \
+    bash "$PUBLISHED_FIXTURES/scripts/enable-admin.sh" "$@"
+}
+
 # The entry point a Published script runs when executed: the Flow's main, or a
-# one-run script's own (Reachability, Health endpoint).
+# one-run script's own (Reachability, Health endpoint, Admin).
 entry_of() {
   case "$1" in
     enable-ssh.sh) printf 'reachability_main' ;;
     scripts/enable-health.sh) printf 'health_main' ;;
+    scripts/enable-admin.sh) printf 'admin_main' ;;
     *) printf 'main' ;;
   esac
 }
@@ -172,6 +182,10 @@ HEALTH_INSTALLER=/usr/local/sbin/openskylight-health-install
 HEALTH_INSTALLER_STAGING=/usr/local/sbin/openskylight-health-install.new
 HEALTH_SUDOERS=/etc/sudoers.d/openskylight-health-install
 HEALTH_SUDOERS_STAGING=/etc/sudoers.d/openskylight-health-install.new
+ADMIN_HELPER=/usr/local/sbin/openskylight-admin
+ADMIN_HELPER_STAGING=/usr/local/sbin/openskylight-admin.new
+ADMIN_SUDOERS=/etc/sudoers.d/openskylight-admin
+ADMIN_SUDOERS_STAGING=/etc/sudoers.d/openskylight-admin.new
 
 # ── machine shapes ──────────────────────────────────────────────────────
 # The machines the cases need, each a rewrite of the base tree. A shape takes the
@@ -289,6 +303,29 @@ shape_health_same_files() {
   mkdir -p "$1/etc"
   printf 'same\n' > "$1/etc/health-a"
   printf 'same\n' > "$1/etc/health-b"
+}
+
+# Admin starts with the kiosk account, an active display unit and the payload
+# directory. Case shapes remove one fact or pre-stage helper bytes; like Health,
+# these shapes never alter the shared base used by the Flow's pinned plans.
+shape_admin() {
+  local root="$1"
+  mkdir -p "$root/users" "$root/home/kiosk" "$root/units/kiosk" "$root/opt/openskylight"
+  : > "$root/users/kiosk"
+  : > "$root/units/kiosk/openskylight-kiosk.service"
+}
+shape_admin_no_kiosk() { rm -f "$1/users/kiosk"; rm -rf "$1/home/kiosk" "$1/units/kiosk"; }
+shape_admin_no_payload() { rm -rf "$1/opt/openskylight"; }
+shape_admin_display_inactive() { rm -f "$1/units/kiosk/openskylight-kiosk.service"; }
+shape_admin_identical_helper() {
+  mkdir -p "$1/usr/local/sbin"
+  printf 'identical\n' > "$1/usr/local/sbin/openskylight-admin"
+  printf 'identical\n' > "$1/usr/local/sbin/openskylight-admin.new"
+}
+shape_admin_changed_helper() {
+  mkdir -p "$1/usr/local/sbin"
+  printf 'old\n' > "$1/usr/local/sbin/openskylight-admin"
+  printf 'new\n' > "$1/usr/local/sbin/openskylight-admin.new"
 }
 
 # What a published release looks like from the API: the AppImage, and — unless
@@ -492,6 +529,8 @@ run_plan_row() {
     health-grant) GRANT_USER=cybernexus capture_health "$@"; unset GRANT_USER ;;
     health-ufw-inactive) MACHINE_SHAPE=shape_ufw_inactive capture_health "$@" ;;
     health-firewalld-inactive) MACHINE_SHAPE=shape_firewalld_inactive capture_health "$@" ;;
+    admin) capture_admin "$@" ;;
+    admin-local) ADMIN_SRC=/tmp/openskylight-admin-local capture_admin "$@"; unset ADMIN_SRC ;;
     *) die_plan "$port" ;;
   esac
 }
@@ -522,7 +561,7 @@ record_plans() {
 # is a defect: the same build the cases just ran produced these bytes.
 case_the_published_scripts_are_current() {
   local name stale=""
-  for name in setup-linux.sh setup-cachyos.sh enable-ssh.sh scripts/enable-health.sh; do
+  for name in setup-linux.sh setup-cachyos.sh enable-ssh.sh scripts/enable-health.sh scripts/enable-admin.sh; do
     cmp -s "$PUBLISHED/$name" "$name" || stale="$stale $name"
   done
   cmp -s "$PUBLISHED/scripts/openskylight-admin" scripts/openskylight-admin \
@@ -561,7 +600,7 @@ case_machine_adapter_name_is_proved() {
 # the suite, so this check runs on every push ([ADR-0008](docs/adr/0008-the-suite-tests-two-builds.md)).
 case_test_build_differs_only_by_the_fixture_adapter() {
   local name problem=""
-  for name in setup-linux.sh setup-cachyos.sh enable-ssh.sh scripts/enable-health.sh; do
+  for name in setup-linux.sh setup-cachyos.sh enable-ssh.sh scripts/enable-health.sh scripts/enable-admin.sh; do
     grep -q 'fixture adapter (test builds only)' "$PUBLISHED_FIXTURES/$name" \
       || problem="$problem $name:no-fixture-adapter"
     grep -q 'fixture adapter (test builds only)' "$PUBLISHED/$name" \
@@ -655,17 +694,17 @@ case_a_release_file_is_read_not_sourced() {
 # resolved ([ADR-0002](../docs/adr/0002-a-plan-never-invents-a-value.md)).
 case_the_machine_is_read_through_one_seam() {
   # The seam governs the bring-up's modules — the flow, the kiosk session, the
-  # port adapters and Reachability, the modules build.sh publishes into the
-  # Published scripts. The admin helper is published from src/ too, but it is a
-  # root tool that answers the host directly by design, not a module of the
-  # bring-up. The adapters themselves may ask the machine as often as their
+  # port adapters and the one-run installers, the modules build.sh publishes into
+  # the Published scripts. The admin helper is published from src/ too, but it is
+  # a root tool that answers the host directly by design, not a seam consumer.
+  # The adapters themselves may ask the machine as often as their
   # questions need — what is forbidden is a hit outside an adapter's body.
   local bad
   bad="$(awk '
     /^machine_[a-z-]+\(\) \{/ { inseam = 1; next }
     /^}/ { inseam = 0; next }
     (/command -v / || /df -Pm /) && !/printf/ && !inseam { print FILENAME ":" FNR ": " $0 }
-  ' src/flow-seam.sh src/flow.sh src/kiosk.sh src/adapter-*.sh src/reachability.sh src/health.sh src/machine-fixture.sh)"
+  ' src/flow-seam.sh src/flow.sh src/kiosk.sh src/adapter-*.sh src/reachability.sh src/health.sh src/admin.sh src/machine-fixture.sh)"
   if [ -z "$bad" ]; then
     pass
   else
@@ -860,7 +899,11 @@ DRY_RUN_TARGETS="/tmp/linux-surface-key.asc
 /etc/sudoers.d/openskylight-health-install
 /etc/sudoers.d/openskylight-health-install.new
 /home/kiosk/.config/systemd/user/openskylight-health.service
-/home/kiosk/.config/systemd/user/openskylight-health.service.new"
+/home/kiosk/.config/systemd/user/openskylight-health.service.new
+/usr/local/sbin/openskylight-admin
+/usr/local/sbin/openskylight-admin.new
+/etc/sudoers.d/openskylight-admin
+/etc/sudoers.d/openskylight-admin.new"
 
 # A path's state, without reading it: whether it is there at all, and its size
 # and mtime when it is. Enough to notice a write, and it works on files this
@@ -887,6 +930,8 @@ case_dry_run_changes_nothing() {
   GRANT_USER=cybernexus capture_health --dry-run
   assert_ok
   unset GRANT_USER
+  capture_admin --dry-run
+  assert_ok
   for path in $DRY_RUN_TARGETS; do path_state "$path"; done > "$dir/after"
   if cmp -s "$dir/before" "$dir/after"; then
     pass
@@ -1763,7 +1808,7 @@ case_health_grant_plan_and_validation() {
   assert_not_planned "exec${TAB}sudo${TAB}-u${TAB}cybernexus" 'a failed sudoers validation reached the proof'
 
   GRANT_USER=cybernexus capture_health -n --plan-fail bash
-  assert_died 'fetched file failed validation: bash -n' 'a fetched installer that failed bash -n was installed'
+  assert_died 'staged file failed validation: bash -n' 'a fetched installer that failed bash -n was installed'
   assert_planned "fail${TAB}fallback${TAB}bash${TAB}-n${TAB}${HEALTH_INSTALLER_STAGING}" \
     'the fetched-installer validation failure is not recorded'
   assert_not_planned "exec${TAB}mv${TAB}-f${TAB}${HEALTH_INSTALLER_STAGING}" 'an invalid fetched installer reached the rename'
@@ -1848,6 +1893,184 @@ case_health_plain_build_refuses_fixture() {
   capture bash "$PUBLISHED/scripts/enable-health.sh" -n
   assert_died "unknown machine adapter 'fixture'" 'the plain health build accepted a fixture machine'
   assert_not_planned "exec${TAB}" 'the plain health build planned before the adapter guard'
+}
+
+# ── Admin installer (ADR-0010) ───────────────────────────────────────────
+
+case_admin_plans_the_whole_run() {
+  capture_admin -n
+  assert_ok
+  assert_contains 'target account: cybernexus' 'the sudo invoker is not the grant target'
+  assert_contains 'kiosk account: kiosk (exists)' 'the kiosk account is not read through the Machine'
+  assert_contains 'payload directory: /opt/openskylight (exists)' 'the payload directory does not come from wall.json'
+  assert_contains 'display unit: active' 'the active display unit is not reported'
+  assert_planned "exec${TAB}curl${TAB}-fsSL${TAB}--max-time${TAB}30${TAB}-o${TAB}${ADMIN_HELPER_STAGING}${TAB}https://raw.githubusercontent.com/cyber-nexus-75/openerskylight/main/scripts/openskylight-admin" \
+    'the helper is not fetched from its stable URL'
+  assert_planned "exec${TAB}bash${TAB}-n${TAB}${ADMIN_HELPER_STAGING}" 'the fetched helper is not validated'
+  assert_planned "exec${TAB}chown${TAB}root:${TAB}${ADMIN_HELPER_STAGING}" 'the helper staging file is not root-owned'
+  assert_planned "exec${TAB}chmod${TAB}755${TAB}${ADMIN_HELPER_STAGING}" 'the helper is not executable'
+  assert_planned "exec${TAB}mv${TAB}-f${TAB}${ADMIN_HELPER_STAGING}${TAB}${ADMIN_HELPER}" 'the helper is not atomically installed'
+  assert_written "$ADMIN_SUDOERS_STAGING" \
+    'cybernexus ALL=(root) NOPASSWD: /usr/local/sbin/openskylight-admin, /usr/local/sbin/openskylight-admin *, /usr/local/sbin/openskylight-admin * *' \
+    'the sudoers rule does not preserve the helper argument patterns'
+  assert_planned "exec${TAB}chmod${TAB}600${TAB}${ADMIN_SUDOERS_STAGING}" 'the sudoers staging file is not private before validation'
+  assert_planned "exec${TAB}visudo${TAB}-c${TAB}-f${TAB}${ADMIN_SUDOERS_STAGING}" 'the sudoers staging file is not validated'
+  assert_planned "exec${TAB}chmod${TAB}440${TAB}${ADMIN_SUDOERS_STAGING}" 'the sudoers file is not mode 440'
+  assert_planned "exec${TAB}mv${TAB}-f${TAB}${ADMIN_SUDOERS_STAGING}${TAB}${ADMIN_SUDOERS}" 'the sudoers file is not atomically installed'
+  assert_planned "exec${TAB}sudo${TAB}-u${TAB}cybernexus${TAB}sudo${TAB}-n${TAB}${ADMIN_HELPER}${TAB}status" \
+    'the grant is not proven as the target account'
+  assert_lacks 'PASS —' 'a dry run claimed the admin proof had passed'
+  assert_contains 'Summary:' 'the admin run has no record-derived sign-off'
+}
+
+case_admin_plan_is_the_record() {
+  SUDO_USER=cybernexus MACHINE_SHAPE=shape_admin in_process scripts/enable-admin.sh -n
+  assert_ok
+  assert_plan_is_the_record 'admin base run'
+}
+
+case_admin_local_source_and_idempotence() {
+  ADMIN_SRC=/tmp/openskylight-admin-local capture_admin -n
+  assert_ok
+  assert_planned "exec${TAB}cp${TAB}/tmp/openskylight-admin-local${TAB}${ADMIN_HELPER_STAGING}" \
+    'ADMIN_SRC is not staged locally'
+  assert_planned "exec${TAB}bash${TAB}-n${TAB}${ADMIN_HELPER_STAGING}" 'the local helper is not validated'
+  assert_not_planned "exec${TAB}curl" 'ADMIN_SRC still fetched the helper'
+  unset ADMIN_SRC
+
+  MACHINE_SHAPE=shape_admin_identical_helper capture_admin -n
+  assert_ok
+  assert_planned "skip${TAB}install ${ADMIN_HELPER} (identical)" 'identical helper bytes are not recorded as a skip'
+  assert_not_planned "exec${TAB}mv${TAB}-f${TAB}${ADMIN_HELPER_STAGING}" 'an identical helper is replaced'
+  assert_planned "exec${TAB}rm${TAB}-f${TAB}${ADMIN_HELPER_STAGING}" 'the identical helper staging file is not removed'
+
+  MACHINE_SHAPE=shape_admin_changed_helper capture_admin -n
+  assert_ok
+  assert_planned "exec${TAB}mv${TAB}-f${TAB}${ADMIN_HELPER_STAGING}${TAB}${ADMIN_HELPER}" \
+    'a changed helper is not replaced'
+  assert_not_planned "skip${TAB}install ${ADMIN_HELPER} (identical)" 'different helper bytes are called identical'
+}
+
+case_admin_preflight_warnings() {
+  MACHINE_SHAPE=shape_admin_no_kiosk capture_admin -n
+  assert_ok
+  assert_contains "WARNING: no 'kiosk' account" 'a missing kiosk account is not a warning'
+  assert_planned "exec${TAB}curl" 'a missing kiosk account stopped the helper install instead of warning'
+
+  MACHINE_SHAPE=shape_admin_no_payload capture_admin -n
+  assert_ok
+  assert_contains 'WARNING: /opt/openskylight is missing' 'a missing payload directory is not a warning'
+
+  MACHINE_SHAPE=shape_admin_display_inactive capture_admin -n
+  assert_ok
+  assert_contains 'display unit: not active or not readable' 'an inactive or unreadable display unit is not reported honestly'
+}
+
+case_admin_refuses_invalid_accounts_before_writing() {
+  ADMIN_USER=root capture_admin -n
+  assert_died 'Refusing SUDO_USER=root' 'explicit root was accepted as the grant target'
+  assert_not_planned "exec${TAB}" 'a refused root target did not stop before side effects'
+  assert_not_planned "write${TAB}" 'a refused root target planned a write'
+
+  MACHINE_SHAPE=shape_admin capture env -u SUDO_USER USER=root \
+    bash "$PUBLISHED_FIXTURES/scripts/enable-admin.sh" -n
+  assert_died 'SUDO_USER is empty' 'an unset sudo invoker did not get the legacy remedy'
+  assert_not_planned "exec${TAB}" 'an unset sudo invoker did not stop before side effects'
+
+  ADMIN_USER=kiosk capture_admin -n
+  assert_died 'Refusing SUDO_USER=kiosk' 'the kiosk account was granted sudo rights'
+  assert_not_planned "exec${TAB}" 'a refused kiosk target did not stop before side effects'
+
+  ADMIN_USER='bad;user' capture_admin -n
+  assert_died 'SUDO_USER must be a plain lowercase account name' 'an unsafe target account was accepted'
+  assert_not_planned "write${TAB}" 'an unsafe target account reached the sudoers write'
+
+  ADMIN_USER=ghost capture_admin -n
+  assert_died 'SUDO_USER=ghost: no such account' 'an unknown target account was accepted'
+  assert_not_planned "exec${TAB}" 'an unknown target account did not stop before side effects'
+  unset ADMIN_USER
+}
+
+case_admin_grant_validation_and_proof() {
+  capture_admin -n --plan-fail visudo
+  assert_died 'sudoers syntax check failed' 'a failed visudo check did not stop the grant'
+  assert_planned "fail${TAB}fallback${TAB}visudo${TAB}-c${TAB}-f${TAB}${ADMIN_SUDOERS_STAGING}" \
+    'the visudo failure is not recorded'
+  assert_not_planned "exec${TAB}mv${TAB}-f${TAB}${ADMIN_SUDOERS_STAGING}" 'a failed sudoers validation reached the rename'
+  assert_not_planned "exec${TAB}sudo${TAB}-u${TAB}cybernexus" 'a failed sudoers validation reached the proof'
+
+  capture_admin -n --plan-fail bash
+  assert_died 'staged file failed validation: bash -n' 'a helper that failed bash -n was installed'
+  assert_planned "fail${TAB}fallback${TAB}bash${TAB}-n${TAB}${ADMIN_HELPER_STAGING}" \
+    'the helper validation failure is not recorded'
+  assert_not_planned "exec${TAB}mv${TAB}-f${TAB}${ADMIN_HELPER_STAGING}" 'an invalid helper reached the rename'
+  assert_not_planned "write${TAB}${ADMIN_SUDOERS_STAGING}" 'an invalid helper reached the sudoers write'
+  assert_not_planned "exec${TAB}sudo${TAB}-u${TAB}cybernexus" 'an invalid helper reached the proof'
+
+  capture_admin -n --plan-fail sudo
+  assert_ok
+  assert_planned "fail${TAB}warn${TAB}sudo${TAB}-u${TAB}cybernexus${TAB}sudo${TAB}-n${TAB}${ADMIN_HELPER}${TAB}status" \
+    'the nonfatal proof failure is not recorded under warn'
+  assert_contains '1 would degrade' 'the proof degradation is not signed off'
+  assert_lacks 'PASS —' 'a failed proof claimed it had passed'
+}
+
+case_admin_proof_outcome_comes_from_the_record() {
+  local tmp
+  tmp="$(mktemp -d)"
+  cat > "$tmp/sudo" <<'EOF'
+#!/bin/sh
+exit "${FAKE_SUDO_STATUS:-0}"
+EOF
+  chmod 755 "$tmp/sudo"
+
+  # Call the proof directly with the real run seam and a fake sudo, so the real
+  # (non-dry-run) branch needs neither root nor a wall. Failure stays nonfatal.
+  capture env PATH="$tmp:$PATH" FAKE_SUDO_STATUS=1 bash -c '
+    source "$1"
+    DRY_RUN=0
+    TARGET_USER=cybernexus
+    admin_proof
+    summarize_records
+  ' _ "$PUBLISHED_FIXTURES/scripts/enable-admin.sh"
+  assert_ok
+  assert_contains 'FAIL — the sudo rule did not allow the status proof' 'a real proof failure was not reported'
+  assert_lacks 'PASS —' 'a real proof failure claimed PASS'
+  assert_contains '1 degraded' 'the real proof failure is not derived from the run record'
+
+  capture env PATH="$tmp:$PATH" FAKE_SUDO_STATUS=0 bash -c '
+    source "$1"
+    DRY_RUN=0
+    TARGET_USER=cybernexus
+    admin_proof
+    summarize_records
+  ' _ "$PUBLISHED_FIXTURES/scripts/enable-admin.sh"
+  assert_ok
+  assert_contains 'PASS — cybernexus can read status without a password' 'a real proof success was not reported'
+  assert_lacks 'FAIL —' 'a real proof success claimed FAIL'
+  assert_contains '0 degraded' 'the real proof success left a degradation in the record'
+  rm -rf "$tmp"
+}
+
+case_admin_legacy_dry_run_env() {
+  DRY_RUN=1 capture_admin
+  assert_ok
+  assert_contains 'Dry-run mode' 'legacy DRY_RUN=1 no longer selects an Admin dry run'
+  assert_planned "exec${TAB}curl" 'legacy DRY_RUN=1 did not produce an Admin plan'
+
+  DRY_RUN=0 capture_admin -n
+  assert_ok
+
+  DRY_RUN=maybe capture_admin -n
+  assert_died 'DRY_RUN must be 0 or 1' 'an invalid Admin DRY_RUN value was accepted'
+  assert_not_planned "exec${TAB}" 'an invalid Admin DRY_RUN value reached side effects'
+  unset DRY_RUN
+}
+
+case_admin_plain_build_refuses_fixture() {
+  capture bash "$PUBLISHED/scripts/enable-admin.sh" -n
+  assert_died "unknown machine adapter 'fixture'" 'the plain Admin build accepted a fixture machine'
+  assert_not_planned "exec${TAB}" 'the plain Admin build planned before the adapter guard'
 }
 
 # ── the admin helper's configure command ────────────────────────────────

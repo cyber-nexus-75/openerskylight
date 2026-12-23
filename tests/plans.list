@@ -8,3 +8,5 @@ health-base	health	-n
 health-grant	health-grant	-n
 health-ufw-inactive	health-ufw-inactive	-n
 health-firewalld-inactive	health-firewalld-inactive	-n
+admin-base	admin	-n
+admin-local	admin-local	-n

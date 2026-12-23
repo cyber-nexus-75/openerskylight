@@ -18,9 +18,9 @@ ADR-0002 killed were alive again there.
 The split: `src/flow-seam.sh` holds the seam, `src/flow.sh` keeps the depth, and
 `build.sh` emits the seam half after a Port adapter and before `flow.sh` in every
 seam-crossing Published script — `flow.sh`'s check table calls `log` and `die` at
-source time (ADR-0005) — and alone with `reachability.sh` or `health.sh` for the
-one-run scripts. The generated admin helper is a separate root tool with its own
-module, not a consumer of this seam. The machinery that more than one Published
+source time (ADR-0005) — and alone with `reachability.sh`, `health.sh` or
+`admin.sh` for the one-run scripts. The generated admin helper is a separate root
+tool with its own module, not a consumer of this seam; the Admin installer is. The machinery that more than one Published
 script needs was promoted into the seam while it moved:
 `parse_common_flags` (the shared flags, `--plan-fail` repeatable with the Flow's
 append semantics everywhere), `summarize_records` (the sign-off derived from the
@@ -64,7 +64,7 @@ systemd's, not a URL's percent-encoding.
   the shared flag, so a one-run module cannot silently erase an expected dry
   run. This capture belongs to the seam because the seam owns `DRY_RUN`
   initialization; it is not a Health procedure waiting for a second consumer.
-  Reachability and Health honor `DRY_RUN=1` as an alias for `--dry-run`;
+  Reachability, Health and Admin honor `DRY_RUN=1` as an alias for `--dry-run`;
   `DRY_RUN=0` selects a real run, and values other than 0 or 1 are refused.
   The setup Flow never had this legacy env interface and does not consume the
   capture. Health's real installs compare staged bytes; a real-machine dry run
@@ -76,17 +76,23 @@ systemd's, not a URL's percent-encoding.
   had already changed Reachability's own copy to append, so this PR preserves
   that behavior rather than changing it.
 - Every script crossing the seam can sign off from its own run record
-  (`summarize_records`); Reachability and the Health endpoint call it, and the
-  Flow's `summary` composes it with the step table's next actions and the MOK facts.
+  (`summarize_records`); Reachability, the Health endpoint and Admin call it, and
+  the Flow's `summary` composes it with the step table's next actions and the MOK facts.
 - The ADR-0009 shape — seam-only module in `src/`, own entry point, built by
   `build.sh`, pinned whole in `tests/plans.list` — now governs every one-run
   script. The Health endpoint has migrated as `src/health.sh` → `health_main` →
-  `scripts/enable-health.sh`, preserving its public URL; admin and backup remain.
-  Procedures (`fetch_and_install`, `grant_sudoers`, `ensure_linger`, `kiosk_user`)
-  start in the first consumer's module and move into the shared seam only when a
-  second consumer makes that seam real. Health's Machine questions (`linger`,
-  `unit-active`, `same-file`) land with their first caller; `uid` remains for the
-  backup migration, so no module ships a procedure before it has a consumer.
+  `scripts/enable-health.sh`, and Admin as `src/admin.sh` → `admin_main` →
+  `scripts/enable-admin.sh`, both preserving their public URLs; backup remains.
+  Procedures start in the first consumer's module and move into the shared seam
+  only when a second consumer makes that seam real. Admin became the second
+  consumer of `install_staged`, `fetch_and_install` and account validation, so
+  those moved. `install_sudoers <account> <dest>` now owns private staging,
+  `visudo` and atomic mode-440 installation with the rule on stdin; Health and
+  Admin keep their own rule text and proof policy rather than widening that
+  interface. `ensure_linger` and `kiosk_user` remain in Health until their own
+  second consumer arrives. Health's Machine questions (`linger`, `unit-active`,
+  `same-file`) landed with their first caller; Admin needed no new question, and
+  `uid` remains for the backup migration.
 - GLOSSARY's **Published script** no longer says "the one file a Port ships
   as": a one-run script is a Published script too, while the generated admin
   helper remains a separate root tool.

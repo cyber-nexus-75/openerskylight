@@ -17,10 +17,10 @@ WALL_INTEGRATIONS_FILE='/etc/openskylight/integrations.env'
 # The seam half of the Flow: everything a seam-crossing Published script needs
 # to ask the machine and record what it did, without the Flow's depth. build.sh
 # emits this module after a Port adapter and before flow.sh, whose check table
-# calls log and die at source time (ADR-0005), and alone with reachability.sh or
-# health.sh for the one-run scripts, so they ship the seam and not the bring-up
-# depth they never call (ADR-0009, ADR-0010). The generated admin helper is a
-# separate root tool and does not cross this seam.
+# calls log and die at source time (ADR-0005), and alone with reachability.sh,
+# health.sh or admin.sh for the one-run scripts, so they ship the seam and not
+# the bring-up depth they never call (ADR-0009, ADR-0010). The generated admin helper is a
+# separate root tool and does not cross this seam; the admin installer does.
 #
 # What lives here: the Machine question and its real adapter (the fixture
 # adapter is emitted separately into test builds), the run record and the plan,
@@ -543,14 +543,87 @@ require_safe_words() {
   return 0
 }
 
+# ── Shared account and staged-install procedures ────────────────────────
+# Admin became the second consumer of Health's staged installs and sudoers
+# staging. These procedures live at the seam now; callers keep their own rule
+# text, validation choice and proof policy rather than passing a bag of options.
+
+require_account_name() {
+  printf '%s' "$1" | grep -qE '^[a-z_][a-z0-9_-]*$' \
+    || die "$2 must be a plain lowercase account name (letters, digits, '_', '-')"
+}
+
+# install_staged <staging> <dest> <mode> <owner> [validator argv…]
+# Install an already-staged file atomically, with byte-exact idempotence. An
+# optional validator runs before ownership or rename; failure removes the
+# staging file and dies before the destination can change. The owner's login
+# group is resolved on the target by chown owner:. A same-file answer records a
+# skip; different bytes are replaced, because existence is not idempotence. A
+# real-machine dry run wrote no staging file, so it conservatively plans
+# replacement; fixture shapes can supply both files to prove the skip.
+install_staged() {
+  local staging="$1" dest="$2" mode="$3" owner="$4"
+  shift 4
+  if [ "$#" -gt 0 ]; then
+    if ! run fallback "$@" "$staging"; then
+      run rm -f "$staging"
+      die "staged file failed validation: $*"
+    fi
+  fi
+  run chown "$owner": "$staging"
+  run chmod "$mode" "$staging"
+  if machine exists "$dest" && machine same-file "$staging" "$dest"; then
+    plan skip "install $dest (identical)"
+    log "already in place, identical — keeping it: $dest"
+    run rm -f "$staging"
+    return 0
+  fi
+  run mv -f "$staging" "$dest"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "planned: $dest"
+  else
+    log "in place: $dest"
+  fi
+}
+
+# fetch_and_install <url> <dest> <mode> <owner> [validator argv…]
+# Fetch to the declared staging suffix, then cross install_staged. Validation
+# stays before ownership and rename, for local and fetched files alike.
+fetch_and_install() {
+  local url="$1" dest="$2" mode="$3" owner="$4"
+  shift 4
+  local staging="$dest$WALL_SWAP_STAGING_SUFFIX"
+  run curl -fsSL --max-time 30 -o "$staging" "$url"
+  install_staged "$staging" "$dest" "$mode" "$owner" "$@"
+}
+
+# install_sudoers <account> <dest> < rule-on-stdin
+# Stage and validate a caller-supplied rule before the atomic rename. Health
+# and Admin keep their own rule text and proof; this module owns the shared
+# safety properties: a valid account, a private staging file, visudo, and an
+# atomic mode-440 install. The staging name is dotted, so sudo ignores it.
+install_sudoers() {
+  local account="$1" dest="$2"
+  local staging="$dest$WALL_SWAP_STAGING_SUFFIX"
+  require_account_name "$account" "account"
+  require_safe_words "$dest" "the sudoers path"
+  write_file "$staging"
+  run chmod 600 "$staging"
+  if ! run fallback visudo -c -f "$staging"; then
+    run rm -f "$staging"
+    die "sudoers syntax check failed — no grant was written"
+  fi
+  install_staged "$staging" "$dest" 440 root
+}
+
 # ── Health endpoint ──────────────────────────────────────────────────────
 # The wall's read-only status server, installed as a seam-only Published
 # script. health_main is the interface; build.sh emits this module after
 # flow-seam.sh as scripts/enable-health.sh, preserving the existing raw URL.
 #
-# The procedure names below start in their first consumer's module. When
-# admin or backup crosses the same procedure, that second consumer is the
-# reason to move it into the shared seam — not before.
+# kiosk_user and ensure_linger start in this first consumer's module. The
+# staged-install and sudoers procedures moved into the shared seam when Admin
+# became their second consumer; Health keeps only its own rule and proof here.
 
 RAW_BASE="${RAW_BASE:-https://raw.githubusercontent.com/cyber-nexus-75/openerskylight/main/scripts}"
 SERVER_DEST=/usr/local/sbin/openskylight-health
@@ -601,11 +674,6 @@ parse_health_args() {
   done
 }
 
-require_account_name() {
-  printf '%s' "$1" | grep -qE '^[a-z_][a-z0-9_-]*$' \
-    || die "$2 must be a plain lowercase account name (letters, digits, '_', '-')"
-}
-
 # Resolve the account through the Machine, never through a placeholder path.
 # The login group is deliberately resolved on the target by chown user:, so no
 # group question or guessed group name crosses the seam.
@@ -633,70 +701,20 @@ ensure_linger() {
   fi
 }
 
-# Install an already-staged file atomically, with byte-exact idempotence. The
-# owner’s login group is resolved on the target by chown owner:. A same-file
-# answer records a skip; an existing destination with different bytes is
-# replaced, because existence is not idempotence. A real run has staging bytes
-# to compare. A real-machine dry run wrote no staging file, so it conservatively
-# plans replacement; fixture shapes can supply both files to prove the skip.
-install_staged() {
-  local staging="$1" dest="$2" mode="$3" owner="$4"
-  run chown "$owner": "$staging"
-  run chmod "$mode" "$staging"
-  if machine exists "$dest" && machine same-file "$staging" "$dest"; then
-    plan skip "install $dest (identical)"
-    log "already in place, identical — keeping it: $dest"
-    run rm -f "$staging"
-    return 0
-  fi
-  run mv -f "$staging" "$dest"
-  if [ "$DRY_RUN" -eq 1 ]; then
-    log "planned: $dest"
-  else
-    log "in place: $dest"
-  fi
-}
-
-# fetch_and_install <url> <dest> <mode> <owner> [validator argv…]
-# Fetch to the declared staging suffix, optionally validate before ownership or
-# rename, then cross install_staged. A failed validator removes the staging
-# file and dies before the destination can change.
-fetch_and_install() {
-  local url="$1" dest="$2" mode="$3" owner="$4"
-  shift 4
-  local staging="$dest$WALL_SWAP_STAGING_SUFFIX"
-  run curl -fsSL --max-time 30 -o "$staging" "$url"
-  if [ "$#" -gt 0 ]; then
-    if ! run fallback "$@" "$staging"; then
-      run rm -f "$staging"
-      die "fetched file failed validation: $*"
-    fi
-  fi
-  install_staged "$staging" "$dest" "$mode" "$owner"
-}
-
 # grant_sudoers <account> <installer> <sudoers-dest>
-# Stage and validate before the atomic rename; the proof is part of the grant,
-# not a prose claim after it. The rule names one root-owned file and no args.
+# Health owns this rule and proof; the seam owns staging, visudo and the atomic
+# install. The rule names one root-owned file and no arguments.
 grant_sudoers() {
   local account="$1" installer="$2" dest="$3"
-  local staging="$dest$WALL_SWAP_STAGING_SUFFIX"
   require_account_name "$account" "GRANT_USER"
   require_safe_words "$installer" "the installer path"
-  require_safe_words "$dest" "the sudoers path"
-  write_file "$staging" <<EOF
+  install_sudoers "$account" "$dest" <<EOF
 # Installed by openerskylight scripts/enable-health.sh (GRANT_USER=$account).
 # $account may re-run the wall's health-endpoint installer as root without
 # a password. The command is a root-owned copy of the published script and
 # takes no arguments — this grants no general root and no shell.
 $account ALL=(root) NOPASSWD: $installer ""
 EOF
-  run chmod 600 "$staging"
-  if ! run fallback visudo -c -f "$staging"; then
-    run rm -f "$staging"
-    die "sudoers syntax check failed — no grant was written"
-  fi
-  install_staged "$staging" "$dest" 440 root
   run sudo -u "$account" sudo -n -l "$installer"
   if [ "$DRY_RUN" -eq 1 ]; then
     log "dry run: the grant proof is planned above; run it on the wall to verify the grant"
