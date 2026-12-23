@@ -12,10 +12,11 @@ Debian/Ubuntu as `setup-linux.sh`, CachyOS/Arch as `setup-cachyos.sh`.
 _Avoid_: Distro, target, variant
 
 **Published script**:
-The one file a **Port** ships as: the **Flow** and that **Port**'s declarations and
-procedures in a single text, with the entry point last so it can be sourced
-without being run. It is what a user downloads and executes, and it is what the
-suite tests.
+The one file `build.sh` emits from `src/` modules under a single entry point,
+with the entry point last so the file can be sourced without being run. A
+**Port**'s script pairs its adapter with the Flow's seam half and depth half; a
+one-run script such as **Reachability** pairs the seam half with its own module.
+It is what a user downloads and executes, and it is what the suite tests.
 _Avoid_: Artifact, bundle, generated file, output
 
 **Flow**:
