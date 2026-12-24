@@ -1,0 +1,54 @@
+#!/bin/sh
+# Hook: enable SSH, configure firewall, install backup scripts, set up the
+# AppImage payload directory.
+
+set -e
+
+echo "==> Enabling SSH server"
+systemctl enable ssh 2>/dev/null || true
+
+# Allow root SSH key login for initial provisioning (key only, no password).
+mkdir -p /root/.ssh
+chmod 700 /root/.ssh
+cat > /root/.ssh/authorized_keys <<'EOF'
+# Add your provisioning public key here at build time, or use enable-ssh.sh
+# after first boot.
+EOF
+chmod 600 /root/.ssh/authorized_keys
+
+echo "==> Configuring firewall (ufw)"
+ufw --force enable 2>/dev/null || true
+ufw allow 22/tcp 2>/dev/null || true    # SSH
+ufw allow 8420/tcp 2>/dev/null || true  # OpenSkyLight companion web app
+ufw allow 8421/tcp 2>/dev/null || true  # Health endpoint
+
+echo "==> Creating AppImage payload directory"
+mkdir -p /opt/openskylight
+chown kiosk:kiosk /opt/openskylight
+
+# Placeholder — the build script downloads the real AppImage here.
+# If empty at boot, the kiosk unit will fail and restart until one appears.
+touch /opt/openskylight/openskylight.AppImage
+chown kiosk:kiosk /opt/openskylight/openskylight.AppImage
+
+echo "==> Installing backup scripts"
+for script in openskylight-backup openskylight-restore; do
+  if [ -f "/usr/local/bin/$script" ]; then
+    chmod 755 "/usr/local/bin/$script"
+  fi
+done
+
+echo "==> Installing admin helper"
+if [ -f /usr/local/sbin/openskylight-admin ]; then
+  chmod 755 /usr/local/sbin/openskylight-admin
+fi
+
+echo "==> Installing health endpoint"
+if [ -f /usr/local/bin/openskylight-health ]; then
+  chmod 755 /usr/local/bin/openskylight-health
+fi
+
+echo "==> Setting hostname"
+echo "openskylight" > /etc/hostname
+
+echo "==> Done"

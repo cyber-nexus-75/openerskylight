@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# openskylight-backup-server — forced-command wrapper for the backup server.
+#
+# Install this as the forced command for a dedicated SSH key on the backup
+# server (a Proxmox CT or VM). It accepts exactly four subcommands over SSH:
+#
+#   store <hostname> <keep>   read a database dump on stdin, save it under
+#                             ~/backups/<hostname>/<timestamp>.db, then prune
+#                             to the <keep> most recent.
+#   list <hostname>           print available backup names, newest first.
+#   latest <hostname>         print the name of the newest backup.
+#   fetch <hostname> <name>   write the named backup to stdout.
+#
+# Anything else is refused. The SSH key that invokes this should be restricted
+# in authorized_keys:
+#
+#   command="/usr/local/bin/openskylight-backup-server",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... wall-backup
+#
+# Setup on the server (Debian CT/VM):
+#   1. Create a dedicated user:  sudo adduser --disabled-password backup
+#   2. Install this script:      sudo cp openskylight-backup-server /usr/local/bin/
+#   3. Add the wall's public key to ~backup/.ssh/authorized_keys with the
+#      forced-command restriction above.
+#   4. On the wall, set OSL_BACKUP_SERVER=backup@<server-ip>
+
+set -euo pipefail
+
+BACKUP_ROOT="${HOME}/backups"
+
+# The original SSH command arrives in SSH_ORIGINAL_COMMAND.
+# shellcheck disable=SC2086
+set -- ${SSH_ORIGINAL_COMMAND:-}
+
+[ "$#" -ge 1 ] || { printf 'no command\n' >&2; exit 1; }
+
+CMD="$1"; shift
+
+case "$CMD" in
+  store)
+    [ "$#" -eq 2 ] || { printf 'usage: store <hostname> <keep>\n' >&2; exit 1; }
+    HOST="$1"; KEEP="$2"
+    # Sanitise: hostname must be alphanumeric+dash, keep must be a number.
+    [[ "$HOST" =~ ^[a-zA-Z0-9-]+$ ]] || { printf 'bad hostname\n' >&2; exit 1; }
+    [[ "$KEEP" =~ ^[0-9]+$ ]]     || { printf 'bad keep count\n' >&2; exit 1; }
+    DIR="$BACKUP_ROOT/$HOST"
+    mkdir -p "$DIR"
+    STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+    DEST="$DIR/$STAMP.db"
+    # Read the dump from stdin, verify it is SQLite before keeping it.
+    cat > "$DEST"
+    if ! sqlite3 "$DEST" "PRAGMA integrity_check;" 2>/dev/null | grep -q '^ok$'; then
+      rm -f "$DEST"
+      printf 'integrity check failed\n' >&2
+      exit 1
+    fi
+    # Prune to the KEEP most recent.
+    ls -1t "$DIR"/*.db 2>/dev/null | tail -n +"$((KEEP + 1))" | xargs -r rm -f
+    printf 'stored %s\n' "$STAMP"
+    ;;
+
+  list)
+    [ "$#" -eq 1 ] || { printf 'usage: list <hostname>\n' >&2; exit 1; }
+    HOST="$1"
+    [[ "$HOST" =~ ^[a-zA-Z0-9-]+$ ]] || { printf 'bad hostname\n' >&2; exit 1; }
+    DIR="$BACKUP_ROOT/$HOST"
+    [ -d "$DIR" ] && ls -1t "$DIR"/*.db 2>/dev/null | xargs -r -n1 basename | sed 's/\.db$//'
+    ;;
+
+  latest)
+    [ "$#" -eq 1 ] || { printf 'usage: latest <hostname>\n' >&2; exit 1; }
+    HOST="$1"
+    [[ "$HOST" =~ ^[a-zA-Z0-9-]+$ ]] || { printf 'bad hostname\n' >&2; exit 1; }
+    DIR="$BACKUP_ROOT/$HOST"
+    [ -d "$DIR" ] && ls -1t "$DIR"/*.db 2>/dev/null | head -1 | xargs -r -n1 basename | sed 's/\.db$//'
+    ;;
+
+  fetch)
+    [ "$#" -eq 2 ] || { printf 'usage: fetch <hostname> <name>\n' >&2; exit 1; }
+    HOST="$1"; NAME="$2"
+    [[ "$HOST" =~ ^[a-zA-Z0-9-]+$ ]] || { printf 'bad hostname\n' >&2; exit 1; }
+    [[ "$NAME" =~ ^[a-zA-Z0-9-]+$ ]] || { printf 'bad name\n' >&2; exit 1; }
+    FILE="$BACKUP_ROOT/$HOST/$NAME.db"
+    [ -f "$FILE" ] || { printf 'not found\n' >&2; exit 1; }
+    cat "$FILE"
+    ;;
+
+  *)
+    printf 'unknown command: %s\n' "$CMD" >&2
+    exit 1
+    ;;
+esac

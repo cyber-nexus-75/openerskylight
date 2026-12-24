@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# build-live.sh — build the OpenSkyLight live-boot kiosk ISO.
+#
+# Produces a bootable Debian 13 (trixie) live image with:
+#   - linux-surface kernel (touch + pen on Surface hardware)
+#   - LightDM autologin into a minimal X kiosk session
+#   - OpenSkyLight AppImage at /opt/openskylight/
+#   - SSH server enabled (port 22)
+#   - Firewall open on 8420 (companion app) and 8421 (health)
+#   - Backup/restore scripts pre-installed
+#
+# Requirements: Debian 13 (trixie) build machine with live-build installed:
+#   sudo apt install live-build
+#
+# Usage:
+#   ./build-live.sh [--appimage URL] [--appimage-repo owner/repo] [--out DIR]
+#
+# Environment:
+#   APPIMAGE_URL    explicit AppImage URL (overrides --appimage)
+#   APPIMAGE_REPO   GitHub repo to resolve latest release from
+#   BUILD_DIR       working directory (default: ./build-live)
+#   OUT_DIR         where to put the finished ISO (default: ./dist)
+
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+TREE="$(cd "$HERE/.." && pwd)"
+BUILD_DIR="${BUILD_DIR:-$HERE/build-live}"
+OUT_DIR="${OUT_DIR:-$HERE/dist}"
+APPIMAGE_URL="${APPIMAGE_URL:-}"
+APPIMAGE_REPO="${APPIMAGE_REPO:-cyber-nexus-75/OpenSkyLight}"
+
+# ── Argument parsing ────────────────────────────────────────────────────
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --appimage)      APPIMAGE_URL="$2";  shift 2 ;;
+    --appimage-repo) APPIMAGE_REPO="$2"; shift 2 ;;
+    --out)           OUT_DIR="$2";       shift 2 ;;
+    -h|--help)
+      sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      printf 'build-live.sh: unknown argument %s\n' "$1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+# ── Preflight ───────────────────────────────────────────────────────────
+
+command -v lb >/dev/null 2>&1 || {
+  printf 'build-live.sh: live-build not installed. Run: sudo apt install live-build\n' >&2
+  exit 1
+}
+
+[ "$(id -u)" -eq 0 ] || {
+  printf 'build-live.sh: must run as root (live-build needs root for chroot)\n' >&2
+  exit 1
+}
+
+# ── Resolve the AppImage ────────────────────────────────────────────────
+
+if [ -z "$APPIMAGE_URL" ]; then
+  printf 'build-live.sh: resolving latest AppImage from %s\n' "$APPIMAGE_REPO"
+  APPIMAGE_URL="$(curl -fsSL "https://api.github.com/repos/$APPIMAGE_REPO/releases/latest" \
+    | jq -r '.assets[] | select(.name | endswith(".AppImage")) | .browser_download_url' \
+    | head -1)"
+  [ -n "$APPIMAGE_URL" ] && [ "$APPIMAGE_URL" != "null" ] || {
+    printf 'build-live.sh: no AppImage found in %s releases\n' "$APPIMAGE_REPO" >&2
+    exit 1
+  }
+fi
+
+printf 'build-live.sh: AppImage URL: %s\n' "$APPIMAGE_URL"
+
+# ── Stage the build tree ────────────────────────────────────────────────
+
+printf 'build-live.sh: staging build tree at %s\n' "$BUILD_DIR"
+rm -rf "$BUILD_DIR"
+mkdir -p "$BUILD_DIR"
+cp -r "$HERE/live/." "$BUILD_DIR/"
+
+# Copy scripts into the chroot includes.
+mkdir -p "$BUILD_DIR/includes/chroot/usr/local/bin"
+mkdir -p "$BUILD_DIR/includes/chroot/usr/local/sbin"
+
+for script in openskylight-backup openskylight-restore openskylight-health; do
+  [ -f "$TREE/scripts/$script" ] && cp "$TREE/scripts/$script" "$BUILD_DIR/includes/chroot/usr/local/bin/"
+done
+[ -f "$TREE/scripts/openskylight-admin" ] && cp "$TREE/scripts/openskylight-admin" "$BUILD_DIR/includes/chroot/usr/local/sbin/"
+
+# Download the AppImage into the chroot.
+printf 'build-live.sh: downloading AppImage...\n'
+mkdir -p "$BUILD_DIR/includes/chroot/opt/openskylight"
+curl -fsSL "$APPIMAGE_URL" -o "$BUILD_DIR/includes/chroot/opt/openskylight/openskylight.AppImage"
+chmod 755 "$BUILD_DIR/includes/chroot/opt/openskylight/openskylight.AppImage"
+
+# ── Build ───────────────────────────────────────────────────────────────
+
+printf 'build-live.sh: starting live-build (this takes a while)\n'
+cd "$BUILD_DIR"
+
+lb config 2>&1
+lb bootstrap 2>&1
+lb chroot 2>&1
+lb binary 2>&1
+
+# ── Collect output ──────────────────────────────────────────────────────
+
+mkdir -p "$OUT_DIR"
+ISO="$(find "$BUILD_DIR" -maxdepth 1 -name '*.iso' -o -name '*.hybrid.iso' | head -1)"
+if [ -n "$ISO" ]; then
+  cp "$ISO" "$OUT_DIR/"
+  printf 'build-live.sh: ISO written to %s/%s\n' "$OUT_DIR" "$(basename "$ISO")"
+else
+  printf 'build-live.sh: no ISO found in %s\n' "$BUILD_DIR" >&2
+  exit 1
+fi

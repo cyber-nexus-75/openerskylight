@@ -1,0 +1,50 @@
+# Core system
+live-boot
+live-config
+live-config-systemd
+systemd
+systemd-sysv
+dbus
+polkitd
+
+# X11 + LightDM display manager
+xserver-xorg
+xserver-xorg-input-libinput
+xserver-xorg-input-evdev
+x11-xserver-utils
+xinit
+lightdm
+lightdm-gtk-greeter
+
+# Minimal X session (no full desktop — just enough to run the kiosk)
+openbox
+xterm
+
+# Surface hardware support (kernel itself comes from linux-surface repo via hook)
+libwacom-surface
+iptsd
+
+# AppImage runtime
+libfuse2
+fuse3
+
+# Networking + SSH
+openssh-server
+curl
+ca-certificates
+gnupg
+network-manager
+
+# Firewall
+ufw
+
+# Backup tools
+sqlite3
+openssh-client
+rsync
+
+# Utilities
+vim-tiny
+less
+htop
+jq
