@@ -76,7 +76,10 @@ file, is the supported backup path.
 
 Each wall runs its own AppImage with its own database. The app's built-in
 backup module copies data between them through a shared WebDAV folder (a
-Nextcloud, say) — no SSH scripts and no installer are involved.
+Nextcloud, say) — no SSH scripts and no installer are involved. The
+raw-SQLite SSH scripts elsewhere in this repo are rejected by
+[ADR-0011](adr/0011-multi-wall-backup-reuses-the-app-json-module.md) and are
+not part of this flow.
 
 ### The format
 
@@ -84,8 +87,12 @@ A backup is one versioned JSON file: the family's domain tables plus the
 portable settings. **Credentials, the parental PIN, pairing tokens, and
 webhook hashes are never included** — a backup must not be a way to
 transplant trust between machines. Files are named
-`openskylight-backup-<hostname>-<YYYY-MM-DDTHH-MM-SS>.json`, so every wall's
-backups are distinguishable in the shared folder and sort chronologically.
+`openskylight-backup-<wall>-<YYYY-MM-DDTHH-MM-SS>.json`, where `<wall>` is
+the wall's hostname sanitized to a filename-safe tag (letters, digits,
+hyphen and dot kept; anything else becomes `-`), and they sort
+chronologically. Two hostnames that sanitize to the same tag — `wall_a` vs
+`wall-a` — are indistinguishable and share a retention pool; ordinary
+RFC-1123 hostnames never collide.
 
 ### On each wall
 
@@ -94,16 +101,20 @@ backups are distinguishable in the shared folder and sort chronologically.
    Settings → Backup uploads one immediately.
 3. Retention is automatic: the newest **30 backups per wall** are kept and
    older ones pruned after each successful upload. A wall only ever prunes
-   its own files — its hostname prefix is the boundary — so one wall can
-   never delete another wall's backups.
+   files whose captured wall tag equals its own — compared exactly, not by
+   prefix, so `kitchen` never touches `kitchen-2`'s files. The one exception
+   is the sanitized-tag collision described above.
 
 ### Restoring one wall from another
 
-On wall B, open **Settings → Backup**: the remote list shows every wall's
-backups (newest first). Pick wall A's file and restore — the parent PIN
-gate applies. The restore runs in one transaction: the domain tables are
-rebuilt and the portable settings applied, and a failure mid-restore rolls
-everything back.
+On wall B, open **Settings → Backup**: the remote list shows the newest
+**30 backups across all walls** (newest first), so with several walls an
+older file can fall outside that window. Pick wall A's file from what is
+listed and restore — the parent PIN gate applies. A headless caller that
+knows the exact filename can restore outside the listed window through
+`backup:restoreFromRemote`, which fetches by name. The restore runs in one
+transaction: the domain tables are rebuilt and the portable settings
+applied, and a failure mid-restore rolls everything back.
 
 After a cross-wall restore, re-enter the machine-local secrets the backup
 deliberately excludes: CalDAV/WebDAV passwords, the parental PIN if you want

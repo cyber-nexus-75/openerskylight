@@ -11,8 +11,11 @@ that remainder by **rejection instead of migration**. Multi-wall backup and
 restore go through the app repo's existing backup module — versioned,
 secret-free JSON to WebDAV — extended as the OpenSkyLight app repo's own
 ADR-0002 records (`docs/adr/0002-a-backup-is-wall-scoped-and-restores-what-it-exports.md`
-in that repo, not this repo's 0002). The four scripts are removed at the branch tip (`27dab89` stays in
-history), and `multi-wall-sync.md` Approach 2 is rewritten to that path.
+in that repo, not this repo's 0002). The four scripts were removed at the
+branch tip and then restored when review found the ISO workstream still
+references them — removal is deferred, not abandoned (see Consequences).
+`multi-wall-sync.md` Approach 2 is rewritten to the app module's path,
+which is the supported route either way.
 
 The deciding fact is the format, not the script quality. A raw database swap
 transplants machine-local trust: the parental PIN, CalDAV passwords, pairing
@@ -52,18 +55,24 @@ backups), and a restore that never rotates `-wal`/`-shm` and keeps unbounded
 
 ## Consequences
 
-- The four scripts are deleted in a tip commit; `27dab89` is preserved
-  unmodified in history. The Skylight importer and the ISO workstream are
-  separate and untouched.
+- The four scripts were deleted in `d38c6b8` and restored in `8924b0d`:
+  review found `iso/build-live.sh`, `iso/live/hooks/normal/0300-system.
+  hook.chroot` and `iso/README.md` still reference them, and the ISO
+  workstream is out of scope for this decision. They remain rejected by
+  this ADR — deprecated, not endorsed — and removal is deferred until that
+  workstream updates its references. `27dab89` is preserved unmodified in
+  history; the Skylight importer is untouched.
 - `docs/multi-wall-sync.md` Approach 2 now requires WebDAV on each wall,
   uses hostname-named backup files, states the real 24h cadence and the
-  keep-30-per-wall retention, and restores through `backup:listRemote` +
+  keep-30-per-wall retention, notes the remote list's newest-30-across-
+  all-walls cap, and restores through `backup:listRemote` +
   `backup:restoreFromRemote`. Approach 1 (server mode) is unchanged.
 - ADR-0010's open predictions resolve: with no backup migration,
   `kiosk_user` and `ensure_linger` keep their single consumer in
   `src/health.sh` and stay there, and the `uid` Machine question is never
   added — no backup caller composes `XDG_RUNTIME_DIR`.
 - The app repo's ADR-0002 records the module semantics this decision relies
-  on: wall-scoped filenames, per-wall retention that never prunes another
-  wall's files, and a restore that applies exactly the portable settings the
+  on: wall-scoped filenames, per-wall retention that matches the captured
+  wall tag exactly (with the sanitized-tag collision limitation it
+  records), and a restore that applies exactly the portable settings the
   export wrote.
