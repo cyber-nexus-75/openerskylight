@@ -115,6 +115,14 @@ install time and kept in step by the admin helper, so a wall has something to
 restore before any admin install happens.
 _Avoid_: Backup, fallback image, previous version
 
+**Backup**:
+The versioned, secret-free JSON file the app itself exports for moving family
+data between walls: the domain tables plus the portable settings, never
+credentials, the parental PIN, or pairing tokens. Named for the wall that
+produced it and kept on the wall's WebDAV folder; a **Rollback copy** is not
+a **Backup**, and a raw database file is not one either.
+_Avoid_: Dump, raw database copy, archive
+
 **Wall declarations**:
 `wall.json`, the one home for the facts of the wall's layout: install directory,
 payload file, unit name, launcher path, kiosk user, app repo, ports, the ELF

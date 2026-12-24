@@ -9,9 +9,9 @@ restores by stopping the kiosk and swapping the database file.
 the last hand-written one-run script outside every seam; this ADR resolves
 that remainder by **rejection instead of migration**. Multi-wall backup and
 restore go through the app repo's existing backup module — versioned,
-secret-free JSON to WebDAV — extended as the OpenSkyLight repo's
-`docs/adr/0002-a-backup-is-wall-scoped-and-restores-what-it-exports.md`
-records. The four scripts are removed at the branch tip (`27dab89` stays in
+secret-free JSON to WebDAV — extended as the OpenSkyLight app repo's own
+ADR-0002 records (`docs/adr/0002-a-backup-is-wall-scoped-and-restores-what-it-exports.md`
+in that repo, not this repo's 0002). The four scripts are removed at the branch tip (`27dab89` stays in
 history), and `multi-wall-sync.md` Approach 2 is rewritten to that path.
 
 The deciding fact is the format, not the script quality. A raw database swap
