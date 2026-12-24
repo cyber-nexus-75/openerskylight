@@ -58,12 +58,11 @@ for cfg in "$EXTRACT_DIR/isolinux/gtk.cfg" "$EXTRACT_DIR/isolinux/txt.cfg" \
 done
 
 # Patch GRUB config (UEFI boot)
-for grub_cfg in "$EXTRACT_DIR/boot/grub/grub.cfg"; do
-  [ -f "$grub_cfg" ] && {
-    echo "  Patching boot/grub/grub.cfg"
-    python3 "$PATCHER" "$grub_cfg" grub
-  }
-done
+grub_cfg="$EXTRACT_DIR/boot/grub/grub.cfg"
+[ -f "$grub_cfg" ] && {
+  echo "  Patching boot/grub/grub.cfg"
+  python3 "$PATCHER" "$grub_cfg" grub
+}
 
 # ── Step 4: Update md5sum.txt ──────────────────────────────────────────
 
