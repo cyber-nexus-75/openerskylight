@@ -6,8 +6,8 @@
 #   - LightDM autologin into a minimal X kiosk session
 #   - OpenSkyLight AppImage at /opt/openskylight/
 #   - SSH server enabled (port 22)
-#   - Firewall open on 8420 (companion app) and 8421 (health)
-#   - Backup/restore scripts pre-installed
+#   - Firewall open on the declared companion and health ports
+#   - Health endpoint and admin helper pre-installed
 #
 # Requirements: Debian 13 (trixie) build machine with live-build installed:
 #   sudo apt install live-build
@@ -28,7 +28,8 @@ TREE="$(cd "$HERE/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$HERE/build-live}"
 OUT_DIR="${OUT_DIR:-$HERE/dist}"
 APPIMAGE_URL="${APPIMAGE_URL:-}"
-APPIMAGE_REPO="${APPIMAGE_REPO:-cyber-nexus-75/OpenSkyLight}"
+# The app repo is wall.json's declaration, not a literal here (ADR-0015).
+APPIMAGE_REPO="${APPIMAGE_REPO:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["app_repo"])' "$TREE/wall.json")}"
 
 # ── Argument parsing ────────────────────────────────────────────────────
 
@@ -52,6 +53,10 @@ done
 
 command -v lb >/dev/null 2>&1 || {
   printf 'build-live.sh: live-build not installed. Run: sudo apt install live-build\n' >&2
+  exit 1
+}
+command -v python3 >/dev/null 2>&1 || {
+  printf 'build-live.sh: python3 not installed (needed to read wall.json)\n' >&2
   exit 1
 }
 
@@ -91,6 +96,23 @@ mkdir -p "$BUILD_DIR/includes/chroot/usr/local/sbin"
 # Unrolled rather than a single-item loop — shellcheck SC2066.
 [ -f "$TREE/scripts/openskylight-health" ] && cp "$TREE/scripts/openskylight-health" "$BUILD_DIR/includes/chroot/usr/local/bin/"
 [ -f "$TREE/scripts/openskylight-admin" ] && cp "$TREE/scripts/openskylight-admin" "$BUILD_DIR/includes/chroot/usr/local/sbin/"
+
+# The wall's declarations as a sourced file, so the chroot hooks read facts
+# (ports, user, paths, ELF magic) instead of re-declaring them as literals
+# (ADR-0015). Same emission format as build.sh's wall_declarations.
+mkdir -p "$BUILD_DIR/includes/chroot/usr/local/lib/openskylight"
+python3 - "$TREE/wall.json" > "$BUILD_DIR/includes/chroot/usr/local/lib/openskylight/wall-declarations.sh" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    decls = json.load(f)
+print("# Generated from wall.json by build-live.sh. Do not edit.")
+for key, value in decls.items():
+    name = "WALL_" + key.upper()
+    if isinstance(value, str):
+        print("%s='%s'" % (name, value.replace("'", "'\\''")))
+    else:
+        print("%s=%s" % (name, value))
+PY
 
 # Download the AppImage into the chroot.
 printf 'build-live.sh: downloading AppImage...\n'

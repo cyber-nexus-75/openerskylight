@@ -14,11 +14,16 @@ Both target **Debian 13 (trixie), amd64**, with the **linux-surface** kernel for
 Build on a Debian 13 (trixie) machine:
 
 ```bash
-# For the live ISO:
+# For the live ISO (needs root — live-build builds a chroot):
 sudo apt install live-build jq curl
 
-# For the installer ISO:
-sudo apt install xorriso genisoimage cpio gzip curl
+# For the installer ISO (no root needed):
+sudo apt install xorriso syslinux-utils curl python3
+# ...or, without root, extract the tools once and point TOOLS_ROOT at them:
+#   mkdir -p /tmp/osl-tools/root && cd /tmp/osl-tools
+#   apt download xorriso syslinux-utils libisoburn1t64 libburn4t64 libisofs6t64 libjte2 libreadline8t64
+#   for d in *.deb; do dpkg-deb -x "$d" root/; done
+#   TOOLS_ROOT=/tmp/osl-tools/root ./build-installer.sh
 ```
 
 ## Building the live ISO
@@ -55,6 +60,10 @@ Boot the Surface from the USB. The kiosk starts automatically. SSH is on port 22
 - UFW firewall open on 22, 8420 (companion app), 8421 (health)
 - Secure Boot MOK package installed (enroll at first boot if Secure Boot is on)
 
+The user, ports, paths and payload file above are the defaults from
+`wall.json`; the chroot hooks read them from the generated
+`wall-declarations.sh` (ADR-0015), so changing `wall.json` changes the image.
+
 ### Secure Boot
 
 If the Surface has Secure Boot enabled, the linux-surface kernel won't boot until
@@ -72,11 +81,20 @@ cd iso/
 ./build-installer.sh
 ```
 
+One builder, one mechanism (ADR-0014): the preseed rides on the ISO filesystem
+and the boot configs are patched by `patch-boot-config.py` (which adds only
+missing kernel args, idempotently) — no initrd repack, no root, no sed. The
+netinst downloads on first run and caches in `build-installer/`; `NETINST_ISO`
+points at an already-downloaded file, `--netinst URL` changes the source, and
+`--out DIR` moves the output. `XORRISO`/`ISOHYBRID`/`TOOLS_ROOT` override tool
+resolution for machines without root.
+
 Options:
 
 ```bash
 ./build-installer.sh --netinst https://cdimage.debian.org/.../debian-13.x.x-amd64-netinst.iso
 ./build-installer.sh --out /tmp/iso-output
+NETINST_ISO=/path/to/netinst.iso ./build-installer.sh
 ```
 
 The finished ISO lands in `iso/dist/openskylight-installer-amd64.iso`. Flash and boot:
@@ -91,10 +109,12 @@ The installer runs **fully unattended**:
 2. Installs Debian 13 minimal
 3. Sets hostname to `openskylight`
 4. Enables SSH
-5. Downloads and runs `setup-linux.sh --appimage-repo cyber-nexus-75/OpenSkyLight`
+5. Runs the `setup-linux.sh` **baked onto the ISO** with the app repo read
+   from `wall.json` at build time (nothing is fetched at install time)
 6. Reboots into the kiosk
 
-Default root password: `openskylight` — **change it after install**:
+The root password is **generated per build** and printed once in the build
+log — there is no committed default. SSH in with it and change it:
 
 ```bash
 ssh root@<wall-ip>
@@ -106,10 +126,13 @@ passwd
 Edit `installer/preseed.cfg` before building:
 
 - **Timezone**: `d-i time/zone string US/Eastern`
-- **Root password**: `d-i passwd/root-password password ...`
+- **Root password**: leave the `__OSL_ROOT_PASSWORD__` placeholder — the
+  builder substitutes a per-build random one; set a literal only for a
+  private build
 - **Target disk**: `d-i partman-auto/disk string /dev/nvme0n1`
 - **Kiosk URL mode**: change the late command to use `--kiosk-url` instead of `--appimage-repo`
-- **AppImage repo**: change `--appimage-repo cyber-nexus-75/OpenSkyLight` to your fork
+- **AppImage repo**: change `app_repo` in `wall.json` (the builder reads it
+  from there) to your fork
 
 ## Backup and restore
 
