@@ -12,6 +12,7 @@ WALL_ELF_MAGIC='7f454c46'
 WALL_ROLLBACK_SUFFIX='.good'
 WALL_SWAP_STAGING_SUFFIX='.new'
 WALL_INTEGRATIONS_FILE='/etc/openskylight/integrations.env'
+WALL_DB_PATH='~/.config/openskylight/openskylight.db'
 
 #
 # The seam half of the Flow: everything a seam-crossing Published script needs

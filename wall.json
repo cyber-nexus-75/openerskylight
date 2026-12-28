@@ -10,5 +10,6 @@
   "elf_magic": "7f454c46",
   "rollback_suffix": ".good",
   "swap_staging_suffix": ".new",
-  "integrations_file": "/etc/openskylight/integrations.env"
+  "integrations_file": "/etc/openskylight/integrations.env",
+  "db_path": "~/.config/openskylight/openskylight.db"
 }

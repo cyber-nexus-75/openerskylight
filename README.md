@@ -142,6 +142,20 @@ ssh <wall> 'sudo -n /usr/local/sbin/openskylight-health-install'
 
 Remove the grant with `sudo rm -f /etc/sudoers.d/openskylight-health-install /usr/local/sbin/openskylight-health-install`. Before a branch merges, `RAW_BASE` may point at that branch; both fetches use the same base and the public `scripts/enable-health.sh` path does not move.
 
+## Moving from Skylight (ourskylight.com)
+
+`scripts/openskylight-import-skylight` imports family data from a Skylight account dump into the wall's database — people, lists, recipes, meal plan, chores, rewards, reminders, messages. It is additive (existing rows are untouched) and never imports credentials, PINs, or pairing tokens — those are machine-specific and must be re-entered, same as OpenSkyLight's own backup format:
+
+```bash
+# Produce a dump with the pyskylight CLI (see the script's header for the
+# per-endpoint commands), merge the JSON files into one object, then:
+curl -fsSL https://raw.githubusercontent.com/cyber-nexus-75/openerskylight/main/scripts/openskylight-import-skylight -o /tmp/import-skylight
+python3 /tmp/import-skylight --dump skylight-dump.json --dry-run   # preview every row
+python3 /tmp/import-skylight --dump skylight-dump.json             # write
+```
+
+`--dump-dir ./skylight-json/` reads a directory of per-endpoint files instead; `--db PATH` or `OSL_DB_PATH` overrides the database path (default: wall.json's `db_path`). Run OpenSkyLight once first so the database exists. The script is generated from `src/openskylight-import-skylight.py` with wall.json's declarations inlined; its column lists mirror the app repo's schema — see ADR-0013 for that known limitation.
+
 ## Security
 
 The kiosk uses LightDM, SDDM or GDM autologin (physical access = session access) and, unless `--skip-firewall` is passed, opens TCP 8420 for the companion web app to the LAN. See [SECURITY.md](SECURITY.md) for the full threat model and hardening options.

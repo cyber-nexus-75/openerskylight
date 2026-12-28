@@ -164,21 +164,23 @@ emit_helper() {
   chmod 755 "$out/scripts/openskylight-admin"
 }
 
-# The health server is published the same way as the admin helper: its source
-# lives in src/health-server.py and wall.json's facts are inlined ahead of it
-# as Python constants, so the server never re-declares a fact the wall owns
-# (its port, unit, payload path and ELF magic used to be literals that drifted
-# from wall.json). The raw URL it is fetched from does not change.
-emit_health_server() {
-  mkdir -p "$out/scripts"
+# emit_python <name> <source> — a shipped Python artifact: wall.json's facts
+# inlined ahead of the source as WALL_* constants, so the artifact never
+# re-declares a fact the wall owns. Used for the health server (its port, unit,
+# payload path and ELF magic used to be literals that drifted from wall.json)
+# and the Skylight importer (its database path). The raw URLs they are fetched
+# from do not change.
+emit_python() {
+  local name="$1" source="$2"
+  mkdir -p "$out/$(dirname "$name")"
   {
     printf '#!/usr/bin/env python3\n'
-    printf '# Generated from src/health-server.py and wall.json by build.sh. Edit those files, not this one.\n'
+    printf '# Generated from %s and wall.json by build.sh. Edit those files, not this one.\n' "$source"
     wall_declarations_py
     printf '\n'
-    tail -n +2 "$tree/src/health-server.py"
-  } > "$out/scripts/openskylight-health"
-  chmod 755 "$out/scripts/openskylight-health"
+    tail -n +2 "$tree/$source"
+  } > "$out/$name"
+  chmod 755 "$out/$name"
 }
 
 emit setup-linux.sh main "$tree/src/adapter-debian.sh" "$tree/src/flow-seam.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
@@ -187,6 +189,7 @@ emit enable-ssh.sh reachability_main "$tree/src/flow-seam.sh" "$tree/src/reachab
 emit scripts/enable-health.sh health_main "$tree/src/flow-seam.sh" "$tree/src/health.sh"
 emit scripts/enable-admin.sh admin_main "$tree/src/flow-seam.sh" "$tree/src/admin.sh"
 emit_helper
-emit_health_server
+emit_python scripts/openskylight-health src/health-server.py
+emit_python scripts/openskylight-import-skylight src/openskylight-import-skylight.py
 
 printf 'Regenerated the published scripts in %s\n' "$out"

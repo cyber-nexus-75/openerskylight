@@ -568,6 +568,8 @@ case_the_published_scripts_are_current() {
     || stale="$stale scripts/openskylight-admin"
   cmp -s "$PUBLISHED/scripts/openskylight-health" scripts/openskylight-health \
     || stale="$stale scripts/openskylight-health"
+  cmp -s "$PUBLISHED/scripts/openskylight-import-skylight" scripts/openskylight-import-skylight \
+    || stale="$stale scripts/openskylight-import-skylight"
   if [ -z "$stale" ]; then
     pass
   else
@@ -660,6 +662,31 @@ case_the_health_server_follows_wall_json() {
     fail 'the health server source still re-declares the port as a literal'
   else
     pass
+  fi
+}
+
+# The Skylight importer is generated now (ADR-0013): its database path follows
+# wall.json, the artifact parses, and a dry run over a fixture dump plans the
+# rows the mapping promises — without touching a real database (--db points at
+# a tmp path; connect() opens the file even in a dry run).
+case_the_skylight_importer_is_generated_and_runs() {
+  local tmp out
+  tmp="$(mktemp -d)"
+  copy_tree "$tmp"
+  sed -i 's|"db_path": "~/.config/openskylight/openskylight.db"|"db_path": "/srv/wall/openskylight.db"|' "$tmp/wall.json"
+  bash build.sh --tree "$tmp" >/dev/null
+  out="$(grep -n "WALL_DB_PATH = '/srv/wall/openskylight.db'" "$tmp/scripts/openskylight-import-skylight" || true)"
+  if python3 -m py_compile "$tmp/scripts/openskylight-import-skylight" 2>/dev/null; then
+    :
+  else
+    out="$out py_compile failed"
+  fi
+  out="$out$(python3 "$tmp/scripts/openskylight-import-skylight" --dump tests/fixtures/skylight-dump.json --db "$tmp/x.db" --dry-run 2>&1 | grep -c 'people: 1 rows' || true)"
+  rm -rf "$tmp"
+  if printf '%s' "$out" | grep -q 'WALL_DB_PATH' && printf '%s' "$out" | grep -q '1$'; then
+    pass
+  else
+    fail "the generated importer did not follow wall.json or plan the fixture row: $out"
   fi
 }
 
