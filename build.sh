@@ -94,6 +94,19 @@ for key, value in decls.items():
 PY
 }
 
+# The same declarations as Python constants, for the one shipped artifact that
+# is not bash: the health server. %r emits a valid Python literal for both the
+# string and integer facts wall.json carries.
+wall_declarations_py() {
+  python3 - "$tree/wall.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    decls = json.load(f)
+for key, value in decls.items():
+    print("%s = %r" % ("WALL_" + key.upper(), value))
+PY
+}
+
 # emit <name> <entry-point> <module>… — the modules in order, then the entry
 # point last, so sourcing the published script defines every module without
 # running anything: that is how the suite drives the flow. The bring-up scripts
@@ -151,11 +164,29 @@ emit_helper() {
   chmod 755 "$out/scripts/openskylight-admin"
 }
 
+# The health server is published the same way as the admin helper: its source
+# lives in src/health-server.py and wall.json's facts are inlined ahead of it
+# as Python constants, so the server never re-declares a fact the wall owns
+# (its port, unit, payload path and ELF magic used to be literals that drifted
+# from wall.json). The raw URL it is fetched from does not change.
+emit_health_server() {
+  mkdir -p "$out/scripts"
+  {
+    printf '#!/usr/bin/env python3\n'
+    printf '# Generated from src/health-server.py and wall.json by build.sh. Edit those files, not this one.\n'
+    wall_declarations_py
+    printf '\n'
+    tail -n +2 "$tree/src/health-server.py"
+  } > "$out/scripts/openskylight-health"
+  chmod 755 "$out/scripts/openskylight-health"
+}
+
 emit setup-linux.sh main "$tree/src/adapter-debian.sh" "$tree/src/flow-seam.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
 emit setup-cachyos.sh main "$tree/src/adapter-arch.sh" "$tree/src/flow-seam.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
 emit enable-ssh.sh reachability_main "$tree/src/flow-seam.sh" "$tree/src/reachability.sh"
 emit scripts/enable-health.sh health_main "$tree/src/flow-seam.sh" "$tree/src/health.sh"
 emit scripts/enable-admin.sh admin_main "$tree/src/flow-seam.sh" "$tree/src/admin.sh"
 emit_helper
+emit_health_server
 
 printf 'Regenerated the published scripts in %s\n' "$out"

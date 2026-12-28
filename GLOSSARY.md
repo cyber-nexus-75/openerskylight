@@ -173,7 +173,9 @@ _Avoid_: root shell, backdoor, remote access
 **Health endpoint**:
 The wall's own read-only status server (`scripts/openskylight-health`, installed
 by `scripts/enable-health.sh`, generated from `src/health.sh` under `health_main`
-with `src/flow-seam.sh`), answering on the declared health port independently of
+with `src/flow-seam.sh`; the server itself is generated from `src/health-server.py`
+with wall.json's facts inlined as `WALL_*` constants, so its port, unit, payload
+path and ELF magic cannot drift from the declarations), answering on the declared health port independently of
 the app: it runs as the kiosk user in a user unit kept up at boot through linger,
 so a wall whose display is down still answers — and says so. A monitor alerts on
 the status code alone (200 only when the display unit is active and its process

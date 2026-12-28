@@ -792,10 +792,10 @@ health_install_server() {
   if [ -n "${HEALTH_SRC:-}" ]; then
     log "from $HEALTH_SRC"
     run cp "$HEALTH_SRC" "$staging"
-    install_staged "$staging" "$SERVER_DEST" 755 root
+    install_staged "$staging" "$SERVER_DEST" 755 root python3 -m py_compile
   else
     log "from $RAW_BASE/openskylight-health"
-    fetch_and_install "$RAW_BASE/openskylight-health" "$SERVER_DEST" 755 root
+    fetch_and_install "$RAW_BASE/openskylight-health" "$SERVER_DEST" 755 root python3 -m py_compile
   fi
 }
 

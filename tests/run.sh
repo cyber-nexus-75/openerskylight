@@ -566,6 +566,8 @@ case_the_published_scripts_are_current() {
   done
   cmp -s "$PUBLISHED/scripts/openskylight-admin" scripts/openskylight-admin \
     || stale="$stale scripts/openskylight-admin"
+  cmp -s "$PUBLISHED/scripts/openskylight-health" scripts/openskylight-health \
+    || stale="$stale scripts/openskylight-health"
   if [ -z "$stale" ]; then
     pass
   else
@@ -631,6 +633,34 @@ case_wall_json_drives_the_build() {
     'a changed declaration did not reach the plan'
   assert_planned "exec${TAB}mv${TAB}-f${TAB}/srv/wall/openskylight.AppImage.new${TAB}/srv/wall/openskylight.AppImage" \
     'the payload path did not follow the declaration'
+}
+
+# The health server is generated now (ADR-0012), so its facts follow wall.json
+# the way every published script's do: change the declaration and the artifact
+# moves, and the source carries no literal of its own.
+case_the_health_server_follows_wall_json() {
+  local tmp hits
+  tmp="$(mktemp -d)"
+  copy_tree "$tmp"
+  sed -i 's|"health_port": 8421|"health_port": 9521|' "$tmp/wall.json"
+  bash build.sh --tree "$tmp" >/dev/null
+  hits="$(grep -n 'WALL_HEALTH_PORT = 9521' "$tmp/scripts/openskylight-health" || true)"
+  if python3 -m py_compile "$tmp/scripts/openskylight-health" 2>/dev/null; then
+    :
+  else
+    hits="$hits py_compile failed"
+  fi
+  rm -rf "$tmp"
+  if [ -n "$hits" ]; then
+    pass
+  else
+    fail 'a changed health_port did not reach the generated health server'
+  fi
+  if grep -q '8421' src/health-server.py; then
+    fail 'the health server source still re-declares the port as a literal'
+  else
+    pass
+  fi
 }
 
 # The launcher refuses a payload that is not an AppImage and restores the
