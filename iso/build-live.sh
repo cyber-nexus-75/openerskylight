@@ -86,9 +86,10 @@ cp -r "$HERE/live/." "$BUILD_DIR/"
 mkdir -p "$BUILD_DIR/includes/chroot/usr/local/bin"
 mkdir -p "$BUILD_DIR/includes/chroot/usr/local/sbin"
 
-for script in openskylight-health; do
-  [ -f "$TREE/scripts/$script" ] && cp "$TREE/scripts/$script" "$BUILD_DIR/includes/chroot/usr/local/bin/"
-done
+# The backup scripts were removed here (ADR-0011, enforced by the suite's
+# rejected-scripts case); the health server is the one remaining bin copy.
+# Unrolled rather than a single-item loop — shellcheck SC2066.
+[ -f "$TREE/scripts/openskylight-health" ] && cp "$TREE/scripts/openskylight-health" "$BUILD_DIR/includes/chroot/usr/local/bin/"
 [ -f "$TREE/scripts/openskylight-admin" ] && cp "$TREE/scripts/openskylight-admin" "$BUILD_DIR/includes/chroot/usr/local/sbin/"
 
 # Download the AppImage into the chroot.
