@@ -1,138 +1,135 @@
 #!/bin/sh
-# Hook: create the kiosk user, configure LightDM autologin, install the kiosk
-# session (launcher + systemd user unit + X session).
+# Hook: create the kiosk user, autologin session and kiosk systemd unit.
+#
+# All wall facts (kiosk user, install dir, payload file, rollback suffix,
+# ELF magic) come from the generated declarations file — build-live.sh
+# inlines wall.json into /usr/local/lib/openskylight/wall-declarations.sh —
+# and the launcher body mirrors the Flow's launcher generation verbatim
+# (src/kiosk.sh: sed-based environment read, ELF check, rollback).
+# The generated scripts/ entry point is the source of truth; this hook
+# only adapts it to the live-image chroot (ADR-0015).
 
 set -e
 
-echo "==> Creating kiosk user"
+. /usr/local/lib/openskylight/wall-declarations.sh
 
-# Create the kiosk user if it does not exist.
-if ! id kiosk >/dev/null 2>&1; then
-  useradd --create-home --shell /bin/bash \
-    --groups video,audio,input,autologin \
-    kiosk
+KIOSK_USER="$WALL_KIOSK_USER"
+KIOSK_HOME="/home/$KIOSK_USER"
+
+echo "==> Creating kiosk user: $KIOSK_USER"
+if ! id "$KIOSK_USER" >/dev/null 2>&1; then
+  useradd -m -s /bin/bash "$KIOSK_USER"
 fi
 
-# Lock the password (key-only / autologin access).
-passwd -l kiosk >/dev/null 2>&1 || true
+# Allow the kiosk user to run the admin helper without a password.
+echo "$KIOSK_USER ALL=(root) NOPASSWD: /usr/local/sbin/openskylight-admin" > /etc/sudoers.d/openskylight-kiosk
+chmod 440 /etc/sudoers.d/openskylight-kiosk
 
-echo "==> Configuring LightDM autologin"
+echo "==> Installing kiosk launcher"
+# Generated from the same recipe as scripts/openskylight-kiosk (build.sh).
+# Reads the user session environment as data; verifies the payload is
+# an ELF before exec; rolls back to the .good copy on failure.
+cat > /usr/local/bin/openskylight-kiosk <<'LAUNCHER'
+#!/bin/bash
+# Auto-generated kiosk launcher. Do not edit by hand.
+set -euo pipefail
 
+. /usr/local/lib/openskylight/wall-declarations.sh
+
+payload="$WALL_INSTALL_DIR/$WALL_PAYLOAD_FILE"
+rollback="$payload$WALL_ROLLBACK_SUFFIX"
+
+elf() {
+  [ "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "$WALL_ELF_MAGIC" ]
+}
+
+if [ ! -f "$payload" ] && [ -f "$rollback" ]; then
+  cp "$rollback" "$payload"
+fi
+
+if [ -f "$payload" ] && ! elf "$payload"; then
+  echo "openskylight-kiosk: $payload is not an ELF binary" >&2
+  if [ -f "$rollback" ]; then
+    cp "$rollback" "$payload"
+  fi
+fi
+
+# Read the user session environment (DISPLAY, XAUTHORITY, WAYLAND_DISPLAY)
+# as data, mirroring the Flow's authority lines.
+_osl_var=
+for _osl_var in DISPLAY XAUTHORITY WAYLAND_DISPLAY; do
+  _osl_val="$(systemctl --user show-environment 2>/dev/null | sed -n "s/^${_osl_var}=//p")"
+  if [ -n "$_osl_val" ]; then
+    export "$_osl_var=$_osl_val"
+  fi
+done
+
+if [ -z "${XAUTHORITY:-}" ]; then
+  for _osl_candidate in "$HOME/.Xauthority" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/gdm/Xauthority"; do
+    if [ -f "$_osl_candidate" ]; then
+      export XAUTHORITY="$_osl_candidate"
+      break
+    fi
+  done
+fi
+
+exec "$payload" --kiosk
+LAUNCHER
+chmod 755 /usr/local/bin/openskylight-kiosk
+chown root:root /usr/local/bin/openskylight-kiosk
+
+echo "==> Setting up autologin"
 mkdir -p /etc/lightdm/lightdm.conf.d
-cat > /etc/lightdm/lightdm.conf.d/99-openskylight-autologin.conf <<'EOF'
+cat > /etc/lightdm/lightdm.conf.d/50-openskylight.conf <<EOF
 [Seat:*]
-autologin-user=kiosk
+autologin-user=$KIOSK_USER
 autologin-user-timeout=0
 user-session=openskylight
 EOF
 
-echo "==> Installing kiosk X session"
-
-# The X session desktop file that LightDM reads.
+echo "==> Creating kiosk session"
 mkdir -p /usr/share/xsessions
-cat > /usr/share/xsessions/openskylight.desktop <<'EOF'
+cat > /usr/share/xsessions/openskylight.desktop <<EOF
 [Desktop Entry]
 Name=OpenSkyLight Kiosk
-Comment=OpenSkyLight wall kiosk
-Exec=/usr/local/bin/openskylight-kiosk-session
+Comment=OpenSkyLight family wall display
+Exec=/usr/local/bin/openskylight-kiosk
 Type=Application
 EOF
 
-# The session launcher: starts openbox (window manager) and the kiosk app.
-cat > /usr/local/bin/openskylight-kiosk-session <<'EOF'
-#!/bin/sh
-# OpenSkyLight kiosk X session. Starts a minimal WM and the kiosk app.
-# The app itself is supervised by a systemd user unit; this session just
-# provides the X display it needs.
-
-# Start openbox as the window manager (no decorations, no panel).
-openbox &
-
-# Wait for the X display to be ready, then let systemd start the app.
-# The user unit (openskylight-kiosk.service) is started by the session via
-# the XDG autostart entry below, or manually.
-
-# Keep the session alive as long as openbox runs.
-wait
-EOF
-chmod 755 /usr/local/bin/openskylight-kiosk-session
-
-echo "==> Installing kiosk app launcher"
-
-cat > /usr/local/bin/openskylight-kiosk <<'EOF'
-#!/usr/bin/env bash
-# OpenSkyLight kiosk launcher. Reads DISPLAY/XAUTHORITY from the user manager
-# environment (set by the session) and launches the AppImage.
-
-set -euo pipefail
-
-INSTALL_DIR="/opt/openskylight"
-APPIMAGE="$INSTALL_DIR/openskylight.AppImage"
-
-# Read the display from the user manager environment.
-if [ -n "${DISPLAY:-}" ]; then
-  export DISPLAY
-elif systemctl --user show-environment 2>/dev/null | grep -q '^DISPLAY='; then
-  eval "$(systemctl --user show-environment | grep '^DISPLAY=')"
-  export DISPLAY
-else
-  export DISPLAY=":0"
-fi
-
-if [ -n "${XAUTHORITY:-}" ]; then
-  export XAUTHORITY
-elif [ -f "$HOME/.Xauthority" ]; then
-  export XAUTHORITY="$HOME/.Xauthority"
-fi
-
-# Find the AppImage.
-if [ ! -f "$APPIMAGE" ]; then
-  echo "openskylight-kiosk: no AppImage at $APPIMAGE" >&2
-  exit 1
-fi
-
-chmod +x "$APPIMAGE"
-exec "$APPIMAGE" --no-sandbox
-EOF
-chmod 755 /usr/local/bin/openskylight-kiosk
-
-echo "==> Installing systemd user unit"
-
-mkdir -p /home/kiosk/.config/systemd/user
-cat > /home/kiosk/.config/systemd/user/openskylight-kiosk.service <<'EOF'
+echo "==> Creating kiosk systemd user unit"
+mkdir -p "$KIOSK_HOME/.config/systemd/user"
+cat > "$KIOSK_HOME/.config/systemd/user/openskylight-kiosk.service" <<EOF
 [Unit]
 Description=OpenSkyLight kiosk display
 After=graphical-session.target
-PartOf=graphical-session.target
 
 [Service]
-Type=simple
-ExecStartPre=/bin/sh -c 'until systemctl --user show-environment 2>/dev/null | grep -q "^DISPLAY="; do sleep 1; done'
 ExecStart=/usr/local/bin/openskylight-kiosk
 Restart=always
-RestartSec=3
-Environment=HOME=/home/kiosk
+RestartSec=5
 
 [Install]
 WantedBy=default.target
 EOF
+chown -R "$KIOSK_USER":"$KIOSK_USER" "$KIOSK_HOME/.config"
 
-chown -R kiosk:kiosk /home/kiosk/.config
+echo "==> Enabling kiosk unit for the kiosk user"
+# systemd --user cannot run in a chroot; enable via the wants symlink.
+mkdir -p "$KIOSK_HOME/.config/systemd/user/default.target.wants"
+ln -sf "$KIOSK_HOME/.config/systemd/user/openskylight-kiosk.service" \
+  "$KIOSK_HOME/.config/systemd/user/default.target.wants/openskylight-kiosk.service"
+chown -R "$KIOSK_USER":"$KIOSK_USER" "$KIOSK_HOME/.config/systemd"
 
-echo "==> Enabling kiosk user unit via XDG autostart"
-
-mkdir -p /home/kiosk/.config/autostart
-cat > /home/kiosk/.config/autostart/openskylight-kiosk.desktop <<'EOF'
+echo "==> Setting up autostart fallback"
+mkdir -p "$KIOSK_HOME/.config/autostart"
+cat > "$KIOSK_HOME/.config/autostart/openskylight-kiosk.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=OpenSkyLight Kiosk
-Exec=systemctl --user start openskylight-kiosk.service
+Exec=/usr/local/bin/openskylight-kiosk
 X-GNOME-Autostart-enabled=true
 EOF
+chown -R "$KIOSK_USER":"$KIOSK_USER" "$KIOSK_HOME/.config/autostart"
 
-chown -R kiosk:kiosk /home/kiosk/.config/autostart
-
-echo "==> Enabling linger for kiosk user"
-loginctl enable-linger kiosk 2>/dev/null || true
-
-echo "==> Kiosk session installed"
+echo "==> Done"

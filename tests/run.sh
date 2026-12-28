@@ -690,6 +690,122 @@ case_the_skylight_importer_is_generated_and_runs() {
   fi
 }
 
+# The boot patcher is the one mechanism for preseed boot args (ADR-0014): it
+# adds only the arguments a line is missing, keeps the ' ---' separator, and is
+# idempotent — the old sed patching duplicated args on re-runs.
+case_the_boot_patcher_adds_only_missing_args() {
+  local tmp out
+  tmp="$(mktemp -d)"
+  cp tests/fixtures/boot/grub.cfg tests/fixtures/boot/isolinux.cfg "$tmp/"
+  python3 iso/patch-boot-config.py "$tmp/grub.cfg" grub >/dev/null
+  python3 iso/patch-boot-config.py "$tmp/isolinux.cfg" isolinux >/dev/null
+  # a second run must change nothing
+  python3 iso/patch-boot-config.py "$tmp/grub.cfg" grub >/dev/null
+  python3 iso/patch-boot-config.py "$tmp/isolinux.cfg" isolinux >/dev/null
+  out=""
+  grep -qF 'vga=788 auto=true priority=critical file=/cdrom/preseed.cfg --- quiet' "$tmp/grub.cfg" \
+    || out="$out grub-line-not-patched;"
+  grep -qF 'initrd=/install.amd/initrd.gz auto=true priority=critical file=/cdrom/preseed.cfg --- quiet' "$tmp/isolinux.cfg" \
+    || out="$out isolinux-line-not-patched;"
+  # the already-patched line must not gain duplicate arguments
+  grep -qF 'file=/cdrom/preseed.cfg file=/cdrom/preseed.cfg' "$tmp/grub.cfg" \
+    && out="$out duplicate-args;"
+  grep -qF 'auto=true auto=true' "$tmp/grub.cfg" "$tmp/isolinux.cfg" \
+    && out="$out duplicate-auto;"
+  rm -rf "$tmp"
+  if [ -z "$out" ]; then
+    pass
+  else
+    fail "boot patcher misbehaved: $out"
+  fi
+}
+
+# One installer builder, one mechanism (ADR-0014): the ISO-filesystem preseed
+# with patch-boot-config.py, no initrd repack, no maintainer-absolute paths,
+# and the old -local duplicate gone.
+case_the_installer_builder_is_one_mechanism() {
+  local hits
+  hits="$(grep -n '/home/\|/tmp/osl' iso/build-installer.sh || true)"
+  [ -f iso/build-installer-local.sh ] && hits="$hits local-builder-still-exists;"
+  hits="$hits$(grep -n 'cpio' iso/build-installer.sh || true)"
+  bash iso/build-installer.sh -h >/dev/null 2>&1 || hits="$hits help-failed;"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "installer builder drifted: $hits"
+  fi
+}
+
+# The committed preseed carries a placeholder, never a password, and runs the
+# script baked onto the ISO filesystem — nothing is fetched from a repo main
+# branch at install time (ADR-0015). build-installer.sh substitutes a
+# per-build random root password and refuses to build if the placeholder
+# survives, so the committed file is safe to publish.
+case_the_installer_preseed_carries_no_secrets() {
+  local hits=""
+  grep -qF '__OSL_ROOT_PASSWORD__' iso/installer/preseed.cfg \
+    || hits="placeholder-missing;"
+  grep -qF 'password openskylight' iso/installer/preseed.cfg \
+    && hits="${hits}committed-password;"
+  grep -qF 'raw.githubusercontent.com' iso/installer/preseed.cfg \
+    && hits="${hits}fetches-from-main;"
+  grep -qF 'cyber-nexus-75' iso/installer/preseed.cfg \
+    && hits="${hits}repo-literal;"
+  grep -qF '/cdrom/setup-linux.sh' iso/installer/preseed.cfg \
+    || hits="${hits}baked-script-not-referenced;"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "preseed drifted: $hits"
+  fi
+}
+
+# wall.json is the one declaration point for wall facts (ADR-0015): no
+# hand-written file re-declares the app repo or the declared ports as
+# literals. Generated files (setup-linux.sh, setup-cachyos.sh, enable-ssh.sh,
+# scripts/) and docs may name them; hand-written code may not — the iso hooks
+# source the generated wall-declarations.sh instead.
+case_the_wall_facts_are_declared_once() {
+  local hits=""
+  hits="$(grep -rn 'cyber-nexus-75/OpenSkyLight' \
+    src/ build.sh \
+    iso/build-installer.sh iso/build-live.sh iso/installer/ iso/live/ \
+    2>/dev/null || true)"
+  hits="$hits$(grep -rn '8420\|8421' iso/installer/ iso/live/ 2>/dev/null || true)"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "a wall fact is re-declared as a literal: $hits"
+  fi
+}
+
+# The app_repo charset guard must accept hyphens — repo names are full of
+# them — while rejecting shell metacharacters. The pattern is pinned verbatim
+# because a hyphen placed before the closing bracket reads as the start of a
+# range (`.` to `/`), which bans `-` itself; the end-to-end build caught
+# exactly that (ADR-0015).
+case_the_app_repo_charset_guard_accepts_hyphens() {
+  local hits="" name
+  grep -qF '*[!A-Za-z0-9_./-]*' iso/build-installer.sh \
+    || hits="guard-pattern-drifted;"
+  for name in "cyber-nexus-75/OpenSkyLight" "my-fork/OpenSkyLight" "user/name-2"; do
+    case "$name" in
+      *[!A-Za-z0-9_./-]*) hits="$hits wrongly-rejected:$name;" ;;
+    esac
+  done
+  for name in "bad;name" "bad name" 'bad$(name)'; do
+    case "$name" in
+      *[!A-Za-z0-9_./-]*) : ;;
+      *) hits="$hits wrongly-accepted:$name;" ;;
+    esac
+  done
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "app_repo charset guard misbehaves: $hits"
+  fi
+}
+
 # The launcher refuses a payload that is not an AppImage and restores the
 # rollback copy, in the journal words openskylight-admin status tells the
 # operator to grep — the rollback both repos' comments described before any
@@ -719,10 +835,13 @@ case_payload_step_writes_the_rollback_copy() {
 
 # A side effect is an argv, never a string handed to eval, so nothing in the seam
 # can run code that a probe did not choose. The equality case above means src/ is
-# the whole surface.
+# the whole surface; the iso builders and chroot hooks are held to the same rule
+# (ADR-0015) — the 0200 launcher reads the session environment as data. The
+# generated top-level scripts derive from src/ and are covered through it.
 case_the_side_effect_seam_takes_argv() {
   local hits
-  hits="$(grep -rn 'eval' src/*.sh || true)"
+  hits="$(grep -rn 'eval' src/*.sh \
+    iso/build-installer.sh iso/build-live.sh iso/live/hooks/ || true)"
   if [ -z "$hits" ]; then
     pass
   else
