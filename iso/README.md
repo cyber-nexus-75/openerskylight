@@ -53,7 +53,6 @@ Boot the Surface from the USB. The kiosk starts automatically. SSH is on port 22
 - systemd user unit `openskylight-kiosk.service` with `Restart=always`
 - SSH server enabled (port 22)
 - UFW firewall open on 22, 8420 (companion app), 8421 (health)
-- `openskylight-backup` / `openskylight-restore` pre-installed
 - Secure Boot MOK package installed (enroll at first boot if Secure Boot is on)
 
 ### Secure Boot
@@ -114,25 +113,14 @@ Edit `installer/preseed.cfg` before building:
 
 ## Backup and restore
 
-Both ISOs ship with `openskylight-backup` and `openskylight-restore` pre-installed.
-See the main repo README and `scripts/enable-backup.sh` for setting up a backup
-server on your Proxmox host.
-
-Quick start on a running wall:
-
-```bash
-# One-time setup (run as root on the wall):
-curl -fsSL https://raw.githubusercontent.com/cyber-nexus-75/openerskylight/main/scripts/enable-backup.sh \
-  | sudo -E OSL_BACKUP_SERVER=backup@your-proxmox-backup-server bash
-
-# Authorize the printed SSH key on the backup server, then:
-sudo -u kiosk systemctl --user enable --now openskylight-backup.timer
-
-# Manual backup / restore:
-sudo -u kiosk openskylight-backup
-sudo -u kiosk openskylight-restore --list
-sudo -u kiosk openskylight-restore
-```
+Backup and restore go through the app itself: **Settings → Backup & restore**
+exports a versioned, secret-free JSON snapshot to a WebDAV folder (for example
+Nextcloud), named for the wall and pruned to the newest 30 per wall; a restore
+applies exactly what the export wrote. See `docs/multi-wall-sync.md` in the main
+repo for the multi-wall flow. No backup tooling is pre-installed on the wall —
+the raw-SQLite SSH scripts an earlier revision of this page documented were
+rejected (a raw dump carries the parental PIN and pairing tokens in plaintext;
+see ADR-0011 in the main repo) and are no longer shipped.
 
 ## File layout
 

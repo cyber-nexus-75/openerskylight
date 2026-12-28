@@ -31,13 +31,6 @@ chown kiosk:kiosk /opt/openskylight
 touch /opt/openskylight/openskylight.AppImage
 chown kiosk:kiosk /opt/openskylight/openskylight.AppImage
 
-echo "==> Installing backup scripts"
-for script in openskylight-backup openskylight-restore; do
-  if [ -f "/usr/local/bin/$script" ]; then
-    chmod 755 "/usr/local/bin/$script"
-  fi
-done
-
 echo "==> Installing admin helper"
 if [ -f /usr/local/sbin/openskylight-admin ]; then
   chmod 755 /usr/local/sbin/openskylight-admin

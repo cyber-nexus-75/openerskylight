@@ -76,3 +76,17 @@ backups), and a restore that never rotates `-wal`/`-shm` and keeps unbounded
   wall tag exactly (with the sanitized-tag collision limitation it
   records), and a restore that applies exactly the portable settings the
   export wrote.
+
+## Update — the deferral is enforced (2026-12-27)
+
+The removal deferred in Consequences has happened: the four scripts
+(`scripts/enable-backup.sh`, `scripts/openskylight-backup`,
+`scripts/openskylight-restore`, `scripts/openskylight-backup-server`) are
+deleted, `iso/build-live.sh` and the `0300-system` chroot hook no longer copy
+or chmod them, and `iso/README.md` now documents the app's WebDAV **Backup**
+(Settings → Backup & restore) instead of the rejected quick-start. The
+deferral condition — "removal is deferred until the ISO workstream updates
+its references" — is fulfilled, and `tests/run.sh` gains
+`case_the_rejected_backup_scripts_stay_deleted`: none of the four may exist,
+and no file outside `docs/` may name them, so the two documents cannot
+disagree silently again. This enforces the ADR; it does not reopen it.

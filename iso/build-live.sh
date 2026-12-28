@@ -86,7 +86,7 @@ cp -r "$HERE/live/." "$BUILD_DIR/"
 mkdir -p "$BUILD_DIR/includes/chroot/usr/local/bin"
 mkdir -p "$BUILD_DIR/includes/chroot/usr/local/sbin"
 
-for script in openskylight-backup openskylight-restore openskylight-health; do
+for script in openskylight-health; do
   [ -f "$TREE/scripts/$script" ] && cp "$TREE/scripts/$script" "$BUILD_DIR/includes/chroot/usr/local/bin/"
 done
 [ -f "$TREE/scripts/openskylight-admin" ] && cp "$TREE/scripts/openskylight-admin" "$BUILD_DIR/includes/chroot/usr/local/sbin/"

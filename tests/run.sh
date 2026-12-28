@@ -686,6 +686,30 @@ case_a_release_file_is_read_not_sourced() {
   fi
 }
 
+# ADR-0011 rejected the raw-SQLite backup scripts (a raw dump carries the
+# parental PIN and pairing tokens in plaintext); their removal was deferred
+# only until the ISO workstream stopped referencing them, which this pass did.
+# The deferral now has an owner: none of the four may exist, and no shipped or
+# user-facing file may name them — only the historical record in docs/ may.
+# `openskylight-backup` alone also matches the app's backup *filename* pattern
+# (openskylight-backup-<wall>-<ts>.json), so it is matched as a command word.
+case_the_rejected_backup_scripts_stay_deleted() {
+  local f hits
+  for f in scripts/enable-backup.sh scripts/openskylight-backup scripts/openskylight-restore scripts/openskylight-backup-server; do
+    if [ -e "$f" ]; then
+      fail "rejected backup script still exists: $f"
+      return
+    fi
+  done
+  hits="$(grep -rn 'openskylight-restore\|openskylight-backup-server\|enable-backup\.sh' iso src scripts README.md 2>/dev/null || true)"
+  hits="$hits$(grep -rnE 'openskylight-backup([^-a-zA-Z0-9_]|$)' iso src scripts README.md 2>/dev/null || true)"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "a rejected backup script is referenced outside docs/: $hits"
+  fi
+}
+
 # Every look at the host crosses the machine seam, so a Probe cannot grow a
 # private one. The adapters themselves may ask the machine as often as their
 # questions need — what is forbidden is a hit outside an adapter's body. A line
