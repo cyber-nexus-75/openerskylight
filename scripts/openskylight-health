@@ -1,14 +1,31 @@
 #!/usr/bin/env python3
+# Generated from src/health-server.py and wall.json by build.sh. Edit those files, not this one.
+WALL_INSTALL_DIR = '/opt/openskylight'
+WALL_PAYLOAD_FILE = 'openskylight.AppImage'
+WALL_UNIT = 'openskylight-kiosk.service'
+WALL_LAUNCHER = '/usr/local/bin/openskylight-kiosk'
+WALL_KIOSK_USER = 'kiosk'
+WALL_APP_REPO = 'cyber-nexus-75/OpenSkyLight'
+WALL_COMPANION_PORT = 8420
+WALL_HEALTH_PORT = 8421
+WALL_ELF_MAGIC = '7f454c46'
+WALL_ROLLBACK_SUFFIX = '.good'
+WALL_SWAP_STAGING_SUFFIX = '.new'
+WALL_INTEGRATIONS_FILE = '/etc/openskylight/integrations.env'
+WALL_DB_PATH = '~/.config/openskylight/openskylight.db'
+
 # The wall's own health endpoint: a read-only status page for the machine that
-# monitors the monitor.
+# monitors the monitor. Generated into scripts/openskylight-health by build.sh,
+# which inlines wall.json's facts as WALL_* constants ahead of this file —
+# edit this file and wall.json, not the generated artifact.
 #
-# The app answers /api/health on 8420 only while it runs, and only when the
-# companion web app is enabled in its settings — so a wall that is off, or
-# whose display is crash-looping, answers nothing at all, which is exactly when
-# a monitor needs an answer. This server stays up independently: it runs as the
-# kiosk user in its own user unit, started at boot through linger, so it does
-# not depend on the display session, and it answers on port 8421 with the
-# wall's own facts.
+# The app answers /api/health on the companion port only while it runs, and
+# only when the companion web app is enabled in its settings — so a wall that
+# is off, or whose display is crash-looping, answers nothing at all, which is
+# exactly when a monitor needs an answer. This server stays up independently:
+# it runs as the kiosk user in its own user unit, started at boot through
+# linger, so it does not depend on the display session, and it answers on the
+# declared health port with the wall's own facts.
 #
 #   GET /health   JSON facts plus a status code a monitor can alert on:
 #                 200 only when the display unit is active and its process is
@@ -16,9 +33,9 @@
 #   GET /         one line pointing at /health
 #
 # Read-only, no authentication, no secrets: the same LAN threat model as the
-# companion port 8420 (see SECURITY.md). It runs as `kiosk`, not root — the
-# worst a compromise of this server yields is the kiosk account, and it reads
-# nothing the kiosk account could not read anyway.
+# companion port (see SECURITY.md). It runs as `kiosk`, not root — the worst a
+# compromise of this server yields is the kiosk account, and it reads nothing
+# the kiosk account could not read anyway.
 #
 # Every probe is failure-tolerant: a fact that cannot be read is reported as
 # "unknown" rather than taking the endpoint down with it. A wall in browser
@@ -26,13 +43,16 @@
 # "present": false and is not a failure — the display unit and its process are
 # the signal in both modes.
 #
-# Configuration, all optional, by environment:
+# Configuration, all optional, by environment; every default is a wall.json
+# declaration (WALL_*), inlined by build.sh so the server cannot drift from
+# the wall's declared layout:
 #   OSL_HEALTH_BIND     address to bind (default 0.0.0.0)
-#   OSL_HEALTH_PORT     port (default 8421)
-#   OSL_HEALTH_UNIT     display unit to watch (default openskylight-kiosk.service)
-#   OSL_HEALTH_PAYLOAD  AppImage to describe (default /opt/openskylight/openskylight.AppImage)
+#   OSL_HEALTH_PORT     port (default WALL_HEALTH_PORT)
+#   OSL_HEALTH_UNIT     display unit to watch (default WALL_UNIT)
+#   OSL_HEALTH_PAYLOAD  AppImage to describe (default WALL_INSTALL_DIR/WALL_PAYLOAD_FILE)
 #   OSL_HEALTH_APP_URL  the app's own health URL, reported as a fact
-#                       (default http://127.0.0.1:8420/api/health; empty disables)
+#                       (default http://127.0.0.1:WALL_COMPANION_PORT/api/health;
+#                       empty disables)
 
 import hashlib
 import json
@@ -42,13 +62,18 @@ import subprocess
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# The WALL_* names are defined by the generated header build.sh inlines from
+# wall.json; running this source file directly (without the header) is not
+# supported — the published artifact is scripts/openskylight-health.
 BIND = os.environ.get("OSL_HEALTH_BIND", "0.0.0.0")
-PORT = int(os.environ.get("OSL_HEALTH_PORT", "8421"))
-UNIT = os.environ.get("OSL_HEALTH_UNIT", "openskylight-kiosk.service")
-PAYLOAD = os.environ.get("OSL_HEALTH_PAYLOAD", "/opt/openskylight/openskylight.AppImage")
-APP_URL = os.environ.get("OSL_HEALTH_APP_URL", "http://127.0.0.1:8420/api/health")
+PORT = int(os.environ.get("OSL_HEALTH_PORT", str(WALL_HEALTH_PORT)))
+UNIT = os.environ.get("OSL_HEALTH_UNIT", WALL_UNIT)
+PAYLOAD = os.environ.get("OSL_HEALTH_PAYLOAD", WALL_INSTALL_DIR + "/" + WALL_PAYLOAD_FILE)
+APP_URL = os.environ.get(
+    "OSL_HEALTH_APP_URL", "http://127.0.0.1:%d/api/health" % WALL_COMPANION_PORT
+)
 
-ELF_MAGIC = b"\x7fELF"
+ELF_MAGIC = bytes.fromhex(WALL_ELF_MAGIC)
 UNKNOWN = "unknown"
 
 

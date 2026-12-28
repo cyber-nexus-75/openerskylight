@@ -566,6 +566,10 @@ case_the_published_scripts_are_current() {
   done
   cmp -s "$PUBLISHED/scripts/openskylight-admin" scripts/openskylight-admin \
     || stale="$stale scripts/openskylight-admin"
+  cmp -s "$PUBLISHED/scripts/openskylight-health" scripts/openskylight-health \
+    || stale="$stale scripts/openskylight-health"
+  cmp -s "$PUBLISHED/scripts/openskylight-import-skylight" scripts/openskylight-import-skylight \
+    || stale="$stale scripts/openskylight-import-skylight"
   if [ -z "$stale" ]; then
     pass
   else
@@ -633,6 +637,59 @@ case_wall_json_drives_the_build() {
     'the payload path did not follow the declaration'
 }
 
+# The health server is generated now (ADR-0012), so its facts follow wall.json
+# the way every published script's do: change the declaration and the artifact
+# moves, and the source carries no literal of its own.
+case_the_health_server_follows_wall_json() {
+  local tmp hits
+  tmp="$(mktemp -d)"
+  copy_tree "$tmp"
+  sed -i 's|"health_port": 8421|"health_port": 9521|' "$tmp/wall.json"
+  bash build.sh --tree "$tmp" >/dev/null
+  hits="$(grep -n 'WALL_HEALTH_PORT = 9521' "$tmp/scripts/openskylight-health" || true)"
+  if python3 -m py_compile "$tmp/scripts/openskylight-health" 2>/dev/null; then
+    :
+  else
+    hits="$hits py_compile failed"
+  fi
+  rm -rf "$tmp"
+  if [ -n "$hits" ]; then
+    pass
+  else
+    fail 'a changed health_port did not reach the generated health server'
+  fi
+  if grep -q '8421' src/health-server.py; then
+    fail 'the health server source still re-declares the port as a literal'
+  else
+    pass
+  fi
+}
+
+# The Skylight importer is generated now (ADR-0013): its database path follows
+# wall.json, the artifact parses, and a dry run over a fixture dump plans the
+# rows the mapping promises — without touching a real database (--db points at
+# a tmp path; connect() opens the file even in a dry run).
+case_the_skylight_importer_is_generated_and_runs() {
+  local tmp out
+  tmp="$(mktemp -d)"
+  copy_tree "$tmp"
+  sed -i 's|"db_path": "~/.config/openskylight/openskylight.db"|"db_path": "/srv/wall/openskylight.db"|' "$tmp/wall.json"
+  bash build.sh --tree "$tmp" >/dev/null
+  out="$(grep -n "WALL_DB_PATH = '/srv/wall/openskylight.db'" "$tmp/scripts/openskylight-import-skylight" || true)"
+  if python3 -m py_compile "$tmp/scripts/openskylight-import-skylight" 2>/dev/null; then
+    :
+  else
+    out="$out py_compile failed"
+  fi
+  out="$out$(python3 "$tmp/scripts/openskylight-import-skylight" --dump tests/fixtures/skylight-dump.json --db "$tmp/x.db" --dry-run 2>&1 | grep -c 'people: 1 rows' || true)"
+  rm -rf "$tmp"
+  if printf '%s' "$out" | grep -q 'WALL_DB_PATH' && printf '%s' "$out" | grep -q '1$'; then
+    pass
+  else
+    fail "the generated importer did not follow wall.json or plan the fixture row: $out"
+  fi
+}
+
 # The launcher refuses a payload that is not an AppImage and restores the
 # rollback copy, in the journal words openskylight-admin status tells the
 # operator to grep — the rollback both repos' comments described before any
@@ -683,6 +740,30 @@ case_a_release_file_is_read_not_sourced() {
     pass
   else
     fail "a release file is sourced: $hits"
+  fi
+}
+
+# ADR-0011 rejected the raw-SQLite backup scripts (a raw dump carries the
+# parental PIN and pairing tokens in plaintext); their removal was deferred
+# only until the ISO workstream stopped referencing them, which this pass did.
+# The deferral now has an owner: none of the four may exist, and no shipped or
+# user-facing file may name them — only the historical record in docs/ may.
+# `openskylight-backup` alone also matches the app's backup *filename* pattern
+# (openskylight-backup-<wall>-<ts>.json), so it is matched as a command word.
+case_the_rejected_backup_scripts_stay_deleted() {
+  local f hits
+  for f in scripts/enable-backup.sh scripts/openskylight-backup scripts/openskylight-restore scripts/openskylight-backup-server; do
+    if [ -e "$f" ]; then
+      fail "rejected backup script still exists: $f"
+      return
+    fi
+  done
+  hits="$(grep -rn 'openskylight-restore\|openskylight-backup-server\|enable-backup\.sh' iso src scripts README.md 2>/dev/null || true)"
+  hits="$hits$(grep -rnE 'openskylight-backup([^-a-zA-Z0-9_]|$)' iso src scripts README.md 2>/dev/null || true)"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "a rejected backup script is referenced outside docs/: $hits"
   fi
 }
 

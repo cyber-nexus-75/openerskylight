@@ -1,0 +1,29 @@
+#!/bin/sh
+# live-build auto/config — pulled in by `lb config` at the start of a build.
+# Sets every lb_config option for the OpenSkyLight live kiosk image.
+#
+# Target: Debian 13 (trixie), amd64, BIOS + UEFI boot, linux-surface kernel
+# installed via chroot hook (the kernel comes from the linux-surface apt repo,
+# not the Debian archive, so it cannot be a binary package list entry).
+
+set -e
+
+lb config \
+  --distribution trixie \
+  --architectures amd64 \
+  --archive-areas "main contrib non-free non-free-firmware" \
+  --binary-images iso-hybrid \
+  --bootloaders grub-efi grub-pc \
+  --bootappend-live "boot=live components username=kiosk" \
+  --chroot-filesystem squashfs \
+  --debian-installer false \
+  --debootstrap-options "--include=ca-certificates,curl,gnupg" \
+  --image-name openskylight-live \
+  --iso-volume "OSL LIVE" \
+  --linux-packages "linux-image-amd64 linux-headers-amd64" \
+  --memtest none \
+  --parent-archive-areas "main contrib non-free non-free-firmware" \
+  --parent-debian-installer-distribution trixie \
+  --security true \
+  --source false \
+  --updates true

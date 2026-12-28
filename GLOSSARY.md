@@ -115,6 +115,14 @@ install time and kept in step by the admin helper, so a wall has something to
 restore before any admin install happens.
 _Avoid_: Backup, fallback image, previous version
 
+**Backup**:
+The versioned, secret-free JSON file the app itself exports for moving family
+data between walls: the domain tables plus the portable settings, never
+credentials, the parental PIN, or pairing tokens. Named for the wall that
+produced it and kept on the wall's WebDAV folder; a **Rollback copy** is not
+a **Backup**, and a raw database file is not one either.
+_Avoid_: Dump, raw database copy, archive
+
 **Wall declarations**:
 `wall.json`, the one home for the facts of the wall's layout: install directory,
 payload file, unit name, launcher path, kiosk user, app repo, ports, the ELF
@@ -165,7 +173,9 @@ _Avoid_: root shell, backdoor, remote access
 **Health endpoint**:
 The wall's own read-only status server (`scripts/openskylight-health`, installed
 by `scripts/enable-health.sh`, generated from `src/health.sh` under `health_main`
-with `src/flow-seam.sh`), answering on the declared health port independently of
+with `src/flow-seam.sh`; the server itself is generated from `src/health-server.py`
+with wall.json's facts inlined as `WALL_*` constants, so its port, unit, payload
+path and ELF magic cannot drift from the declarations), answering on the declared health port independently of
 the app: it runs as the kiosk user in a user unit kept up at boot through linger,
 so a wall whose display is down still answers — and says so. A monitor alerts on
 the status code alone (200 only when the display unit is active and its process

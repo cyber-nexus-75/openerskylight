@@ -1,4 +1,5 @@
 plan	exec	curl	-fsSL	--max-time	30	-o	/usr/local/sbin/openskylight-health.new	https://raw.githubusercontent.com/cyber-nexus-75/openerskylight/main/scripts/openskylight-health
+plan	exec	python3	-m	py_compile	/usr/local/sbin/openskylight-health.new
 plan	exec	chown	root:	/usr/local/sbin/openskylight-health.new
 plan	exec	chmod	755	/usr/local/sbin/openskylight-health.new
 plan	exec	mv	-f	/usr/local/sbin/openskylight-health.new	/usr/local/sbin/openskylight-health

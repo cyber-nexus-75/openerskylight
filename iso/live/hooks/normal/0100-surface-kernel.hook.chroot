@@ -1,0 +1,33 @@
+#!/bin/sh
+# Hook: add the linux-surface apt repository and install the Surface kernel.
+# Runs inside the live-build chroot. The kernel becomes the default at boot
+# because it has a higher version than the stock Debian kernel.
+
+set -e
+
+echo "==> Adding linux-surface repository"
+
+apt-get update -qq
+apt-get install -y --no-install-recommends curl gnupg ca-certificates
+
+mkdir -p /etc/apt/keyrings
+chmod 755 /etc/apt/keyrings
+
+curl -fsSL https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc \
+  | gpg --dearmor --yes -o /etc/apt/keyrings/linux-surface.gpg
+chmod 644 /etc/apt/keyrings/linux-surface.gpg
+
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/linux-surface.gpg] https://pkg.surfacelinux.com/debian release main" \
+  > /etc/apt/sources.list.d/linux-surface.list
+
+apt-get update -qq
+
+echo "==> Installing linux-surface kernel"
+apt-get install -y --no-install-recommends \
+  linux-image-surface \
+  linux-headers-surface \
+  libwacom-surface \
+  iptsd \
+  linux-surface-secureboot-mok
+
+echo "==> Surface kernel installed"

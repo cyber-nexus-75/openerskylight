@@ -96,3 +96,7 @@ systemd's, not a URL's percent-encoding.
 - GLOSSARY's **Published script** no longer says "the one file a Port ships
   as": a one-run script is a Published script too, while the generated admin
   helper remains a separate root tool.
+- [ADR-0011](0011-multi-wall-backup-reuses-the-app-json-module.md) resolved
+  the open backup prediction by rejection rather than migration: no second
+  consumer arrived, so `kiosk_user` and `ensure_linger` stay in
+  `src/health.sh`, and the `uid` Machine question was never added.

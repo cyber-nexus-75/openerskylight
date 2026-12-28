@@ -1,0 +1,11 @@
+{
+  "categories": {
+    "data": [
+      {
+        "id": "cat-1",
+        "type": "categories",
+        "attributes": { "label": "Dad", "color": "#E5484D" }
+      }
+    ]
+  }
+}

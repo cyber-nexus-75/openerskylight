@@ -94,6 +94,19 @@ for key, value in decls.items():
 PY
 }
 
+# The same declarations as Python constants, for the one shipped artifact that
+# is not bash: the health server. %r emits a valid Python literal for both the
+# string and integer facts wall.json carries.
+wall_declarations_py() {
+  python3 - "$tree/wall.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    decls = json.load(f)
+for key, value in decls.items():
+    print("%s = %r" % ("WALL_" + key.upper(), value))
+PY
+}
+
 # emit <name> <entry-point> <module>… — the modules in order, then the entry
 # point last, so sourcing the published script defines every module without
 # running anything: that is how the suite drives the flow. The bring-up scripts
@@ -151,11 +164,32 @@ emit_helper() {
   chmod 755 "$out/scripts/openskylight-admin"
 }
 
+# emit_python <name> <source> — a shipped Python artifact: wall.json's facts
+# inlined ahead of the source as WALL_* constants, so the artifact never
+# re-declares a fact the wall owns. Used for the health server (its port, unit,
+# payload path and ELF magic used to be literals that drifted from wall.json)
+# and the Skylight importer (its database path). The raw URLs they are fetched
+# from do not change.
+emit_python() {
+  local name="$1" source="$2"
+  mkdir -p "$out/$(dirname "$name")"
+  {
+    printf '#!/usr/bin/env python3\n'
+    printf '# Generated from %s and wall.json by build.sh. Edit those files, not this one.\n' "$source"
+    wall_declarations_py
+    printf '\n'
+    tail -n +2 "$tree/$source"
+  } > "$out/$name"
+  chmod 755 "$out/$name"
+}
+
 emit setup-linux.sh main "$tree/src/adapter-debian.sh" "$tree/src/flow-seam.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
 emit setup-cachyos.sh main "$tree/src/adapter-arch.sh" "$tree/src/flow-seam.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
 emit enable-ssh.sh reachability_main "$tree/src/flow-seam.sh" "$tree/src/reachability.sh"
 emit scripts/enable-health.sh health_main "$tree/src/flow-seam.sh" "$tree/src/health.sh"
 emit scripts/enable-admin.sh admin_main "$tree/src/flow-seam.sh" "$tree/src/admin.sh"
 emit_helper
+emit_python scripts/openskylight-health src/health-server.py
+emit_python scripts/openskylight-import-skylight src/openskylight-import-skylight.py
 
 printf 'Regenerated the published scripts in %s\n' "$out"
