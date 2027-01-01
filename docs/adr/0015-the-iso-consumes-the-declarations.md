@@ -67,3 +67,15 @@ against the declared magic, rollback to the `.good` copy, `exec "$payload"
   package unconditionally where the Flow gates on the secure_boot Fact —
   flagged in the architecture review, out of this ADR's scope.
 - Suite: 535 passed, 0 failed.
+
+## Addendum (ADR-0016)
+
+The Consequence above claiming "the 0200 launcher mirrors the Flow verbatim"
+was found to be false — the hand-copied hook had drifted (rollback by `cp`
+over the live file, no DISPLAY wait, a LightDM key LightDM ignores, a health
+endpoint that never ran, no `.good` copy) — and undetectable by the grep
+guards. ADR-0016 supersedes it: the live image's content is now generated
+from the Flow's content emitters by `iso/generate-live.sh`, and the
+hand-copied hooks are deleted. The declarations half of this ADR (hooks
+reading `wall-declarations.sh`, the installer baking, no committed secrets)
+stands unchanged.

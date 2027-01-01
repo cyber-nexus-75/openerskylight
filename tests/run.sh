@@ -6,6 +6,10 @@
 #   bash tests/run.sh            # every case
 #   bash tests/run.sh fuse       # only cases whose name contains "fuse"
 #
+# Adding or renaming a case updates the discovery pin in
+# case_the_case_discovery_is_pinned — the suite fails until you do, so a case
+# cannot silently stop running.
+#
 # The subject is the Published scripts, built from src/ once per run, so an edit
 # to src/ reaches every case whether or not anybody remembered to run build.sh.
 # Nothing here needs root, a Surface, or a network: the machine comes from a
