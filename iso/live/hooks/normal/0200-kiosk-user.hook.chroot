@@ -21,9 +21,11 @@ if ! id "$KIOSK_USER" >/dev/null 2>&1; then
   useradd -m -s /bin/bash "$KIOSK_USER"
 fi
 
-# Allow the kiosk user to run the admin helper without a password.
-echo "$KIOSK_USER ALL=(root) NOPASSWD: /usr/local/sbin/openskylight-admin" > /etc/sudoers.d/openskylight-kiosk
-chmod 440 /etc/sudoers.d/openskylight-kiosk
+# No sudoers grant here. The kiosk account is never a grant target
+# (SECURITY.md: physical access = full session access), and a human
+# authorizes their own account after install via scripts/enable-admin.sh.
+# The suite's no-kiosk-sudo guard fails if any hand-written file under
+# iso/ writes a sudoers rule at all.
 
 echo "==> Installing kiosk launcher"
 # Generated from the same recipe as scripts/openskylight-kiosk (build.sh).

@@ -779,6 +779,25 @@ case_the_wall_facts_are_declared_once() {
   fi
 }
 
+# The kiosk account is never a sudo grant target (SECURITY.md: autologin
+# means physical access = full session access; GLOSSARY Admin). Every
+# seam-crossing script refuses it in preflight; this case keeps the ISO
+# workstream inside the same posture: no hand-written file under iso/
+# writes a sudoers rule at all (a human authorizes their own account after
+# install via enable-admin.sh), and no hand-written file anywhere writes a
+# NOPASSWD rule naming the kiosk account.
+case_no_handwritten_file_grants_the_kiosk_account_sudo() {
+  local hits=""
+  hits="$(grep -rnE 'sudoers\.d|/etc/sudoers' iso/ 2>/dev/null || true)"
+  hits="$hits$(grep -rniE 'NOPASSWD.*kiosk|kiosk.*NOPASSWD' \
+    src/ build.sh iso/ 2>/dev/null || true)"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "a hand-written file grants the kiosk account sudo: $hits"
+  fi
+}
+
 # The app_repo charset guard must accept hyphens — repo names are full of
 # them — while rejecting shell metacharacters. The pattern is pinned verbatim
 # because a hyphen placed before the closing bracket reads as the start of a
