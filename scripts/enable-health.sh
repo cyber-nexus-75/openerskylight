@@ -269,13 +269,12 @@ run_records_of() {
 # whose argv contains that word: the alternative branch is then planned, which
 # is the only way a test can reach it.
 run() {
-  local policy=fatal
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
+  local policy n
+  n=0
+  policy="$(take_policy "$@")" || n=$?
+  if [ "$n" -gt 0 ]; then
+    shift "$n"
+  fi
   if [ "${1:-}" = "--" ]; then
     shift
   fi
@@ -329,14 +328,13 @@ plan_fails() {
 # branch at the seven writes would re-derive the dry-run case, the content indent
 # and the failure policy at each of them.
 step_write() {
-  local verb="$1" policy=fatal dest rc=0
+  local verb="$1" dest rc=0 policy n
   shift
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
+  n=0
+  policy="$(take_policy "$@")" || n=$?
+  if [ "$n" -gt 0 ]; then
+    shift "$n"
+  fi
   dest="${1:-}"
   [ -n "$dest" ] || die "a write step needs a destination path"
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -448,6 +446,26 @@ parse_one_run_args() {
   done
 }
 
+# take_policy — read a leading policy word off a step's arguments. Prints the
+# policy (fatal, warn or fallback; fatal when the first word is not a policy
+# word) and returns the number of arguments consumed (0 or 1) as the status —
+# the same convention as parse_common_flags, so the count travels without a
+# subshell losing anything. One writer for the policy vocabulary: run,
+# step_write, machine_install and install_packages each parsed the leading
+# word by hand before this.
+take_policy() {
+  case "${1:-}" in
+    fatal|warn|fallback)
+      printf '%s' "$1"
+      return 1
+      ;;
+    *)
+      printf 'fatal'
+      return 0
+      ;;
+  esac
+}
+
 # ── The sign-off every seam-crossing script shares ───────────────────────
 # The sign-off is a report, so it derives from the run's own record stream:
 # what the run did, what failed and what it declined. A failure carries the
@@ -540,13 +558,12 @@ firewall_open() {
 # The caller owns which package provides what it needs — that name genuinely
 # differs per manager (openssh vs openssh-server) and is not a seam concern.
 machine_install() {
-  local policy=fatal pm
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
+  local policy n pm
+  n=0
+  policy="$(take_policy "$@")" || n=$?
+  if [ "$n" -gt 0 ]; then
+    shift "$n"
+  fi
   pm="$(machine package-manager)"
   case "$pm" in
     pacman)

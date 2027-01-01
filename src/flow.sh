@@ -451,13 +451,12 @@ require_adapter_contract() {
 # adapter's declaration and the policy is this side's, so a port cannot decide
 # what happens when an install fails.
 install_packages() {
-  local policy=fatal
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
+  local policy n
+  n=0
+  policy="$(take_policy "$@")" || n=$?
+  if [ "$n" -gt 0 ]; then
+    shift "$n"
+  fi
   run "$policy" "${ADAPTER_INSTALL_COMMAND[@]}" "$@"
 }
 

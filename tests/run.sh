@@ -1257,6 +1257,52 @@ case_the_machine_is_read_through_one_seam() {
   fi
 }
 
+# machine_real and machine_fixture are two hand-synced case statements; a
+# question added to one and not the other used to fail only when a Probe
+# asked it — after the run that needed it. This case compares the two
+# question sets directly, so the parity is proved, not assumed.
+case_the_machine_adapters_answer_the_same_questions() {
+  local real fixture
+  real="$(awk '/^machine_real\(\) \{/,/^\}/' src/flow-seam.sh \
+    | grep -oE '^ {4}[a-z-]+\)' | tr -d ' )' | sort)"
+  fixture="$(awk '/^machine_fixture\(\) \{/,/^\}/' src/machine-fixture.sh \
+    | grep -oE '^ {4}[a-z-]+\)' | tr -d ' )' | sort)"
+  if [ -n "$real" ] && [ "$real" = "$fixture" ]; then
+    pass
+  else
+    fail "the machine adapters answer different questions — real: [$real] fixture: [$fixture]"
+  fi
+}
+
+# The policy vocabulary (fatal|warn|fallback) has one writer — take_policy in
+# the seam. run, step_write, machine_install and install_packages each parsed
+# the leading policy word by hand before it; a divergence between the copies
+# would mean two different meanings for the same word.
+case_the_policy_word_has_one_writer() {
+  local seam flow
+  seam="$(grep -c 'fatal|warn|fallback' src/flow-seam.sh)"
+  flow="$(grep -c 'fatal|warn|fallback' src/flow.sh)"
+  if [ "$seam" -eq 1 ] && [ "$flow" -eq 0 ]; then
+    pass
+  else
+    fail "the policy word is parsed outside take_policy: flow-seam.sh=$seam flow.sh=$flow"
+  fi
+}
+
+# A case whose name typo breaks the ^case_ prefix is defined but never
+# discovered — it silently stops running. The discovered count is pinned:
+# adding or renaming a case fails here until the pin is updated, so no case
+# can quietly leave the suite.
+case_the_case_discovery_is_pinned() {
+  local discovered pin=111
+  discovered="$(compgen -A function | grep -c '^case_')"
+  if [ "$discovered" -eq "$pin" ]; then
+    pass
+  else
+    fail "case discovery found $discovered cases but the pin says $pin — update the pin, or fix the case name that stopped matching ^case_"
+  fi
+}
+
 # The plan and the run's own memory are the same list, for every invocation the
 # suite makes: both Ports, the payload mode that resolves a release, and a run
 # that declines two steps. A record that a subshell swallowed shows up here as a
