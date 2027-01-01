@@ -826,8 +826,8 @@ reachability_summary() {
     log "via hub:   ssh -p 2222 $TARGET_USER@127.0.0.1   (run on the hub)"
   fi
   log "useful once you are in:"
-  log "  systemctl --user status openskylight-kiosk.service"
-  log "  journalctl --user -u openskylight-kiosk.service -n 80 --no-pager"
+  log "  systemctl --user status $WALL_UNIT"
+  log "  journalctl --user -u $WALL_UNIT -n 80 --no-pager"
 }
 
 reachability_main() {

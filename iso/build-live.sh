@@ -101,26 +101,25 @@ mkdir -p "$BUILD_DIR/includes/chroot/usr/local/sbin"
 
 # The wall's declarations as a sourced file, so the chroot hooks read facts
 # (ports, user, paths, ELF magic) instead of re-declaring them as literals
-# (ADR-0015). Same emission format as build.sh's wall_declarations.
+# (ADR-0015). Emitted by build.sh's one declarations emitter
+# (--emit-declarations), so the emission format — quoting, escaping — has one
+# home instead of a copy inlined here.
 mkdir -p "$BUILD_DIR/includes/chroot/usr/local/lib/openskylight"
-python3 - "$TREE/wall.json" > "$BUILD_DIR/includes/chroot/usr/local/lib/openskylight/wall-declarations.sh" <<'PY'
-import json, sys
-with open(sys.argv[1]) as f:
-    decls = json.load(f)
-print("# Generated from wall.json by build-live.sh. Do not edit.")
-for key, value in decls.items():
-    name = "WALL_" + key.upper()
-    if isinstance(value, str):
-        print("%s='%s'" % (name, value.replace("'", "'\\''")))
-    else:
-        print("%s=%s" % (name, value))
-PY
+{
+  printf '# Generated from wall.json by build.sh --emit-declarations. Do not edit.\n'
+  bash "$TREE/build.sh" --emit-declarations bash
+} > "$BUILD_DIR/includes/chroot/usr/local/lib/openskylight/wall-declarations.sh"
+
+# The same declarations answer the builder's own questions: where the payload
+# lands in the chroot comes from wall.json, not from a literal re-declared
+# here.
+. "$BUILD_DIR/includes/chroot/usr/local/lib/openskylight/wall-declarations.sh"
 
 # Download the AppImage into the chroot.
 printf 'build-live.sh: downloading AppImage...\n'
-mkdir -p "$BUILD_DIR/includes/chroot/opt/openskylight"
-curl -fsSL "$APPIMAGE_URL" -o "$BUILD_DIR/includes/chroot/opt/openskylight/openskylight.AppImage"
-chmod 755 "$BUILD_DIR/includes/chroot/opt/openskylight/openskylight.AppImage"
+mkdir -p "$BUILD_DIR/includes/chroot$WALL_INSTALL_DIR"
+curl -fsSL "$APPIMAGE_URL" -o "$BUILD_DIR/includes/chroot$WALL_INSTALL_DIR/$WALL_PAYLOAD_FILE"
+chmod 755 "$BUILD_DIR/includes/chroot$WALL_INSTALL_DIR/$WALL_PAYLOAD_FILE"
 
 # ── Build ───────────────────────────────────────────────────────────────
 

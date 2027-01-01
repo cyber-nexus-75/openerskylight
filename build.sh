@@ -5,6 +5,10 @@
 #   ./build.sh --out <dir>        # write there instead, leaving the tree alone
 #   ./build.sh --tree <dir>       # build another tree (a copy, mutated by a test)
 #   ./build.sh --fixtures         # also emit the fixture machine adapter
+#   ./build.sh --emit-declarations <bash|py>
+#                                 # print wall.json's facts in one format and
+#                                 # exit — the mode iso/build-live.sh uses for
+#                                 # the chroot's wall-declarations.sh
 #
 # The tree defaults to the one holding this script, so a maintainer and CI both
 # run it with no arguments. --out is how the suite builds the tree without
@@ -29,6 +33,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 tree=""
 out=""
 fixtures=0
+emit_format=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -43,6 +48,14 @@ while [ "$#" -gt 0 ]; do
     --fixtures)
       fixtures=1
       shift
+      ;;
+    --emit-declarations)
+      [ $# -ge 2 ] && [ -n "$2" ] || {
+        printf 'build.sh: --emit-declarations needs bash or py\n' >&2
+        exit 2
+      }
+      emit_format="$2"
+      shift 2
       ;;
     -h|--help)
       printf 'usage: build.sh [--tree <dir>] [--out <dir>] [--fixtures]\n'
@@ -78,34 +91,36 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 tree="$(cd "$tree" && pwd)"
 
-# The declarations block every published script carries: wall.json's facts as
-# WALL_* variables, emitted once here so no module re-declares them.
-wall_declarations() {
-  python3 - "$tree/wall.json" <<'PY'
+# emit_declarations <bash|py> — the ONE emitter for wall.json's facts, so the
+# emission format (quoting, escaping) has one home instead of one per consumer.
+# bash: WALL_*='value' lines, sourced by the published scripts and the ISO
+# chroot's wall-declarations.sh. py: WALL_* = <python literal> lines, inlined
+# ahead of the shipped Python artifacts. %r emits a valid Python literal for
+# both the string and integer facts wall.json carries.
+emit_declarations() {
+  python3 - "$tree/wall.json" "$1" <<'PY'
 import json, sys
 with open(sys.argv[1]) as f:
     decls = json.load(f)
+fmt = sys.argv[2]
 for key, value in decls.items():
     name = "WALL_" + key.upper()
-    if isinstance(value, str):
+    if fmt == "py":
+        print("%s = %r" % (name, value))
+    elif isinstance(value, str):
         print("%s='%s'" % (name, value.replace("'", "'\\''")))
     else:
         print("%s=%s" % (name, value))
 PY
 }
 
-# The same declarations as Python constants, for the one shipped artifact that
-# is not bash: the health server. %r emits a valid Python literal for both the
-# string and integer facts wall.json carries.
-wall_declarations_py() {
-  python3 - "$tree/wall.json" <<'PY'
-import json, sys
-with open(sys.argv[1]) as f:
-    decls = json.load(f)
-for key, value in decls.items():
-    print("%s = %r" % ("WALL_" + key.upper(), value))
-PY
-}
+# The declarations block every published script carries: wall.json's facts as
+# WALL_* variables, emitted once here so no module re-declares them.
+wall_declarations() { emit_declarations bash; }
+
+# The same declarations as Python constants, for the shipped artifacts that
+# are not bash: the health server and the Skylight importer.
+wall_declarations_py() { emit_declarations py; }
 
 # emit <name> <entry-point> <module>… — the modules in order, then the entry
 # point last, so sourcing the published script defines every module without
@@ -186,6 +201,22 @@ emit_python() {
   } > "$out/$name"
   chmod 755 "$out/$name"
 }
+
+# --emit-declarations <bash|py>: print the facts in one format and exit. This
+# is the mode iso/build-live.sh uses for the chroot's wall-declarations.sh,
+# so the emission format is not inlined a second time outside build.sh.
+if [ -n "$emit_format" ]; then
+  case "$emit_format" in
+    bash|py)
+      emit_declarations "$emit_format"
+      exit 0
+      ;;
+    *)
+      printf 'build.sh: --emit-declarations takes bash or py, not %s\n' "$emit_format" >&2
+      exit 2
+      ;;
+  esac
+fi
 
 emit setup-linux.sh main "$tree/src/adapter-debian.sh" "$tree/src/flow-seam.sh" "$tree/src/release-asset.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
 emit setup-cachyos.sh main "$tree/src/adapter-arch.sh" "$tree/src/flow-seam.sh" "$tree/src/release-asset.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"

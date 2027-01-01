@@ -973,6 +973,35 @@ case_the_installer_refuses_a_stale_bring_up_script() {
   rm -rf "$tmp"
 }
 
+# The declarations emission format has one home: build.sh's emit_declarations.
+# --emit-declarations prints exactly the block the published scripts and the
+# Python artifacts carry (byte-identical, both formats), and no consumer
+# inlines a copy of the format — iso/build-live.sh calls the mode for the
+# chroot's wall-declarations.sh instead of heredoc-ing its own python emitter,
+# which is how the format drifted before (ADR-0015's declarations, one writer).
+case_the_declarations_emitter_is_one_mechanism() {
+  local tmp hits=""
+  tmp="$(mktemp -d)"
+  bash build.sh --emit-declarations bash > "$tmp/emitted-bash.txt"
+  grep -E '^WALL_' "$PUBLISHED/setup-linux.sh" > "$tmp/carried-bash.txt"
+  cmp -s "$tmp/emitted-bash.txt" "$tmp/carried-bash.txt" \
+    || hits="bash-emitter-differs-from-carried-block;"
+  bash build.sh --emit-declarations py > "$tmp/emitted-py.txt"
+  grep -E '^WALL_' "$PUBLISHED/scripts/openskylight-health" > "$tmp/carried-py.txt"
+  cmp -s "$tmp/emitted-py.txt" "$tmp/carried-py.txt" \
+    || hits="py-emitter-differs-from-carried-block;"
+  grep -q 'emit-declarations' iso/build-live.sh \
+    || hits="live-builder-not-using-the-emitter;"
+  grep -q 'decls = json.load' iso/build-live.sh \
+    && hits="${hits}live-builder-inlines-its-own-emitter;"
+  rm -rf "$tmp"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "the declarations emitter drifted: $hits"
+  fi
+}
+
 # wall.json is the one declaration point for wall facts (ADR-0015): no
 # hand-written file re-declares the app repo or the declared ports as
 # literals. Generated files (setup-linux.sh, setup-cachyos.sh, enable-ssh.sh,
