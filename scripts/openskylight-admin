@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generated from src/openskylight-admin.sh and wall.json by build.sh. Edit those files, not this one.
+# Generated from src/release-asset.sh, src/openskylight-admin.sh and wall.json by build.sh. Edit those files, not this one.
 WALL_INSTALL_DIR='/opt/openskylight'
 WALL_PAYLOAD_FILE='openskylight.AppImage'
 WALL_UNIT='openskylight-kiosk.service'
@@ -13,6 +13,27 @@ WALL_ROLLBACK_SUFFIX='.good'
 WALL_SWAP_STAGING_SUFFIX='.new'
 WALL_INTEGRATIONS_FILE='/etc/openskylight/integrations.env'
 WALL_DB_PATH='~/.config/openskylight/openskylight.db'
+
+# latest_appimage_url — one writer for a security-relevant parse.
+#
+# Read a GitHub "releases/latest" body on stdin and print the
+# browser_download_url of its first .AppImage asset — https only, or
+# nothing. The URL is later fetched and, on a wall, installed and executed
+# as root, so the scheme policy is part of the answer: plain http is
+# refused everywhere.
+#
+# The Flow, the admin helper and the live-ISO builder each answered this
+# question with their own regex and their own scheme acceptance — the helper
+# accepted http, the builder matched on the asset name — and real bugs hid
+# in the differences. They now share this module: build.sh inlines it into
+# the Port scripts and the admin helper, and iso/build-live.sh sources it.
+# It is a pure parse, not a Flow-seam procedure: it asks the Machine
+# nothing, so the helper stays a non-consumer of the seam (GLOSSARY Admin).
+latest_appimage_url() {
+  grep -oE '"browser_download_url":[[:space:]]*"https:[^"]+\.AppImage"' \
+    | head -n 1 \
+    | sed -E 's/.*"(https:[^"]+)"$/\1/'
+}
 
 # The six things that need root on the wall, and nothing else.
 #
@@ -162,10 +183,8 @@ cmd_install_latest() {
   local api url tmp
   api=$(curl -fsSL --max-time 25 "https://api.github.com/repos/$REPO/releases/latest") ||
     die 'could not reach the GitHub API for the newest release'
-  url=$(printf '%s' "$api" |
-    grep -o '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*\.AppImage"' |
-    head -1 | sed 's/.*"\(http[^"]*\)"$/\1/')
-  [ -n "$url" ] || die 'the newest release has no AppImage asset'
+  url=$(printf '%s' "$api" | latest_appimage_url || true)
+  [ -n "$url" ] || die 'the newest release has no AppImage asset over https'
   note "asset:    $(basename "$url")"
   # older runs used a trap on a local, so they left their directory behind
   rm -rf /var/tmp/openskylight-download.*

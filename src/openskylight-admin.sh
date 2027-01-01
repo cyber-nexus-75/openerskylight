@@ -147,10 +147,8 @@ cmd_install_latest() {
   local api url tmp
   api=$(curl -fsSL --max-time 25 "https://api.github.com/repos/$REPO/releases/latest") ||
     die 'could not reach the GitHub API for the newest release'
-  url=$(printf '%s' "$api" |
-    grep -o '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*\.AppImage"' |
-    head -1 | sed 's/.*"\(http[^"]*\)"$/\1/')
-  [ -n "$url" ] || die 'the newest release has no AppImage asset'
+  url=$(printf '%s' "$api" | latest_appimage_url || true)
+  [ -n "$url" ] || die 'the newest release has no AppImage asset over https'
   note "asset:    $(basename "$url")"
   # older runs used a trap on a local, so they left their directory behind
   rm -rf /var/tmp/openskylight-download.*

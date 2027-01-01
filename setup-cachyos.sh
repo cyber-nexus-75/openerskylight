@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generated from src/adapter-arch.sh, src/flow-seam.sh, src/flow.sh, src/kiosk.sh and wall.json by build.sh. Edit those files, not this one.
+# Generated from src/adapter-arch.sh, src/flow-seam.sh, src/release-asset.sh, src/flow.sh, src/kiosk.sh and wall.json by build.sh. Edit those files, not this one.
 WALL_INSTALL_DIR='/opt/openskylight'
 WALL_PAYLOAD_FILE='openskylight.AppImage'
 WALL_UNIT='openskylight-kiosk.service'
@@ -730,6 +730,27 @@ install_sudoers() {
     die "sudoers syntax check failed — no grant was written"
   fi
   install_staged "$staging" "$dest" 440 root
+}
+
+# latest_appimage_url — one writer for a security-relevant parse.
+#
+# Read a GitHub "releases/latest" body on stdin and print the
+# browser_download_url of its first .AppImage asset — https only, or
+# nothing. The URL is later fetched and, on a wall, installed and executed
+# as root, so the scheme policy is part of the answer: plain http is
+# refused everywhere.
+#
+# The Flow, the admin helper and the live-ISO builder each answered this
+# question with their own regex and their own scheme acceptance — the helper
+# accepted http, the builder matched on the asset name — and real bugs hid
+# in the differences. They now share this module: build.sh inlines it into
+# the Port scripts and the admin helper, and iso/build-live.sh sources it.
+# It is a pure parse, not a Flow-seam procedure: it asks the Machine
+# nothing, so the helper stays a non-consumer of the seam (GLOSSARY Admin).
+latest_appimage_url() {
+  grep -oE '"browser_download_url":[[:space:]]*"https:[^"]+\.AppImage"' \
+    | head -n 1 \
+    | sed -E 's/.*"(https:[^"]+)"$/\1/'
 }
 
 #
@@ -1594,10 +1615,9 @@ probe_payload() {
   repo="${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}"
   log "Checking $GITHUB_API/repos/$repo/releases/latest for a .AppImage asset"
   body="$(machine fetch "$GITHUB_API/repos/$repo/releases/latest")"
-  url="$(printf '%s\n' "$body" \
-    | grep -oE '"browser_download_url":\s*"[^"]+\.AppImage"' \
-    | head -n1 \
-    | sed -E 's/.*"(https:[^"]+)"$/\1/')" || true
+  # One resolver shared with the admin helper and the live builder
+  # (src/release-asset.sh): https only, first .AppImage asset.
+  url="$(printf '%s\n' "$body" | latest_appimage_url)" || true
   if [ -n "$url" ]; then
     record_fact payload ready
     record_fact payload_url "$url"

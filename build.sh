@@ -150,13 +150,17 @@ emit() {
 
 # The admin helper is published the same way: its source lives in src/ and the
 # declarations are inlined ahead of it, so the helper never re-declares a fact
-# the Flow owns. The raw URL it is fetched from does not change.
+# the Flow owns. It also inlines src/release-asset.sh — the one AppImage-URL
+# resolver the Flow, the helper and the live builder share — ahead of its own
+# module. The raw URL it is fetched from does not change.
 emit_helper() {
   mkdir -p "$out/scripts"
   {
     printf '#!/usr/bin/env bash\n'
-    printf '# Generated from src/openskylight-admin.sh and wall.json by build.sh. Edit those files, not this one.\n'
+    printf '# Generated from src/release-asset.sh, src/openskylight-admin.sh and wall.json by build.sh. Edit those files, not this one.\n'
     wall_declarations
+    printf '\n'
+    tail -n +2 "$tree/src/release-asset.sh"
     printf '\n'
     tail -n +2 "$tree/src/openskylight-admin.sh"
   } > "$out/scripts/openskylight-admin"
@@ -183,8 +187,8 @@ emit_python() {
   chmod 755 "$out/$name"
 }
 
-emit setup-linux.sh main "$tree/src/adapter-debian.sh" "$tree/src/flow-seam.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
-emit setup-cachyos.sh main "$tree/src/adapter-arch.sh" "$tree/src/flow-seam.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
+emit setup-linux.sh main "$tree/src/adapter-debian.sh" "$tree/src/flow-seam.sh" "$tree/src/release-asset.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
+emit setup-cachyos.sh main "$tree/src/adapter-arch.sh" "$tree/src/flow-seam.sh" "$tree/src/release-asset.sh" "$tree/src/flow.sh" "$tree/src/kiosk.sh"
 emit enable-ssh.sh reachability_main "$tree/src/flow-seam.sh" "$tree/src/reachability.sh"
 emit scripts/enable-health.sh health_main "$tree/src/flow-seam.sh" "$tree/src/health.sh"
 emit scripts/enable-admin.sh admin_main "$tree/src/flow-seam.sh" "$tree/src/admin.sh"

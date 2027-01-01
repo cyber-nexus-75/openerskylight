@@ -861,10 +861,9 @@ probe_payload() {
   repo="${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}"
   log "Checking $GITHUB_API/repos/$repo/releases/latest for a .AppImage asset"
   body="$(machine fetch "$GITHUB_API/repos/$repo/releases/latest")"
-  url="$(printf '%s\n' "$body" \
-    | grep -oE '"browser_download_url":\s*"[^"]+\.AppImage"' \
-    | head -n1 \
-    | sed -E 's/.*"(https:[^"]+)"$/\1/')" || true
+  # One resolver shared with the admin helper and the live builder
+  # (src/release-asset.sh): https only, first .AppImage asset.
+  url="$(printf '%s\n' "$body" | latest_appimage_url)" || true
   if [ -n "$url" ]; then
     record_fact payload ready
     record_fact payload_url "$url"

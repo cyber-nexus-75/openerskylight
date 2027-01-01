@@ -69,10 +69,12 @@ command -v python3 >/dev/null 2>&1 || {
 
 if [ -z "$APPIMAGE_URL" ]; then
   printf 'build-live.sh: resolving latest AppImage from %s\n' "$APPIMAGE_REPO"
+  # One resolver shared with the Flow and the admin helper
+  # (src/release-asset.sh): https only, first .AppImage asset.
+  . "$TREE/src/release-asset.sh"
   APPIMAGE_URL="$(curl -fsSL "https://api.github.com/repos/$APPIMAGE_REPO/releases/latest" \
-    | jq -r '.assets[] | select(.name | endswith(".AppImage")) | .browser_download_url' \
-    | head -1)"
-  [ -n "$APPIMAGE_URL" ] && [ "$APPIMAGE_URL" != "null" ] || {
+    | latest_appimage_url)" || APPIMAGE_URL=""
+  [ -n "$APPIMAGE_URL" ] || {
     printf 'build-live.sh: no AppImage found in %s releases\n' "$APPIMAGE_REPO" >&2
     exit 1
   }

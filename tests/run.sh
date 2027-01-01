@@ -1482,6 +1482,53 @@ case_a_release_that_cannot_update_itself_says_so() {
   assert_lacks "cannot update itself" 'an explicit asset URL was judged as a release'
 }
 
+# One writer for a security-relevant parse: the AppImage asset URL is fetched
+# and, on a wall, installed and executed as root. The Flow, the admin helper
+# and the live builder each answered "what is the newest AppImage URL" with
+# their own regex and scheme acceptance — the helper accepted plain http, the
+# builder matched on the asset name — and real bugs hid in the differences.
+# src/release-asset.sh is now inlined into every consumer; this case drives
+# the generated artifact's copy of the resolver and proves no consumer keeps
+# a parse of its own.
+case_the_appimage_url_resolver_is_one_writer() {
+  local root rc out hits=""
+  root="$(mktemp -d)"
+  cp -a "$MACHINE_BASE"/. "$root"/
+  rc=0
+  out="$(env MACHINE_ROOT="$root" bash -c '
+    source "$1" || exit 1
+    resolve() { printf "%s" "$1" | latest_appimage_url || true; }
+    body="{\"assets\":[{\"name\":\"latest-linux.yml\",\"browser_download_url\":\"https://example.com/latest-linux.yml\"},{\"name\":\"OpenSkyLight-1.0.0.AppImage\",\"browser_download_url\":\"https://example.com/OpenSkyLight-1.0.0.AppImage\"}]}"
+    [ "$(resolve "$body")" = "https://example.com/OpenSkyLight-1.0.0.AppImage" ] || echo "FAIL https-asset"
+    body="{\"assets\":[{\"name\":\"OpenSkyLight-1.0.0.AppImage\",\"browser_download_url\":\"http://example.com/OpenSkyLight-1.0.0.AppImage\"}]}"
+    [ -z "$(resolve "$body")" ] || echo "FAIL http-refused"
+    body="{\"assets\":[{\"name\":\"latest-linux.yml\",\"browser_download_url\":\"https://example.com/latest-linux.yml\"}]}"
+    [ -z "$(resolve "$body")" ] || echo "FAIL no-asset"
+  ' _ "$PUBLISHED_FIXTURES/setup-linux.sh" 2>&1)" || rc=$?
+  rm -rf "$root"
+  if [ "$rc" -ne 0 ] || [ -n "$out" ]; then
+    hits="resolver-behavior(rc=$rc):$out;"
+  fi
+  local f
+  for f in "$PUBLISHED/setup-linux.sh" "$PUBLISHED/setup-cachyos.sh" "$PUBLISHED/scripts/openskylight-admin"; do
+    grep -q 'latest_appimage_url() {' "$f" \
+      || hits="${hits}missing-resolver-in-$(basename "$f");"
+  done
+  hits="$hits$(grep -ln 'browser_download_url' \
+    src/flow.sh src/openskylight-admin.sh iso/build-live.sh 2>/dev/null || true)"
+  grep -q 'latest_appimage_url' src/flow.sh \
+    || hits="${hits}flow-keeps-its-own-parse;"
+  grep -q 'latest_appimage_url' src/openskylight-admin.sh \
+    || hits="${hits}helper-keeps-its-own-parse;"
+  grep -q 'release-asset.sh' iso/build-live.sh \
+    || hits="${hits}live-builder-keeps-its-own-parse;"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "the AppImage URL resolver drifted: $hits"
+  fi
+}
+
 case_incomplete_adapter() {
   local tmp
   tmp="$(mktemp -d)"
