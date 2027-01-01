@@ -665,6 +665,183 @@ case_the_health_server_follows_wall_json() {
   fi
 }
 
+# verdict()'s comment promises every branch is testable without a machine;
+# these cases keep that promise against the generated artifact (ADR-0012's
+# completion): the pure decision table, probe_display with a stubbed _run,
+# and gather()'s wiring of the two.
+case_the_health_server_decisions_are_behavioral() {
+  local tmp rc
+  tmp="$(mktemp -d)"
+  cat > "$tmp/driver.py" <<'PY'
+import importlib.machinery, importlib.util, os, sys
+
+path = sys.argv[1]
+os.environ["OSL_HEALTH_APP_URL"] = ""
+loader = importlib.machinery.SourceFileLoader("healthsvr", path)
+spec = importlib.util.spec_from_loader("healthsvr", loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+
+fails = []
+
+def check(name, got, want):
+    if got != want:
+        fails.append("%s: got %r want %r" % (name, got, want))
+
+check("active+alive", m.verdict({"unit": "active", "pid_alive": True}), ("ok", 200))
+check("active+dead", m.verdict({"unit": "active", "pid_alive": False}), ("degraded", 503))
+check("activating", m.verdict({"unit": "activating"}), ("degraded", 503))
+check("deactivating", m.verdict({"unit": "deactivating"}), ("degraded", 503))
+check("inactive", m.verdict({"unit": "inactive"}), ("down", 503))
+check("failed", m.verdict({"unit": "failed"}), ("down", 503))
+check("other-state", m.verdict({"unit": "weird"}), ("unknown", 503))
+check("missing-unit", m.verdict({}), ("unknown", 503))
+
+def fake_run(argv, timeout=5):
+    if "is-active" in argv:
+        return "active"
+    if "NRestarts" in argv:
+        return "3"
+    if "MainPID" in argv:
+        return str(os.getpid())
+    return None
+
+m._run = fake_run
+d = m.probe_display()
+check("unit", d["unit"], "active")
+check("restarts", d["restarts"], 3)
+check("pid-alive-self", d["pid_alive"], True)
+
+def fake_run_dead(argv, timeout=5):
+    if "is-active" in argv:
+        return "active"
+    if "MainPID" in argv:
+        return "0"
+    return None
+
+m._run = fake_run_dead
+d = m.probe_display()
+check("pid-zero", d["pid"], 0)
+check("pid-zero-not-alive", d["pid_alive"], False)
+
+m._run = lambda argv, timeout=5: None
+d = m.probe_display()
+check("no-answer-unit", d["unit"], "unknown")
+check("no-answer-pid", d["pid"], None)
+
+m._run = fake_run
+m.probe_wall = lambda: {"host": "fixture"}
+m.probe_payload = lambda: {"present": False}
+code, facts = m.gather()
+check("gather-code", code, 200)
+check("gather-status", facts["status"], "ok")
+
+if fails:
+    print("FAIL " + "; ".join(fails))
+    sys.exit(1)
+print("OK")
+PY
+  rc=0
+  out="$(python3 "$tmp/driver.py" "$PUBLISHED/scripts/openskylight-health" 2>&1)" || rc=$?
+  rm -rf "$tmp"
+  if [ "$rc" -eq 0 ] && has "$out" "OK"; then
+    pass
+  else
+    fail "the health server's decision logic regressed: $out"
+  fi
+}
+
+# The generated server, run as a real process on an ephemeral port: the
+# monitor's alerting contract end to end — / answers, /health answers 503
+# with explanatory JSON while no display is up, unknown paths 404, POST 405,
+# and an absent payload (browser mode) reports present:false, not a failure.
+case_the_health_server_answers_on_a_live_port() {
+  local tmp rc
+  tmp="$(mktemp -d)"
+  cat > "$tmp/driver.py" <<'PY'
+import json, os, socket, subprocess, sys, time
+import urllib.error, urllib.request
+
+path = sys.argv[1]
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+port = s.getsockname()[1]
+s.close()
+
+env = dict(os.environ)
+env.update({
+    "OSL_HEALTH_BIND": "127.0.0.1",
+    "OSL_HEALTH_PORT": str(port),
+    "OSL_HEALTH_APP_URL": "",
+    "OSL_HEALTH_UNIT": "osl-suite-nonexistent.service",
+    "OSL_HEALTH_PAYLOAD": "/nonexistent/payload.AppImage",
+})
+proc = subprocess.Popen([sys.executable, path], env=env,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+fails = []
+try:
+    base = "http://127.0.0.1:%d" % port
+    up = False
+    for _ in range(50):
+        try:
+            urllib.request.urlopen(base + "/", timeout=1)
+            up = True
+            break
+        except Exception:
+            time.sleep(0.1)
+    if not up:
+        fails.append("server did not come up")
+    else:
+        def get(p):
+            try:
+                r = urllib.request.urlopen(base + p, timeout=3)
+                return r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                return e.code, e.read().decode()
+
+        code, _ = get("/")
+        if code != 200:
+            fails.append("GET / -> %d" % code)
+        code, body = get("/health")
+        if code != 503:
+            fails.append("GET /health -> %d, want 503 with no display up" % code)
+        try:
+            facts = json.loads(body)
+            if facts.get("status") == "ok":
+                fails.append("status ok with no display up")
+            if facts.get("payload", {}).get("present") is not False:
+                fails.append("absent payload must report present:false")
+        except ValueError:
+            fails.append("health body is not JSON")
+        code, _ = get("/nope")
+        if code != 404:
+            fails.append("GET /nope -> %d" % code)
+        req = urllib.request.Request(base + "/health", data=b"{}", method="POST")
+        try:
+            urllib.request.urlopen(req, timeout=3)
+            fails.append("POST was accepted")
+        except urllib.error.HTTPError as e:
+            if e.code != 405:
+                fails.append("POST -> %d" % e.code)
+finally:
+    proc.terminate()
+    proc.wait()
+
+if fails:
+    print("FAIL " + "; ".join(fails))
+    sys.exit(1)
+print("OK")
+PY
+  rc=0
+  out="$(python3 "$tmp/driver.py" "$PUBLISHED/scripts/openskylight-health" 2>&1)" || rc=$?
+  rm -rf "$tmp"
+  if [ "$rc" -eq 0 ] && has "$out" "OK"; then
+    pass
+  else
+    fail "the health server's live endpoint regressed: $out"
+  fi
+}
+
 # The Skylight importer is generated now (ADR-0013): its database path follows
 # wall.json, the artifact parses, and a dry run over a fixture dump plans the
 # rows the mapping promises — without touching a real database (--db points at
