@@ -29,6 +29,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 # downloads is executed, not only diffed ([ADR-0008](docs/adr/0008-the-suite-tests-two-builds.md)).
 PUBLISHED=""
 PUBLISHED_FIXTURES=""
+# The artifact registry build.sh declares (--list), cached once per run: the
+# suite derives the freshness case and entry_of from it instead of
+# re-declaring the list of what the repo ships.
+ARTIFACT_LIST=""
 
 cleanup_published() {
   [ -z "$PUBLISHED" ] || rm -rf "$PUBLISHED"
@@ -46,6 +50,7 @@ build_the_subject() {
   fi
   # Exported, so a case that runs `bash -c 'source ...'` can name the same file.
   export PUBLISHED PUBLISHED_FIXTURES
+  ARTIFACT_LIST="$(bash build.sh --list)"
 }
 
 # Every invocation whose whole plan is pinned, one line each — name, port, args.
@@ -126,13 +131,18 @@ capture_admin() {
 
 # The entry point a Published script runs when executed: the Flow's main, or a
 # one-run script's own (Reachability, Health endpoint, Admin).
+# The entry point of a published script, looked up in build.sh's registry
+# (--list) rather than re-declared here. Names the registry does not carry
+# default to main, as the Flow's ports do.
 entry_of() {
-  case "$1" in
-    enable-ssh.sh) printf 'reachability_main' ;;
-    scripts/enable-health.sh) printf 'health_main' ;;
-    scripts/enable-admin.sh) printf 'admin_main' ;;
-    *) printf 'main' ;;
-  esac
+  local name kind entry modules
+  while IFS='|' read -r name kind entry modules; do
+    if [ "$name" = "$1" ]; then
+      printf '%s' "$entry"
+      return
+    fi
+  done <<< "$ARTIFACT_LIST"
+  printf 'main'
 }
 
 # Run a port in the same shell as the case, so the run's record stream can be
@@ -560,16 +570,12 @@ record_plans() {
 # The committed Published scripts are the ones a device downloads, so a stale one
 # is a defect: the same build the cases just ran produced these bytes.
 case_the_published_scripts_are_current() {
-  local name stale=""
-  for name in setup-linux.sh setup-cachyos.sh enable-ssh.sh scripts/enable-health.sh scripts/enable-admin.sh; do
+  local name kind entry modules stale=""
+  # The list of what to compare comes from build.sh's registry (--list), not
+  # from a hand-copied name list here: a new artifact is compared by default.
+  while IFS='|' read -r name kind entry modules; do
     cmp -s "$PUBLISHED/$name" "$name" || stale="$stale $name"
-  done
-  cmp -s "$PUBLISHED/scripts/openskylight-admin" scripts/openskylight-admin \
-    || stale="$stale scripts/openskylight-admin"
-  cmp -s "$PUBLISHED/scripts/openskylight-health" scripts/openskylight-health \
-    || stale="$stale scripts/openskylight-health"
-  cmp -s "$PUBLISHED/scripts/openskylight-import-skylight" scripts/openskylight-import-skylight \
-    || stale="$stale scripts/openskylight-import-skylight"
+  done <<< "$ARTIFACT_LIST"
   if [ -z "$stale" ]; then
     pass
   else
@@ -1227,16 +1233,23 @@ case_the_rejected_backup_scripts_stay_deleted() {
 case_the_machine_is_read_through_one_seam() {
   # The seam governs the bring-up's modules — the flow, the kiosk session, the
   # port adapters and the one-run installers, the modules build.sh publishes into
-  # the Published scripts. The admin helper is published from src/ too, but it is
-  # a root tool that answers the host directly by design, not a seam consumer.
-  # The adapters themselves may ask the machine as often as their
-  # questions need — what is forbidden is a hit outside an adapter's body.
-  local bad
+  # the Published scripts. The scan covers every bash module under src/ — a new
+  # module is scanned by default, not invisible until someone remembers to add
+  # it to a list (release-asset.sh once was). The one exclusion is the admin
+  # helper's own module: a root tool that answers the host directly by design,
+  # not a seam consumer (GLOSSARY Admin). The adapters themselves may ask the
+  # machine as often as their questions need — what is forbidden is a hit
+  # outside an adapter's body.
+  local bad f
+  local files=()
+  while IFS= read -r f; do
+    files+=("$f")
+  done < <(find src -name '*.sh' ! -name 'openskylight-admin.sh' | sort)
   bad="$(awk '
     /^machine_[a-z-]+\(\) \{/ { inseam = 1; next }
     /^}/ { inseam = 0; next }
     (/command -v / || /df -Pm /) && !/printf/ && !inseam { print FILENAME ":" FNR ": " $0 }
-  ' src/flow-seam.sh src/flow.sh src/kiosk.sh src/adapter-*.sh src/reachability.sh src/health.sh src/admin.sh src/machine-fixture.sh)"
+  ' "${files[@]}")"
   if [ -z "$bad" ]; then
     pass
   else
