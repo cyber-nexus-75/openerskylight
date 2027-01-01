@@ -69,10 +69,12 @@ command -v python3 >/dev/null 2>&1 || {
 
 if [ -z "$APPIMAGE_URL" ]; then
   printf 'build-live.sh: resolving latest AppImage from %s\n' "$APPIMAGE_REPO"
+  # One resolver shared with the Flow and the admin helper
+  # (src/release-asset.sh): https only, first .AppImage asset.
+  . "$TREE/src/release-asset.sh"
   APPIMAGE_URL="$(curl -fsSL "https://api.github.com/repos/$APPIMAGE_REPO/releases/latest" \
-    | jq -r '.assets[] | select(.name | endswith(".AppImage")) | .browser_download_url' \
-    | head -1)"
-  [ -n "$APPIMAGE_URL" ] && [ "$APPIMAGE_URL" != "null" ] || {
+    | latest_appimage_url)" || APPIMAGE_URL=""
+  [ -n "$APPIMAGE_URL" ] || {
     printf 'build-live.sh: no AppImage found in %s releases\n' "$APPIMAGE_REPO" >&2
     exit 1
   }
@@ -87,38 +89,47 @@ rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 cp -r "$HERE/live/." "$BUILD_DIR/"
 
-# Copy scripts into the chroot includes.
-mkdir -p "$BUILD_DIR/includes/chroot/usr/local/bin"
-mkdir -p "$BUILD_DIR/includes/chroot/usr/local/sbin"
+# A fresh build at the point of use — the same contract build-installer.sh
+# verifies — because the generator sources these scripts: a stale committed
+# script can never bake stale content into the image.
+FRESH_OUT="$(mktemp -d)"
+trap 'rm -rf "$FRESH_OUT"' EXIT
+bash "$TREE/build.sh" --out "$FRESH_OUT" >/dev/null
 
-# The backup scripts were removed here (ADR-0011, enforced by the suite's
-# rejected-scripts case); the health server is the one remaining bin copy.
-# Unrolled rather than a single-item loop — shellcheck SC2066.
-[ -f "$TREE/scripts/openskylight-health" ] && cp "$TREE/scripts/openskylight-health" "$BUILD_DIR/includes/chroot/usr/local/bin/"
-[ -f "$TREE/scripts/openskylight-admin" ] && cp "$TREE/scripts/openskylight-admin" "$BUILD_DIR/includes/chroot/usr/local/sbin/"
+# The image's kiosk content and chroot hooks, emitted from the Flow's own
+# content emitters (ADR-0016): the launcher, the kiosk and health units, the
+# autostart and session entries, the LightDM conf, the two root tools, and
+# three thin hooks. The committed hand-copied hooks are gone — this is their
+# only writer.
+bash "$HERE/generate-live.sh" "$FRESH_OUT" "$BUILD_DIR/includes/chroot" "$BUILD_DIR/hooks/normal"
 
 # The wall's declarations as a sourced file, so the chroot hooks read facts
 # (ports, user, paths, ELF magic) instead of re-declaring them as literals
-# (ADR-0015). Same emission format as build.sh's wall_declarations.
+# (ADR-0015). Emitted by build.sh's one declarations emitter
+# (--emit-declarations), so the emission format — quoting, escaping — has one
+# home instead of a copy inlined here.
 mkdir -p "$BUILD_DIR/includes/chroot/usr/local/lib/openskylight"
-python3 - "$TREE/wall.json" > "$BUILD_DIR/includes/chroot/usr/local/lib/openskylight/wall-declarations.sh" <<'PY'
-import json, sys
-with open(sys.argv[1]) as f:
-    decls = json.load(f)
-print("# Generated from wall.json by build-live.sh. Do not edit.")
-for key, value in decls.items():
-    name = "WALL_" + key.upper()
-    if isinstance(value, str):
-        print("%s='%s'" % (name, value.replace("'", "'\\''")))
-    else:
-        print("%s=%s" % (name, value))
-PY
+{
+  printf '# Generated from wall.json by build.sh --emit-declarations. Do not edit.\n'
+  bash "$TREE/build.sh" --emit-declarations bash
+} > "$BUILD_DIR/includes/chroot/usr/local/lib/openskylight/wall-declarations.sh"
+
+# The same declarations answer the builder's own questions: where the payload
+# lands in the chroot comes from wall.json, not from a literal re-declared
+# here.
+. "$BUILD_DIR/includes/chroot/usr/local/lib/openskylight/wall-declarations.sh"
 
 # Download the AppImage into the chroot.
 printf 'build-live.sh: downloading AppImage...\n'
-mkdir -p "$BUILD_DIR/includes/chroot/opt/openskylight"
-curl -fsSL "$APPIMAGE_URL" -o "$BUILD_DIR/includes/chroot/opt/openskylight/openskylight.AppImage"
-chmod 755 "$BUILD_DIR/includes/chroot/opt/openskylight/openskylight.AppImage"
+mkdir -p "$BUILD_DIR/includes/chroot$WALL_INSTALL_DIR"
+curl -fsSL "$APPIMAGE_URL" -o "$BUILD_DIR/includes/chroot$WALL_INSTALL_DIR/$WALL_PAYLOAD_FILE"
+chmod 755 "$BUILD_DIR/includes/chroot$WALL_INSTALL_DIR/$WALL_PAYLOAD_FILE"
+
+# The rollback copy the launcher and the admin helper keep in step: baked at
+# build time so the launcher's rollback path is live from first boot. A flowed
+# install writes it in the payload step; the live image bakes it here.
+cp "$BUILD_DIR/includes/chroot$WALL_INSTALL_DIR/$WALL_PAYLOAD_FILE" \
+   "$BUILD_DIR/includes/chroot$WALL_INSTALL_DIR/$WALL_PAYLOAD_FILE$WALL_ROLLBACK_SUFFIX"
 
 # ── Build ───────────────────────────────────────────────────────────────
 

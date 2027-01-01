@@ -6,6 +6,10 @@
 #   bash tests/run.sh            # every case
 #   bash tests/run.sh fuse       # only cases whose name contains "fuse"
 #
+# Adding or renaming a case updates the discovery pin in
+# case_the_case_discovery_is_pinned — the suite fails until you do, so a case
+# cannot silently stop running.
+#
 # The subject is the Published scripts, built from src/ once per run, so an edit
 # to src/ reaches every case whether or not anybody remembered to run build.sh.
 # Nothing here needs root, a Surface, or a network: the machine comes from a
@@ -29,6 +33,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 # downloads is executed, not only diffed ([ADR-0008](docs/adr/0008-the-suite-tests-two-builds.md)).
 PUBLISHED=""
 PUBLISHED_FIXTURES=""
+# The artifact registry build.sh declares (--list), cached once per run: the
+# suite derives the freshness case and entry_of from it instead of
+# re-declaring the list of what the repo ships.
+ARTIFACT_LIST=""
 
 cleanup_published() {
   [ -z "$PUBLISHED" ] || rm -rf "$PUBLISHED"
@@ -46,6 +54,7 @@ build_the_subject() {
   fi
   # Exported, so a case that runs `bash -c 'source ...'` can name the same file.
   export PUBLISHED PUBLISHED_FIXTURES
+  ARTIFACT_LIST="$(bash build.sh --list)"
 }
 
 # Every invocation whose whole plan is pinned, one line each — name, port, args.
@@ -126,13 +135,18 @@ capture_admin() {
 
 # The entry point a Published script runs when executed: the Flow's main, or a
 # one-run script's own (Reachability, Health endpoint, Admin).
+# The entry point of a published script, looked up in build.sh's registry
+# (--list) rather than re-declared here. Names the registry does not carry
+# default to main, as the Flow's ports do.
 entry_of() {
-  case "$1" in
-    enable-ssh.sh) printf 'reachability_main' ;;
-    scripts/enable-health.sh) printf 'health_main' ;;
-    scripts/enable-admin.sh) printf 'admin_main' ;;
-    *) printf 'main' ;;
-  esac
+  local name kind entry modules
+  while IFS='|' read -r name kind entry modules; do
+    if [ "$name" = "$1" ]; then
+      printf '%s' "$entry"
+      return
+    fi
+  done <<< "$ARTIFACT_LIST"
+  printf 'main'
 }
 
 # Run a port in the same shell as the case, so the run's record stream can be
@@ -560,16 +574,12 @@ record_plans() {
 # The committed Published scripts are the ones a device downloads, so a stale one
 # is a defect: the same build the cases just ran produced these bytes.
 case_the_published_scripts_are_current() {
-  local name stale=""
-  for name in setup-linux.sh setup-cachyos.sh enable-ssh.sh scripts/enable-health.sh scripts/enable-admin.sh; do
+  local name kind entry modules stale=""
+  # The list of what to compare comes from build.sh's registry (--list), not
+  # from a hand-copied name list here: a new artifact is compared by default.
+  while IFS='|' read -r name kind entry modules; do
     cmp -s "$PUBLISHED/$name" "$name" || stale="$stale $name"
-  done
-  cmp -s "$PUBLISHED/scripts/openskylight-admin" scripts/openskylight-admin \
-    || stale="$stale scripts/openskylight-admin"
-  cmp -s "$PUBLISHED/scripts/openskylight-health" scripts/openskylight-health \
-    || stale="$stale scripts/openskylight-health"
-  cmp -s "$PUBLISHED/scripts/openskylight-import-skylight" scripts/openskylight-import-skylight \
-    || stale="$stale scripts/openskylight-import-skylight"
+  done <<< "$ARTIFACT_LIST"
   if [ -z "$stale" ]; then
     pass
   else
@@ -662,6 +672,183 @@ case_the_health_server_follows_wall_json() {
     fail 'the health server source still re-declares the port as a literal'
   else
     pass
+  fi
+}
+
+# verdict()'s comment promises every branch is testable without a machine;
+# these cases keep that promise against the generated artifact (ADR-0012's
+# completion): the pure decision table, probe_display with a stubbed _run,
+# and gather()'s wiring of the two.
+case_the_health_server_decisions_are_behavioral() {
+  local tmp rc
+  tmp="$(mktemp -d)"
+  cat > "$tmp/driver.py" <<'PY'
+import importlib.machinery, importlib.util, os, sys
+
+path = sys.argv[1]
+os.environ["OSL_HEALTH_APP_URL"] = ""
+loader = importlib.machinery.SourceFileLoader("healthsvr", path)
+spec = importlib.util.spec_from_loader("healthsvr", loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+
+fails = []
+
+def check(name, got, want):
+    if got != want:
+        fails.append("%s: got %r want %r" % (name, got, want))
+
+check("active+alive", m.verdict({"unit": "active", "pid_alive": True}), ("ok", 200))
+check("active+dead", m.verdict({"unit": "active", "pid_alive": False}), ("degraded", 503))
+check("activating", m.verdict({"unit": "activating"}), ("degraded", 503))
+check("deactivating", m.verdict({"unit": "deactivating"}), ("degraded", 503))
+check("inactive", m.verdict({"unit": "inactive"}), ("down", 503))
+check("failed", m.verdict({"unit": "failed"}), ("down", 503))
+check("other-state", m.verdict({"unit": "weird"}), ("unknown", 503))
+check("missing-unit", m.verdict({}), ("unknown", 503))
+
+def fake_run(argv, timeout=5):
+    if "is-active" in argv:
+        return "active"
+    if "NRestarts" in argv:
+        return "3"
+    if "MainPID" in argv:
+        return str(os.getpid())
+    return None
+
+m._run = fake_run
+d = m.probe_display()
+check("unit", d["unit"], "active")
+check("restarts", d["restarts"], 3)
+check("pid-alive-self", d["pid_alive"], True)
+
+def fake_run_dead(argv, timeout=5):
+    if "is-active" in argv:
+        return "active"
+    if "MainPID" in argv:
+        return "0"
+    return None
+
+m._run = fake_run_dead
+d = m.probe_display()
+check("pid-zero", d["pid"], 0)
+check("pid-zero-not-alive", d["pid_alive"], False)
+
+m._run = lambda argv, timeout=5: None
+d = m.probe_display()
+check("no-answer-unit", d["unit"], "unknown")
+check("no-answer-pid", d["pid"], None)
+
+m._run = fake_run
+m.probe_wall = lambda: {"host": "fixture"}
+m.probe_payload = lambda: {"present": False}
+code, facts = m.gather()
+check("gather-code", code, 200)
+check("gather-status", facts["status"], "ok")
+
+if fails:
+    print("FAIL " + "; ".join(fails))
+    sys.exit(1)
+print("OK")
+PY
+  rc=0
+  out="$(python3 "$tmp/driver.py" "$PUBLISHED/scripts/openskylight-health" 2>&1)" || rc=$?
+  rm -rf "$tmp"
+  if [ "$rc" -eq 0 ] && has "$out" "OK"; then
+    pass
+  else
+    fail "the health server's decision logic regressed: $out"
+  fi
+}
+
+# The generated server, run as a real process on an ephemeral port: the
+# monitor's alerting contract end to end — / answers, /health answers 503
+# with explanatory JSON while no display is up, unknown paths 404, POST 405,
+# and an absent payload (browser mode) reports present:false, not a failure.
+case_the_health_server_answers_on_a_live_port() {
+  local tmp rc
+  tmp="$(mktemp -d)"
+  cat > "$tmp/driver.py" <<'PY'
+import json, os, socket, subprocess, sys, time
+import urllib.error, urllib.request
+
+path = sys.argv[1]
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+port = s.getsockname()[1]
+s.close()
+
+env = dict(os.environ)
+env.update({
+    "OSL_HEALTH_BIND": "127.0.0.1",
+    "OSL_HEALTH_PORT": str(port),
+    "OSL_HEALTH_APP_URL": "",
+    "OSL_HEALTH_UNIT": "osl-suite-nonexistent.service",
+    "OSL_HEALTH_PAYLOAD": "/nonexistent/payload.AppImage",
+})
+proc = subprocess.Popen([sys.executable, path], env=env,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+fails = []
+try:
+    base = "http://127.0.0.1:%d" % port
+    up = False
+    for _ in range(50):
+        try:
+            urllib.request.urlopen(base + "/", timeout=1)
+            up = True
+            break
+        except Exception:
+            time.sleep(0.1)
+    if not up:
+        fails.append("server did not come up")
+    else:
+        def get(p):
+            try:
+                r = urllib.request.urlopen(base + p, timeout=3)
+                return r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                return e.code, e.read().decode()
+
+        code, _ = get("/")
+        if code != 200:
+            fails.append("GET / -> %d" % code)
+        code, body = get("/health")
+        if code != 503:
+            fails.append("GET /health -> %d, want 503 with no display up" % code)
+        try:
+            facts = json.loads(body)
+            if facts.get("status") == "ok":
+                fails.append("status ok with no display up")
+            if facts.get("payload", {}).get("present") is not False:
+                fails.append("absent payload must report present:false")
+        except ValueError:
+            fails.append("health body is not JSON")
+        code, _ = get("/nope")
+        if code != 404:
+            fails.append("GET /nope -> %d" % code)
+        req = urllib.request.Request(base + "/health", data=b"{}", method="POST")
+        try:
+            urllib.request.urlopen(req, timeout=3)
+            fails.append("POST was accepted")
+        except urllib.error.HTTPError as e:
+            if e.code != 405:
+                fails.append("POST -> %d" % e.code)
+finally:
+    proc.terminate()
+    proc.wait()
+
+if fails:
+    print("FAIL " + "; ".join(fails))
+    sys.exit(1)
+print("OK")
+PY
+  rc=0
+  out="$(python3 "$tmp/driver.py" "$PUBLISHED/scripts/openskylight-health" 2>&1)" || rc=$?
+  rm -rf "$tmp"
+  if [ "$rc" -eq 0 ] && has "$out" "OK"; then
+    pass
+  else
+    fail "the health server's live endpoint regressed: $out"
   fi
 }
 
@@ -760,22 +947,177 @@ case_the_installer_preseed_carries_no_secrets() {
   fi
 }
 
-# wall.json is the one declaration point for wall facts (ADR-0015): no
-# hand-written file re-declares the app repo or the declared ports as
-# literals. Generated files (setup-linux.sh, setup-cachyos.sh, enable-ssh.sh,
-# scripts/) and docs may name them; hand-written code may not — the iso hooks
-# source the generated wall-declarations.sh instead.
+# The installer bakes what was built (ADR-0015), and freshness is now verified
+# at the point of use: the builder rebuilds the Published scripts into a
+# scratch directory and refuses a committed setup-linux.sh that differs from
+# the current src/ — before any netinst download. A maintainer who edits src/
+# and runs the builder directly cannot bake a stale bring-up into the artifact
+# that gets flashed to walls; until now the guarantee lived only in the
+# suite's freshness case, which may not have run.
+case_the_installer_refuses_a_stale_bring_up_script() {
+  local tmp rc out
+  tmp="$(mktemp -d)"
+  cp -r src wall.json build.sh iso setup-linux.sh "$tmp"/
+  # Break freshness the way a maintainer would: edit a Flow module without
+  # rebuilding the committed script.
+  printf '# stale-marker\n' >> "$tmp/src/flow.sh"
+  rc=0
+  out="$(XORRISO=/bin/true NETINST_ISO=/nonexistent bash "$tmp/iso/build-installer.sh" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ] && has "$out" "is stale"; then
+    pass
+  else
+    fail "a stale setup-linux.sh was not refused: rc=$rc out=$out"
+  fi
+  rm -rf "$tmp"
+  # A fresh tree passes the check and fails later, on the missing netinst —
+  # proof the refusal above is the freshness check and not a broken build.
+  tmp="$(mktemp -d)"
+  cp -r src wall.json build.sh iso setup-linux.sh "$tmp"/
+  rc=0
+  out="$(XORRISO=/bin/true NETINST_ISO=/nonexistent bash "$tmp/iso/build-installer.sh" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ] && has "$out" "netinst ISO not found" && ! has "$out" "is stale"; then
+    pass
+  else
+    fail "a fresh tree did not pass the freshness check: rc=$rc out=$out"
+  fi
+  rm -rf "$tmp"
+}
+
+# The declarations emission format has one home: build.sh's emit_declarations.
+# --emit-declarations prints exactly the block the published scripts and the
+# Python artifacts carry (byte-identical, both formats), and no consumer
+# inlines a copy of the format — iso/build-live.sh calls the mode for the
+# chroot's wall-declarations.sh instead of heredoc-ing its own python emitter,
+# which is how the format drifted before (ADR-0015's declarations, one writer).
+case_the_declarations_emitter_is_one_mechanism() {
+  local tmp hits=""
+  tmp="$(mktemp -d)"
+  bash build.sh --emit-declarations bash > "$tmp/emitted-bash.txt"
+  grep -E '^WALL_' "$PUBLISHED/setup-linux.sh" > "$tmp/carried-bash.txt"
+  cmp -s "$tmp/emitted-bash.txt" "$tmp/carried-bash.txt" \
+    || hits="bash-emitter-differs-from-carried-block;"
+  bash build.sh --emit-declarations py > "$tmp/emitted-py.txt"
+  grep -E '^WALL_' "$PUBLISHED/scripts/openskylight-health" > "$tmp/carried-py.txt"
+  cmp -s "$tmp/emitted-py.txt" "$tmp/carried-py.txt" \
+    || hits="py-emitter-differs-from-carried-block;"
+  grep -q 'emit-declarations' iso/build-live.sh \
+    || hits="live-builder-not-using-the-emitter;"
+  grep -q 'decls = json.load' iso/build-live.sh \
+    && hits="${hits}live-builder-inlines-its-own-emitter;"
+  rm -rf "$tmp"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "the declarations emitter drifted: $hits"
+  fi
+}
+
+# The live image's content comes from the Flow's own emitters (ADR-0016): the
+# generator sources a fresh build and places the Flow's bytes, so the launcher
+# keeps the Flow's rollback semantics, the kiosk unit keeps its DISPLAY wait,
+# and the health unit exists at all — the hand-copied hooks that drifted from
+# all three are deleted. This case runs the generator (no root needed) and
+# compares its output against the emitters called directly, then checks the
+# thin hooks and the rollback copy the builder bakes.
+case_the_live_image_content_comes_from_the_flow() {
+  local tmp rc out hits=""
+  tmp="$(mktemp -d)"
+  rc=0
+  out="$(bash iso/generate-live.sh "$PUBLISHED" "$tmp/includes" "$tmp/hooks" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -rf "$tmp"
+    fail "the live generator failed: $out"
+    return
+  fi
+  bash -c '. "$1"; INSTALL_DIR="$WALL_INSTALL_DIR"; { printf "#!/bin/sh\n"; kiosk_authority_lines; kiosk_payload_exec_lines; printf "\n"; }' \
+    _ "$PUBLISHED/setup-linux.sh" > "$tmp/expected-launcher"
+  cmp -s "$tmp/expected-launcher" "$tmp/includes$KIOSK_LAUNCHER" \
+    || hits="${hits}launcher-differs-from-the-flow;"
+  bash -c '. "$1"; kiosk_unit_lines' _ "$PUBLISHED/setup-linux.sh" > "$tmp/expected-unit"
+  cmp -s "$tmp/expected-unit" "$tmp/includes$KIOSK_UNIT" \
+    || hits="${hits}kiosk-unit-differs-from-the-flow;"
+  bash -c '. "$1"; health_unit_lines' _ "$PUBLISHED/scripts/enable-health.sh" > "$tmp/expected-health-unit"
+  cmp -s "$tmp/expected-health-unit" "$tmp/includes$HEALTH_UNIT" \
+    || hits="${hits}health-unit-differs-from-the-flow;"
+  [ "$(stat -c %a "$tmp/includes$KIOSK_LAUNCHER")" = 755 ] \
+    || hits="${hits}launcher-mode;"
+  [ "$(stat -c %a "$tmp/includes$KIOSK_UNIT")" = 644 ] \
+    || hits="${hits}unit-mode;"
+  [ -x "$tmp/includes$HEALTH_SERVER" ] \
+    || hits="${hits}health-server-not-at-its-destination;"
+  [ -x "$tmp/includes/usr/local/sbin/openskylight-admin" ] \
+    || hits="${hits}admin-helper-not-at-its-destination;"
+  # The hooks are thin: no launcher body, no unit content inside them.
+  grep -lq 'not an AppImage' "$tmp/hooks"/*.chroot 2>/dev/null \
+    && hits="${hits}hook-carries-launcher-content;"
+  grep -lq 'ExecStartPre' "$tmp/hooks"/*.chroot 2>/dev/null \
+    && hits="${hits}hook-carries-unit-content;"
+  # The LightDM conf uses the Flow writer's key vocabulary.
+  grep -q 'autologin-session=openskylight' \
+    "$tmp/includes/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
+    || hits="${hits}lightdm-conf-missing-flow-keys;"
+  # The committed hand-copied hooks are gone; the generator is the only writer.
+  [ -n "$(find iso/live/hooks -type f 2>/dev/null)" ] \
+    && hits="${hits}committed-hooks-remain;"
+  # The builder bakes the rollback copy so the launcher's rollback path is live.
+  grep -q 'WALL_ROLLBACK_SUFFIX' iso/build-live.sh \
+    || hits="${hits}builder-bakes-no-rollback-copy;"
+  rm -rf "$tmp"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "the live image content drifted from the Flow: $hits"
+  fi
+}
+
+# wall.json is the one declaration point for wall facts (ADR-0015, extended by
+# ADR-0016): no hand-written code re-declares a declared value as a literal.
+# The literal list is derived from wall.json itself, so adding a fact extends
+# the guard automatically — the old hand-written list proved only 3 of the 13
+# facts and two drifts (the unit name in reachability's summary, the install
+# dir in build-live.sh) sat invisible until the derived list caught them.
+# Stated exclusions: docs (*.md) and comment lines are prose and may name
+# facts; and values that are plain lowercase words (kiosk_user's "kiosk") are
+# indistinguishable from the English word by grep — their declaration-once
+# property is carried by the WALL_* variable every consumer reads.
 case_the_wall_facts_are_declared_once() {
-  local hits=""
-  hits="$(grep -rn 'cyber-nexus-75/OpenSkyLight' \
-    src/ build.sh \
-    iso/build-installer.sh iso/build-live.sh iso/installer/ iso/live/ \
-    2>/dev/null || true)"
-  hits="$hits$(grep -rn '8420\|8421' iso/installer/ iso/live/ 2>/dev/null || true)"
+  local hits="" value
+  while IFS= read -r value; do
+    [ -n "$value" ] || continue
+    hits="$hits$(grep -rnF -- "$value" src/ iso/ build.sh 2>/dev/null \
+      | grep -v '\.md:' \
+      | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+  done < <(python3 -c '
+import json
+for v in json.load(open("wall.json")).values():
+    s = str(v)
+    if s.isalpha() and s.islower():
+        continue
+    print(s)
+')
   if [ -z "$hits" ]; then
     pass
   else
     fail "a wall fact is re-declared as a literal: $hits"
+  fi
+}
+
+# The kiosk account is never a sudo grant target (SECURITY.md: autologin
+# means physical access = full session access; GLOSSARY Admin). Every
+# seam-crossing script refuses it in preflight; this case keeps the ISO
+# workstream inside the same posture: no hand-written file under iso/
+# writes a sudoers rule at all (a human authorizes their own account after
+# install via enable-admin.sh), and no hand-written file anywhere writes a
+# NOPASSWD rule naming the kiosk account.
+case_no_handwritten_file_grants_the_kiosk_account_sudo() {
+  local hits=""
+  hits="$(grep -rnE 'sudoers\.d|/etc/sudoers' iso/ 2>/dev/null || true)"
+  hits="$hits$(grep -rniE 'NOPASSWD.*kiosk|kiosk.*NOPASSWD' \
+    src/ build.sh iso/ 2>/dev/null || true)"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "a hand-written file grants the kiosk account sudo: $hits"
   fi
 }
 
@@ -895,20 +1237,73 @@ case_the_rejected_backup_scripts_stay_deleted() {
 case_the_machine_is_read_through_one_seam() {
   # The seam governs the bring-up's modules — the flow, the kiosk session, the
   # port adapters and the one-run installers, the modules build.sh publishes into
-  # the Published scripts. The admin helper is published from src/ too, but it is
-  # a root tool that answers the host directly by design, not a seam consumer.
-  # The adapters themselves may ask the machine as often as their
-  # questions need — what is forbidden is a hit outside an adapter's body.
-  local bad
+  # the Published scripts. The scan covers every bash module under src/ — a new
+  # module is scanned by default, not invisible until someone remembers to add
+  # it to a list (release-asset.sh once was). The one exclusion is the admin
+  # helper's own module: a root tool that answers the host directly by design,
+  # not a seam consumer (GLOSSARY Admin). The adapters themselves may ask the
+  # machine as often as their questions need — what is forbidden is a hit
+  # outside an adapter's body.
+  local bad f
+  local files=()
+  while IFS= read -r f; do
+    files+=("$f")
+  done < <(find src -name '*.sh' ! -name 'openskylight-admin.sh' | sort)
   bad="$(awk '
     /^machine_[a-z-]+\(\) \{/ { inseam = 1; next }
     /^}/ { inseam = 0; next }
     (/command -v / || /df -Pm /) && !/printf/ && !inseam { print FILENAME ":" FNR ": " $0 }
-  ' src/flow-seam.sh src/flow.sh src/kiosk.sh src/adapter-*.sh src/reachability.sh src/health.sh src/admin.sh src/machine-fixture.sh)"
+  ' "${files[@]}")"
   if [ -z "$bad" ]; then
     pass
   else
     fail "a host read outside the machine adapters under src/: $bad"
+  fi
+}
+
+# machine_real and machine_fixture are two hand-synced case statements; a
+# question added to one and not the other used to fail only when a Probe
+# asked it — after the run that needed it. This case compares the two
+# question sets directly, so the parity is proved, not assumed.
+case_the_machine_adapters_answer_the_same_questions() {
+  local real fixture
+  real="$(awk '/^machine_real\(\) \{/,/^\}/' src/flow-seam.sh \
+    | grep -oE '^ {4}[a-z-]+\)' | tr -d ' )' | sort)"
+  fixture="$(awk '/^machine_fixture\(\) \{/,/^\}/' src/machine-fixture.sh \
+    | grep -oE '^ {4}[a-z-]+\)' | tr -d ' )' | sort)"
+  if [ -n "$real" ] && [ "$real" = "$fixture" ]; then
+    pass
+  else
+    fail "the machine adapters answer different questions — real: [$real] fixture: [$fixture]"
+  fi
+}
+
+# The policy vocabulary (fatal|warn|fallback) has one writer — take_policy in
+# the seam. run, step_write, machine_install and install_packages each parsed
+# the leading policy word by hand before it; a divergence between the copies
+# would mean two different meanings for the same word.
+case_the_policy_word_has_one_writer() {
+  local seam flow
+  seam="$(grep -c 'fatal|warn|fallback' src/flow-seam.sh)"
+  flow="$(grep -c 'fatal|warn|fallback' src/flow.sh)"
+  if [ "$seam" -eq 1 ] && [ "$flow" -eq 0 ]; then
+    pass
+  else
+    fail "the policy word is parsed outside take_policy: flow-seam.sh=$seam flow.sh=$flow"
+  fi
+}
+
+# A case whose name typo breaks the ^case_ prefix is defined but never
+# discovered — it silently stops running. The discovered count is pinned:
+# adding or renaming a case fails here until the pin is updated, so no case
+# can quietly leave the suite.
+case_the_case_discovery_is_pinned() {
+  local discovered pin=111
+  discovered="$(compgen -A function | grep -c '^case_')"
+  if [ "$discovered" -eq "$pin" ]; then
+    pass
+  else
+    fail "case discovery found $discovered cases but the pin says $pin — update the pin, or fix the case name that stopped matching ^case_"
   fi
 }
 
@@ -1248,6 +1643,53 @@ case_a_release_that_cannot_update_itself_says_so() {
   capture_linux -n --appimage https://example.com/OpenSkyLight-1.0.0.AppImage
   assert_ok
   assert_lacks "cannot update itself" 'an explicit asset URL was judged as a release'
+}
+
+# One writer for a security-relevant parse: the AppImage asset URL is fetched
+# and, on a wall, installed and executed as root. The Flow, the admin helper
+# and the live builder each answered "what is the newest AppImage URL" with
+# their own regex and scheme acceptance — the helper accepted plain http, the
+# builder matched on the asset name — and real bugs hid in the differences.
+# src/release-asset.sh is now inlined into every consumer; this case drives
+# the generated artifact's copy of the resolver and proves no consumer keeps
+# a parse of its own.
+case_the_appimage_url_resolver_is_one_writer() {
+  local root rc out hits=""
+  root="$(mktemp -d)"
+  cp -a "$MACHINE_BASE"/. "$root"/
+  rc=0
+  out="$(env MACHINE_ROOT="$root" bash -c '
+    source "$1" || exit 1
+    resolve() { printf "%s" "$1" | latest_appimage_url || true; }
+    body="{\"assets\":[{\"name\":\"latest-linux.yml\",\"browser_download_url\":\"https://example.com/latest-linux.yml\"},{\"name\":\"OpenSkyLight-1.0.0.AppImage\",\"browser_download_url\":\"https://example.com/OpenSkyLight-1.0.0.AppImage\"}]}"
+    [ "$(resolve "$body")" = "https://example.com/OpenSkyLight-1.0.0.AppImage" ] || echo "FAIL https-asset"
+    body="{\"assets\":[{\"name\":\"OpenSkyLight-1.0.0.AppImage\",\"browser_download_url\":\"http://example.com/OpenSkyLight-1.0.0.AppImage\"}]}"
+    [ -z "$(resolve "$body")" ] || echo "FAIL http-refused"
+    body="{\"assets\":[{\"name\":\"latest-linux.yml\",\"browser_download_url\":\"https://example.com/latest-linux.yml\"}]}"
+    [ -z "$(resolve "$body")" ] || echo "FAIL no-asset"
+  ' _ "$PUBLISHED_FIXTURES/setup-linux.sh" 2>&1)" || rc=$?
+  rm -rf "$root"
+  if [ "$rc" -ne 0 ] || [ -n "$out" ]; then
+    hits="resolver-behavior(rc=$rc):$out;"
+  fi
+  local f
+  for f in "$PUBLISHED/setup-linux.sh" "$PUBLISHED/setup-cachyos.sh" "$PUBLISHED/scripts/openskylight-admin"; do
+    grep -q 'latest_appimage_url() {' "$f" \
+      || hits="${hits}missing-resolver-in-$(basename "$f");"
+  done
+  hits="$hits$(grep -ln 'browser_download_url' \
+    src/flow.sh src/openskylight-admin.sh iso/build-live.sh 2>/dev/null || true)"
+  grep -q 'latest_appimage_url' src/flow.sh \
+    || hits="${hits}flow-keeps-its-own-parse;"
+  grep -q 'latest_appimage_url' src/openskylight-admin.sh \
+    || hits="${hits}helper-keeps-its-own-parse;"
+  grep -q 'release-asset.sh' iso/build-live.sh \
+    || hits="${hits}live-builder-keeps-its-own-parse;"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "the AppImage URL resolver drifted: $hits"
+  fi
 }
 
 case_incomplete_adapter() {

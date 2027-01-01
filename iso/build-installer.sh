@@ -86,6 +86,24 @@ ISOHYBRID="${ISOHYBRID:-$(command -v isohybrid || true)}"
   printf 'build-installer.sh: %s not found — run ./build.sh first\n' "$TREE/setup-linux.sh" >&2
   exit 1
 }
+# Freshness is verified here, at the point of use, before anything is
+# downloaded: the builder rebuilds the Published scripts into a scratch
+# directory and refuses to bake a committed script that differs from the
+# current src/. Until now the guarantee lived only in the suite's freshness
+# case — which may not have run since the last src/ edit, on a different
+# artifact than the one that consumes it (ADR-0015: the install runs what was
+# built). The scratch build is also what gets baked, below.
+FRESH_OUT="$(mktemp -d)"
+trap 'rm -rf "$FRESH_OUT"' EXIT
+if ! bash "$TREE/build.sh" --out "$FRESH_OUT" >/dev/null; then
+  printf 'build-installer.sh: the build failed — nothing was baked\n' >&2
+  exit 1
+fi
+if ! cmp -s "$TREE/setup-linux.sh" "$FRESH_OUT/setup-linux.sh"; then
+  printf 'build-installer.sh: %s is stale — run ./build.sh and commit the result\n' \
+    "$TREE/setup-linux.sh" >&2
+  exit 1
+fi
 [ -f "$TREE/wall.json" ] || {
   printf 'build-installer.sh: wall.json not found at %s\n' "$TREE/wall.json" >&2
   exit 1
@@ -140,10 +158,10 @@ printf 'build-installer.sh: (printed once — change it after first login)\n'
 
 # ── Bake the bring-up script and its arguments ──────────────────────────
 # The install runs what was built, not what main says that day (ADR-0015): the
-# committed Published script (the suite's freshness case guarantees it is the
-# current build) and an arguments file generated from wall.json, so the
-# preseed carries no repo literal.
-cp "$TREE/setup-linux.sh" "$EXTRACT_DIR/setup-linux.sh"
+# Published script verified fresh in preflight (baked from the scratch build,
+# not the committed copy) and an arguments file generated from wall.json, so
+# the preseed carries no repo literal.
+cp "$FRESH_OUT/setup-linux.sh" "$EXTRACT_DIR/setup-linux.sh"
 APP_REPO="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["app_repo"])' "$TREE/wall.json")"
 case "$APP_REPO" in
   *[!A-Za-z0-9_./-]*)

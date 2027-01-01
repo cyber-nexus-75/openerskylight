@@ -184,3 +184,16 @@ comparison, performed by a human — not a step of the bring-up. Its Plan record
 are pinned like every seam-crossing Published script. Not a **Check**: a Check is
 a preflight question the bring-up asks before it changes anything.
 _Avoid_: Health check, heartbeat, status page
+
+**Live image**:
+The bootable kiosk ISO `iso/build-live.sh` produces — a Debian live image
+with the Surface kernel, LightDM autologin and the AppImage baked in. Its
+kiosk content is not hand-written: `iso/generate-live.sh` sources a fresh
+build's Published scripts and places the **Flow**'s own content emitters'
+bytes into the image's includes (the launcher, the kiosk and health units,
+the autostart and session entries, the LightDM conf, the two root tools), and
+emits the three chroot hooks as thin adaptations with no content heredocs
+(ADR-0016). The hooks read wall facts at chroot time from the generated
+`wall-declarations.sh`, as every consumer does. Not a second **Port**: the
+live image reuses the Flow's content rather than re-implementing it.
+_Avoid_: hand-written hooks, ISO scripts, live-build config as source

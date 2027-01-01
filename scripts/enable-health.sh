@@ -269,13 +269,12 @@ run_records_of() {
 # whose argv contains that word: the alternative branch is then planned, which
 # is the only way a test can reach it.
 run() {
-  local policy=fatal
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
+  local policy n
+  n=0
+  policy="$(take_policy "$@")" || n=$?
+  if [ "$n" -gt 0 ]; then
+    shift "$n"
+  fi
   if [ "${1:-}" = "--" ]; then
     shift
   fi
@@ -329,14 +328,13 @@ plan_fails() {
 # branch at the seven writes would re-derive the dry-run case, the content indent
 # and the failure policy at each of them.
 step_write() {
-  local verb="$1" policy=fatal dest rc=0
+  local verb="$1" dest rc=0 policy n
   shift
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
+  n=0
+  policy="$(take_policy "$@")" || n=$?
+  if [ "$n" -gt 0 ]; then
+    shift "$n"
+  fi
   dest="${1:-}"
   [ -n "$dest" ] || die "a write step needs a destination path"
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -409,6 +407,60 @@ parse_common_flags() {
       return 2
       ;;
     *)
+      return 0
+      ;;
+  esac
+}
+
+# ── The argument scaffold every one-run script shares ────────────────────
+# parse_one_run_args <usage-fn> [args…]
+# Reachability, Health and Admin each carried this scaffold by hand — the
+# legacy-DRY_RUN capture, the shared-flag loop, -h — and ADR-0010's promotion
+# rule (a procedure moves into the seam when a second consumer makes it real)
+# is met three times over. The fail-closed rule is a security property:
+# silently erasing DRY_RUN=1 could turn an expected dry run into a real root
+# install (the PR #45 incident), so it now has one writer. A one-run module
+# keeps only its own options; these three have none beyond the shared flags
+# and -h, so their mains call this directly and their hand-rolled parsers are
+# deleted. The usage function is called by name, directly.
+parse_one_run_args() {
+  local usage_fn="$1"
+  shift
+  local n
+  case "${OSL_DRY_RUN_ENV:-0}" in
+    0) ;;
+    1) DRY_RUN=1 ;;
+    *) die "DRY_RUN must be 0 or 1 (use --dry-run/-n)" ;;
+  esac
+  while [ $# -gt 0 ]; do
+    n=0
+    parse_common_flags "$@" || n=$?
+    if [ "$n" -gt 0 ]; then
+      shift "$n"
+      continue
+    fi
+    case "$1" in
+      -h|--help) "$usage_fn"; exit 0 ;;
+      *) die "unknown argument $1 (try --help)" ;;
+    esac
+  done
+}
+
+# take_policy — read a leading policy word off a step's arguments. Prints the
+# policy (fatal, warn or fallback; fatal when the first word is not a policy
+# word) and returns the number of arguments consumed (0 or 1) as the status —
+# the same convention as parse_common_flags, so the count travels without a
+# subshell losing anything. One writer for the policy vocabulary: run,
+# step_write, machine_install and install_packages each parsed the leading
+# word by hand before this.
+take_policy() {
+  case "${1:-}" in
+    fatal|warn|fallback)
+      printf '%s' "$1"
+      return 1
+      ;;
+    *)
+      printf 'fatal'
       return 0
       ;;
   esac
@@ -506,13 +558,12 @@ firewall_open() {
 # The caller owns which package provides what it needs — that name genuinely
 # differs per manager (openssh vs openssh-server) and is not a seam concern.
 machine_install() {
-  local policy=fatal pm
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
+  local policy n pm
+  n=0
+  policy="$(take_policy "$@")" || n=$?
+  if [ "$n" -gt 0 ]; then
+    shift "$n"
+  fi
   pm="$(machine package-manager)"
   case "$pm" in
     pacman)
@@ -654,26 +705,8 @@ like every script crossing this seam.
 USAGE
 }
 
-parse_health_args() {
-  local n
-  case "${OSL_DRY_RUN_ENV:-0}" in
-    0) ;;
-    1) DRY_RUN=1 ;;
-    *) die "DRY_RUN must be 0 or 1 (use --dry-run/-n)" ;;
-  esac
-  while [ $# -gt 0 ]; do
-    n=0
-    parse_common_flags "$@" || n=$?
-    if [ "$n" -gt 0 ]; then
-      shift "$n"
-      continue
-    fi
-    case "$1" in
-      -h|--help) health_usage; exit 0 ;;
-      *) die "unknown argument $1 (try --help)" ;;
-    esac
-  done
-}
+# The argument scaffold — legacy-DRY_RUN capture, shared flags, -h — is the
+# seam's parse_one_run_args; this module has no options of its own beyond them.
 
 # Resolve the account through the Machine, never through a placeholder path.
 # The login group is deliberately resolved on the target by chown user:, so no
@@ -800,6 +833,27 @@ health_install_server() {
   fi
 }
 
+# The unit's content, emitted pure so the live-image generator
+# (iso/generate-live.sh) bakes the same bytes into the image's includes — one
+# writer for what the health unit says, whether enable-health.sh installs it on
+# a flowed wall or a live build places it.
+health_unit_lines() {
+  cat <<UNIT
+[Unit]
+Description=OpenSkyLight wall health endpoint (read-only status for the LAN monitor)
+After=network-online.target
+
+[Service]
+Environment=OSL_HEALTH_PORT=$HEALTH_PORT
+ExecStart=$SERVER_DEST
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+UNIT
+}
+
 health_user_unit() {
   local config_dir="$KIOSK_HOME/.config"
   local systemd_dir="$config_dir/systemd"
@@ -814,20 +868,9 @@ health_user_unit() {
   # The login group resolves on the target.
   run mkdir -p "$config_dir" "$systemd_dir" "$unit_dir"
   run chown "$KIOSK_USER": "$config_dir" "$systemd_dir" "$unit_dir"
-  write_file "$staging" <<UNIT
-[Unit]
-Description=OpenSkyLight wall health endpoint (read-only status for the LAN monitor)
-After=network-online.target
-
-[Service]
-Environment=OSL_HEALTH_PORT=$HEALTH_PORT
-ExecStart=$SERVER_DEST
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-UNIT
+  # Process substitution, not a pipe: write_file must run in this shell so a
+  # fatal write still dies the run.
+  write_file "$staging" < <(health_unit_lines)
   install_staged "$staging" "$unit_dir/$UNIT_NAME" 644 "$KIOSK_USER"
   run systemctl --user --machine="$KIOSK_USER@.host" daemon-reload
   run systemctl --user --machine="$KIOSK_USER@.host" enable --now "$UNIT_NAME"
@@ -888,7 +931,7 @@ health_summary() {
 }
 
 health_main() {
-  parse_health_args "$@"
+  parse_one_run_args health_usage "$@"
   require_machine_adapter
   require_root
 

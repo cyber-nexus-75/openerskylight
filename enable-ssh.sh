@@ -269,13 +269,12 @@ run_records_of() {
 # whose argv contains that word: the alternative branch is then planned, which
 # is the only way a test can reach it.
 run() {
-  local policy=fatal
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
+  local policy n
+  n=0
+  policy="$(take_policy "$@")" || n=$?
+  if [ "$n" -gt 0 ]; then
+    shift "$n"
+  fi
   if [ "${1:-}" = "--" ]; then
     shift
   fi
@@ -329,14 +328,13 @@ plan_fails() {
 # branch at the seven writes would re-derive the dry-run case, the content indent
 # and the failure policy at each of them.
 step_write() {
-  local verb="$1" policy=fatal dest rc=0
+  local verb="$1" dest rc=0 policy n
   shift
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
+  n=0
+  policy="$(take_policy "$@")" || n=$?
+  if [ "$n" -gt 0 ]; then
+    shift "$n"
+  fi
   dest="${1:-}"
   [ -n "$dest" ] || die "a write step needs a destination path"
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -409,6 +407,60 @@ parse_common_flags() {
       return 2
       ;;
     *)
+      return 0
+      ;;
+  esac
+}
+
+# ── The argument scaffold every one-run script shares ────────────────────
+# parse_one_run_args <usage-fn> [args…]
+# Reachability, Health and Admin each carried this scaffold by hand — the
+# legacy-DRY_RUN capture, the shared-flag loop, -h — and ADR-0010's promotion
+# rule (a procedure moves into the seam when a second consumer makes it real)
+# is met three times over. The fail-closed rule is a security property:
+# silently erasing DRY_RUN=1 could turn an expected dry run into a real root
+# install (the PR #45 incident), so it now has one writer. A one-run module
+# keeps only its own options; these three have none beyond the shared flags
+# and -h, so their mains call this directly and their hand-rolled parsers are
+# deleted. The usage function is called by name, directly.
+parse_one_run_args() {
+  local usage_fn="$1"
+  shift
+  local n
+  case "${OSL_DRY_RUN_ENV:-0}" in
+    0) ;;
+    1) DRY_RUN=1 ;;
+    *) die "DRY_RUN must be 0 or 1 (use --dry-run/-n)" ;;
+  esac
+  while [ $# -gt 0 ]; do
+    n=0
+    parse_common_flags "$@" || n=$?
+    if [ "$n" -gt 0 ]; then
+      shift "$n"
+      continue
+    fi
+    case "$1" in
+      -h|--help) "$usage_fn"; exit 0 ;;
+      *) die "unknown argument $1 (try --help)" ;;
+    esac
+  done
+}
+
+# take_policy — read a leading policy word off a step's arguments. Prints the
+# policy (fatal, warn or fallback; fatal when the first word is not a policy
+# word) and returns the number of arguments consumed (0 or 1) as the status —
+# the same convention as parse_common_flags, so the count travels without a
+# subshell losing anything. One writer for the policy vocabulary: run,
+# step_write, machine_install and install_packages each parsed the leading
+# word by hand before this.
+take_policy() {
+  case "${1:-}" in
+    fatal|warn|fallback)
+      printf '%s' "$1"
+      return 1
+      ;;
+    *)
+      printf 'fatal'
       return 0
       ;;
   esac
@@ -506,13 +558,12 @@ firewall_open() {
 # The caller owns which package provides what it needs — that name genuinely
 # differs per manager (openssh vs openssh-server) and is not a seam concern.
 machine_install() {
-  local policy=fatal pm
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
+  local policy n pm
+  n=0
+  policy="$(take_policy "$@")" || n=$?
+  if [ "$n" -gt 0 ]; then
+    shift "$n"
+  fi
   pm="$(machine package-manager)"
   case "$pm" in
     pacman)
@@ -649,28 +700,9 @@ Values other than 0 or 1 are refused.
 USAGE
 }
 
-parse_reachability_args() {
-  local n
-  case "${OSL_DRY_RUN_ENV:-0}" in
-    0) ;;
-    1) DRY_RUN=1 ;;
-    *) die "DRY_RUN must be 0 or 1 (use --dry-run/-n)" ;;
-  esac
-  while [ $# -gt 0 ]; do
-    # The shared flags come from the seam, so --plan-fail means here what it
-    # means in the Flow: repeatable, appending.
-    n=0
-    parse_common_flags "$@" || n=$?
-    if [ "$n" -gt 0 ]; then
-      shift "$n"
-      continue
-    fi
-    case "$1" in
-      -h|--help) reachability_usage; exit 0 ;;
-      *) die "unknown argument $1 (try --help)" ;;
-    esac
-  done
-}
+# The argument scaffold — legacy-DRY_RUN capture, shared flags, -h — is the
+# seam's parse_one_run_args (ADR-0010's promotion rule, met three times over);
+# this module has no options of its own beyond them.
 
 # The account a human logs in as, asked through the seam: under `curl | sudo -E
 # bash` it is whoever typed sudo, which is the account to put the key on.
@@ -811,12 +843,12 @@ reachability_summary() {
     log "via hub:   ssh -p 2222 $TARGET_USER@127.0.0.1   (run on the hub)"
   fi
   log "useful once you are in:"
-  log "  systemctl --user status openskylight-kiosk.service"
-  log "  journalctl --user -u openskylight-kiosk.service -n 80 --no-pager"
+  log "  systemctl --user status $WALL_UNIT"
+  log "  journalctl --user -u $WALL_UNIT -n 80 --no-pager"
 }
 
 reachability_main() {
-  parse_reachability_args "$@"
+  parse_one_run_args reachability_usage "$@"
   [ -n "${AGENT_KEY:-}" ] || die "AGENT_KEY is required: pass the public key to authorize, e.g. AGENT_KEY='ssh-ed25519 …' sudo -E ./$SCRIPT_NAME"
   # The seam dispatches on a name built from the environment, so the adapter is
   # proved before the first question — the same guard the Flow's main runs. A

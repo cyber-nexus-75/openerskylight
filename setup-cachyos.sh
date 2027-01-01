@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generated from src/adapter-arch.sh, src/flow-seam.sh, src/flow.sh, src/kiosk.sh and wall.json by build.sh. Edit those files, not this one.
+# Generated from src/adapter-arch.sh, src/flow-seam.sh, src/release-asset.sh, src/flow.sh, src/kiosk.sh and wall.json by build.sh. Edit those files, not this one.
 WALL_INSTALL_DIR='/opt/openskylight'
 WALL_PAYLOAD_FILE='openskylight.AppImage'
 WALL_UNIT='openskylight-kiosk.service'
@@ -350,13 +350,12 @@ run_records_of() {
 # whose argv contains that word: the alternative branch is then planned, which
 # is the only way a test can reach it.
 run() {
-  local policy=fatal
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
+  local policy n
+  n=0
+  policy="$(take_policy "$@")" || n=$?
+  if [ "$n" -gt 0 ]; then
+    shift "$n"
+  fi
   if [ "${1:-}" = "--" ]; then
     shift
   fi
@@ -410,14 +409,13 @@ plan_fails() {
 # branch at the seven writes would re-derive the dry-run case, the content indent
 # and the failure policy at each of them.
 step_write() {
-  local verb="$1" policy=fatal dest rc=0
+  local verb="$1" dest rc=0 policy n
   shift
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
+  n=0
+  policy="$(take_policy "$@")" || n=$?
+  if [ "$n" -gt 0 ]; then
+    shift "$n"
+  fi
   dest="${1:-}"
   [ -n "$dest" ] || die "a write step needs a destination path"
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -490,6 +488,60 @@ parse_common_flags() {
       return 2
       ;;
     *)
+      return 0
+      ;;
+  esac
+}
+
+# ── The argument scaffold every one-run script shares ────────────────────
+# parse_one_run_args <usage-fn> [args…]
+# Reachability, Health and Admin each carried this scaffold by hand — the
+# legacy-DRY_RUN capture, the shared-flag loop, -h — and ADR-0010's promotion
+# rule (a procedure moves into the seam when a second consumer makes it real)
+# is met three times over. The fail-closed rule is a security property:
+# silently erasing DRY_RUN=1 could turn an expected dry run into a real root
+# install (the PR #45 incident), so it now has one writer. A one-run module
+# keeps only its own options; these three have none beyond the shared flags
+# and -h, so their mains call this directly and their hand-rolled parsers are
+# deleted. The usage function is called by name, directly.
+parse_one_run_args() {
+  local usage_fn="$1"
+  shift
+  local n
+  case "${OSL_DRY_RUN_ENV:-0}" in
+    0) ;;
+    1) DRY_RUN=1 ;;
+    *) die "DRY_RUN must be 0 or 1 (use --dry-run/-n)" ;;
+  esac
+  while [ $# -gt 0 ]; do
+    n=0
+    parse_common_flags "$@" || n=$?
+    if [ "$n" -gt 0 ]; then
+      shift "$n"
+      continue
+    fi
+    case "$1" in
+      -h|--help) "$usage_fn"; exit 0 ;;
+      *) die "unknown argument $1 (try --help)" ;;
+    esac
+  done
+}
+
+# take_policy — read a leading policy word off a step's arguments. Prints the
+# policy (fatal, warn or fallback; fatal when the first word is not a policy
+# word) and returns the number of arguments consumed (0 or 1) as the status —
+# the same convention as parse_common_flags, so the count travels without a
+# subshell losing anything. One writer for the policy vocabulary: run,
+# step_write, machine_install and install_packages each parsed the leading
+# word by hand before this.
+take_policy() {
+  case "${1:-}" in
+    fatal|warn|fallback)
+      printf '%s' "$1"
+      return 1
+      ;;
+    *)
+      printf 'fatal'
       return 0
       ;;
   esac
@@ -587,13 +639,12 @@ firewall_open() {
 # The caller owns which package provides what it needs — that name genuinely
 # differs per manager (openssh vs openssh-server) and is not a seam concern.
 machine_install() {
-  local policy=fatal pm
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
+  local policy n pm
+  n=0
+  policy="$(take_policy "$@")" || n=$?
+  if [ "$n" -gt 0 ]; then
+    shift "$n"
+  fi
   pm="$(machine package-manager)"
   case "$pm" in
     pacman)
@@ -696,6 +747,27 @@ install_sudoers() {
     die "sudoers syntax check failed — no grant was written"
   fi
   install_staged "$staging" "$dest" 440 root
+}
+
+# latest_appimage_url — one writer for a security-relevant parse.
+#
+# Read a GitHub "releases/latest" body on stdin and print the
+# browser_download_url of its first .AppImage asset — https only, or
+# nothing. The URL is later fetched and, on a wall, installed and executed
+# as root, so the scheme policy is part of the answer: plain http is
+# refused everywhere.
+#
+# The Flow, the admin helper and the live-ISO builder each answered this
+# question with their own regex and their own scheme acceptance — the helper
+# accepted http, the builder matched on the asset name — and real bugs hid
+# in the differences. They now share this module: build.sh inlines it into
+# the Port scripts and the admin helper, and iso/build-live.sh sources it.
+# It is a pure parse, not a Flow-seam procedure: it asks the Machine
+# nothing, so the helper stays a non-consumer of the seam (GLOSSARY Admin).
+latest_appimage_url() {
+  grep -oE '"browser_download_url":[[:space:]]*"https:[^"]+\.AppImage"' \
+    | head -n 1 \
+    | sed -E 's/.*"(https:[^"]+)"$/\1/'
 }
 
 #
@@ -1150,13 +1222,12 @@ require_adapter_contract() {
 # adapter's declaration and the policy is this side's, so a port cannot decide
 # what happens when an install fails.
 install_packages() {
-  local policy=fatal
-  case "${1:-}" in
-    fatal|warn|fallback)
-      policy="$1"
-      shift
-      ;;
-  esac
+  local policy n
+  n=0
+  policy="$(take_policy "$@")" || n=$?
+  if [ "$n" -gt 0 ]; then
+    shift "$n"
+  fi
   run "$policy" "${ADAPTER_INSTALL_COMMAND[@]}" "$@"
 }
 
@@ -1560,10 +1631,9 @@ probe_payload() {
   repo="${APPIMAGE_REPO:-$DEFAULT_APPIMAGE_REPO}"
   log "Checking $GITHUB_API/repos/$repo/releases/latest for a .AppImage asset"
   body="$(machine fetch "$GITHUB_API/repos/$repo/releases/latest")"
-  url="$(printf '%s\n' "$body" \
-    | grep -oE '"browser_download_url":\s*"[^"]+\.AppImage"' \
-    | head -n1 \
-    | sed -E 's/.*"(https:[^"]+)"$/\1/')" || true
+  # One resolver shared with the admin helper and the live builder
+  # (src/release-asset.sh): https only, first .AppImage asset.
+  url="$(printf '%s\n' "$body" | latest_appimage_url)" || true
   if [ -n "$url" ]; then
     record_fact payload ready
     record_fact payload_url "$url"
@@ -2066,10 +2136,12 @@ kiosk_hand_over_payload() {
 # the app on an X server nobody displays. ExecStartPre waits for the session to
 # publish one and the launcher reads it from the user manager, so Restart=always
 # covers a first run that is still too early.
-kiosk_install_unit() {
-  local unit_dir="/home/$KIOSK_USER/.config/systemd/user"
-  run mkdir -p "$unit_dir"
-  write_file "$unit_dir/$WALL_UNIT" <<EOF
+# The unit's content, emitted pure so the live-image generator
+# (iso/generate-live.sh) can bake the same bytes into the image's includes —
+# one writer for what the supervisor unit says, whether a flowed install writes
+# it or a live build places it.
+kiosk_unit_lines() {
+  cat <<EOF
 [Unit]
 Description=OpenSkyLight Kiosk
 After=graphical-session.target
@@ -2088,6 +2160,14 @@ RestartSec=3
 [Install]
 WantedBy=default.target
 EOF
+}
+
+kiosk_install_unit() {
+  local unit_dir="/home/$KIOSK_USER/.config/systemd/user"
+  run mkdir -p "$unit_dir"
+  # Process substitution, not a pipe: write_file must run in this shell so a
+  # fatal write still dies the run (a pipe would strand die in a subshell).
+  write_file "$unit_dir/$WALL_UNIT" < <(kiosk_unit_lines)
   # The group is the kiosk user's login group, which chown resolves on the
   # target: a plan has no business naming a group it cannot know.
   run chown -R "$KIOSK_USER:" "/home/$KIOSK_USER/.config"
@@ -2104,15 +2184,21 @@ EOF
 
 # The fallback supervisor: launched by the running session, so it inherits the
 # X environment, but nothing restarts it.
-kiosk_install_autostart() {
-  local autostart_dir="/home/$KIOSK_USER/.config/autostart"
-  run mkdir -p "$autostart_dir"
-  write_file "$autostart_dir/openskylight.desktop" <<EOF
+# The fallback supervisor's entry, emitted pure for the same reason as
+# kiosk_unit_lines: the live-image generator bakes these bytes too.
+kiosk_autostart_lines() {
+  cat <<EOF
 [Desktop Entry]
 Type=Application
 Name=OpenSkyLight Kiosk
 Exec=$KIOSK_LAUNCHER
 EOF
+}
+
+kiosk_install_autostart() {
+  local autostart_dir="/home/$KIOSK_USER/.config/autostart"
+  run mkdir -p "$autostart_dir"
+  write_file "$autostart_dir/openskylight.desktop" < <(kiosk_autostart_lines)
   run chown -R "$KIOSK_USER:" "/home/$KIOSK_USER/.config"
 }
 
