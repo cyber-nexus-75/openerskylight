@@ -36,26 +36,8 @@ like every script crossing this seam.
 USAGE
 }
 
-parse_health_args() {
-  local n
-  case "${OSL_DRY_RUN_ENV:-0}" in
-    0) ;;
-    1) DRY_RUN=1 ;;
-    *) die "DRY_RUN must be 0 or 1 (use --dry-run/-n)" ;;
-  esac
-  while [ $# -gt 0 ]; do
-    n=0
-    parse_common_flags "$@" || n=$?
-    if [ "$n" -gt 0 ]; then
-      shift "$n"
-      continue
-    fi
-    case "$1" in
-      -h|--help) health_usage; exit 0 ;;
-      *) die "unknown argument $1 (try --help)" ;;
-    esac
-  done
-}
+# The argument scaffold — legacy-DRY_RUN capture, shared flags, -h — is the
+# seam's parse_one_run_args; this module has no options of its own beyond them.
 
 # Resolve the account through the Machine, never through a placeholder path.
 # The login group is deliberately resolved on the target by chown user:, so no
@@ -270,7 +252,7 @@ health_summary() {
 }
 
 health_main() {
-  parse_health_args "$@"
+  parse_one_run_args health_usage "$@"
   require_machine_adapter
   require_root
 

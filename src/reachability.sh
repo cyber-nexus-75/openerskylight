@@ -31,28 +31,9 @@ Values other than 0 or 1 are refused.
 USAGE
 }
 
-parse_reachability_args() {
-  local n
-  case "${OSL_DRY_RUN_ENV:-0}" in
-    0) ;;
-    1) DRY_RUN=1 ;;
-    *) die "DRY_RUN must be 0 or 1 (use --dry-run/-n)" ;;
-  esac
-  while [ $# -gt 0 ]; do
-    # The shared flags come from the seam, so --plan-fail means here what it
-    # means in the Flow: repeatable, appending.
-    n=0
-    parse_common_flags "$@" || n=$?
-    if [ "$n" -gt 0 ]; then
-      shift "$n"
-      continue
-    fi
-    case "$1" in
-      -h|--help) reachability_usage; exit 0 ;;
-      *) die "unknown argument $1 (try --help)" ;;
-    esac
-  done
-}
+# The argument scaffold — legacy-DRY_RUN capture, shared flags, -h — is the
+# seam's parse_one_run_args (ADR-0010's promotion rule, met three times over);
+# this module has no options of its own beyond them.
 
 # The account a human logs in as, asked through the seam: under `curl | sudo -E
 # bash` it is whoever typed sudo, which is the account to put the key on.
@@ -198,7 +179,7 @@ reachability_summary() {
 }
 
 reachability_main() {
-  parse_reachability_args "$@"
+  parse_one_run_args reachability_usage "$@"
   [ -n "${AGENT_KEY:-}" ] || die "AGENT_KEY is required: pass the public key to authorize, e.g. AGENT_KEY='ssh-ed25519 …' sudo -E ./$SCRIPT_NAME"
   # The seam dispatches on a name built from the environment, so the adapter is
   # proved before the first question — the same guard the Flow's main runs. A

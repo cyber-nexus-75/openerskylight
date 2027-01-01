@@ -414,6 +414,40 @@ parse_common_flags() {
   esac
 }
 
+# ── The argument scaffold every one-run script shares ────────────────────
+# parse_one_run_args <usage-fn> [args…]
+# Reachability, Health and Admin each carried this scaffold by hand — the
+# legacy-DRY_RUN capture, the shared-flag loop, -h — and ADR-0010's promotion
+# rule (a procedure moves into the seam when a second consumer makes it real)
+# is met three times over. The fail-closed rule is a security property:
+# silently erasing DRY_RUN=1 could turn an expected dry run into a real root
+# install (the PR #45 incident), so it now has one writer. A one-run module
+# keeps only its own options; these three have none beyond the shared flags
+# and -h, so their mains call this directly and their hand-rolled parsers are
+# deleted. The usage function is called by name, directly.
+parse_one_run_args() {
+  local usage_fn="$1"
+  shift
+  local n
+  case "${OSL_DRY_RUN_ENV:-0}" in
+    0) ;;
+    1) DRY_RUN=1 ;;
+    *) die "DRY_RUN must be 0 or 1 (use --dry-run/-n)" ;;
+  esac
+  while [ $# -gt 0 ]; do
+    n=0
+    parse_common_flags "$@" || n=$?
+    if [ "$n" -gt 0 ]; then
+      shift "$n"
+      continue
+    fi
+    case "$1" in
+      -h|--help) "$usage_fn"; exit 0 ;;
+      *) die "unknown argument $1 (try --help)" ;;
+    esac
+  done
+}
+
 # ── The sign-off every seam-crossing script shares ───────────────────────
 # The sign-off is a report, so it derives from the run's own record stream:
 # what the run did, what failed and what it declined. A failure carries the
@@ -650,26 +684,8 @@ like every script crossing this seam.
 USAGE
 }
 
-parse_admin_args() {
-  local n
-  case "${OSL_DRY_RUN_ENV:-0}" in
-    0) ;;
-    1) DRY_RUN=1 ;;
-    *) die "DRY_RUN must be 0 or 1 (use --dry-run/-n)" ;;
-  esac
-  while [ $# -gt 0 ]; do
-    n=0
-    parse_common_flags "$@" || n=$?
-    if [ "$n" -gt 0 ]; then
-      shift "$n"
-      continue
-    fi
-    case "$1" in
-      -h|--help) admin_usage; exit 0 ;;
-      *) die "unknown argument $1 (try --help)" ;;
-    esac
-  done
-}
+# The argument scaffold — legacy-DRY_RUN capture, shared flags, -h — is the
+# seam's parse_one_run_args; this module has no options of its own beyond them.
 
 admin_preflight() {
   # The account that logs in and runs the agent's SSH session. Under
@@ -772,7 +788,7 @@ admin_summary() {
 }
 
 admin_main() {
-  parse_admin_args "$@"
+  parse_one_run_args admin_usage "$@"
   require_machine_adapter
   require_root
 
