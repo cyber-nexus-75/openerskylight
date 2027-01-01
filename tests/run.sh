@@ -1002,6 +1002,64 @@ case_the_declarations_emitter_is_one_mechanism() {
   fi
 }
 
+# The live image's content comes from the Flow's own emitters (ADR-0016): the
+# generator sources a fresh build and places the Flow's bytes, so the launcher
+# keeps the Flow's rollback semantics, the kiosk unit keeps its DISPLAY wait,
+# and the health unit exists at all — the hand-copied hooks that drifted from
+# all three are deleted. This case runs the generator (no root needed) and
+# compares its output against the emitters called directly, then checks the
+# thin hooks and the rollback copy the builder bakes.
+case_the_live_image_content_comes_from_the_flow() {
+  local tmp rc out hits=""
+  tmp="$(mktemp -d)"
+  rc=0
+  out="$(bash iso/generate-live.sh "$PUBLISHED" "$tmp/includes" "$tmp/hooks" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -rf "$tmp"
+    fail "the live generator failed: $out"
+    return
+  fi
+  bash -c '. "$1"; INSTALL_DIR="$WALL_INSTALL_DIR"; { printf "#!/bin/sh\n"; kiosk_authority_lines; kiosk_payload_exec_lines; printf "\n"; }' \
+    _ "$PUBLISHED/setup-linux.sh" > "$tmp/expected-launcher"
+  cmp -s "$tmp/expected-launcher" "$tmp/includes$KIOSK_LAUNCHER" \
+    || hits="${hits}launcher-differs-from-the-flow;"
+  bash -c '. "$1"; kiosk_unit_lines' _ "$PUBLISHED/setup-linux.sh" > "$tmp/expected-unit"
+  cmp -s "$tmp/expected-unit" "$tmp/includes$KIOSK_UNIT" \
+    || hits="${hits}kiosk-unit-differs-from-the-flow;"
+  bash -c '. "$1"; health_unit_lines' _ "$PUBLISHED/scripts/enable-health.sh" > "$tmp/expected-health-unit"
+  cmp -s "$tmp/expected-health-unit" "$tmp/includes$HEALTH_UNIT" \
+    || hits="${hits}health-unit-differs-from-the-flow;"
+  [ "$(stat -c %a "$tmp/includes$KIOSK_LAUNCHER")" = 755 ] \
+    || hits="${hits}launcher-mode;"
+  [ "$(stat -c %a "$tmp/includes$KIOSK_UNIT")" = 644 ] \
+    || hits="${hits}unit-mode;"
+  [ -x "$tmp/includes$HEALTH_SERVER" ] \
+    || hits="${hits}health-server-not-at-its-destination;"
+  [ -x "$tmp/includes/usr/local/sbin/openskylight-admin" ] \
+    || hits="${hits}admin-helper-not-at-its-destination;"
+  # The hooks are thin: no launcher body, no unit content inside them.
+  grep -lq 'not an AppImage' "$tmp/hooks"/*.chroot 2>/dev/null \
+    && hits="${hits}hook-carries-launcher-content;"
+  grep -lq 'ExecStartPre' "$tmp/hooks"/*.chroot 2>/dev/null \
+    && hits="${hits}hook-carries-unit-content;"
+  # The LightDM conf uses the Flow writer's key vocabulary.
+  grep -q 'autologin-session=openskylight' \
+    "$tmp/includes/etc/lightdm/lightdm.conf.d/70-openskylight-kiosk.conf" \
+    || hits="${hits}lightdm-conf-missing-flow-keys;"
+  # The committed hand-copied hooks are gone; the generator is the only writer.
+  [ -n "$(find iso/live/hooks -type f 2>/dev/null)" ] \
+    && hits="${hits}committed-hooks-remain;"
+  # The builder bakes the rollback copy so the launcher's rollback path is live.
+  grep -q 'WALL_ROLLBACK_SUFFIX' iso/build-live.sh \
+    || hits="${hits}builder-bakes-no-rollback-copy;"
+  rm -rf "$tmp"
+  if [ -z "$hits" ]; then
+    pass
+  else
+    fail "the live image content drifted from the Flow: $hits"
+  fi
+}
+
 # wall.json is the one declaration point for wall facts (ADR-0015): no
 # hand-written file re-declares the app repo or the declared ports as
 # literals. Generated files (setup-linux.sh, setup-cachyos.sh, enable-ssh.sh,

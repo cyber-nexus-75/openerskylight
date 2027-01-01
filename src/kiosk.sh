@@ -128,10 +128,12 @@ kiosk_hand_over_payload() {
 # the app on an X server nobody displays. ExecStartPre waits for the session to
 # publish one and the launcher reads it from the user manager, so Restart=always
 # covers a first run that is still too early.
-kiosk_install_unit() {
-  local unit_dir="/home/$KIOSK_USER/.config/systemd/user"
-  run mkdir -p "$unit_dir"
-  write_file "$unit_dir/$WALL_UNIT" <<EOF
+# The unit's content, emitted pure so the live-image generator
+# (iso/generate-live.sh) can bake the same bytes into the image's includes —
+# one writer for what the supervisor unit says, whether a flowed install writes
+# it or a live build places it.
+kiosk_unit_lines() {
+  cat <<EOF
 [Unit]
 Description=OpenSkyLight Kiosk
 After=graphical-session.target
@@ -150,6 +152,14 @@ RestartSec=3
 [Install]
 WantedBy=default.target
 EOF
+}
+
+kiosk_install_unit() {
+  local unit_dir="/home/$KIOSK_USER/.config/systemd/user"
+  run mkdir -p "$unit_dir"
+  # Process substitution, not a pipe: write_file must run in this shell so a
+  # fatal write still dies the run (a pipe would strand die in a subshell).
+  write_file "$unit_dir/$WALL_UNIT" < <(kiosk_unit_lines)
   # The group is the kiosk user's login group, which chown resolves on the
   # target: a plan has no business naming a group it cannot know.
   run chown -R "$KIOSK_USER:" "/home/$KIOSK_USER/.config"
@@ -166,15 +176,21 @@ EOF
 
 # The fallback supervisor: launched by the running session, so it inherits the
 # X environment, but nothing restarts it.
-kiosk_install_autostart() {
-  local autostart_dir="/home/$KIOSK_USER/.config/autostart"
-  run mkdir -p "$autostart_dir"
-  write_file "$autostart_dir/openskylight.desktop" <<EOF
+# The fallback supervisor's entry, emitted pure for the same reason as
+# kiosk_unit_lines: the live-image generator bakes these bytes too.
+kiosk_autostart_lines() {
+  cat <<EOF
 [Desktop Entry]
 Type=Application
 Name=OpenSkyLight Kiosk
 Exec=$KIOSK_LAUNCHER
 EOF
+}
+
+kiosk_install_autostart() {
+  local autostart_dir="/home/$KIOSK_USER/.config/autostart"
+  run mkdir -p "$autostart_dir"
+  write_file "$autostart_dir/openskylight.desktop" < <(kiosk_autostart_lines)
   run chown -R "$KIOSK_USER:" "/home/$KIOSK_USER/.config"
 }
 

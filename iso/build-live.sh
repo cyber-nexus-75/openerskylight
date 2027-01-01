@@ -89,15 +89,19 @@ rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 cp -r "$HERE/live/." "$BUILD_DIR/"
 
-# Copy scripts into the chroot includes.
-mkdir -p "$BUILD_DIR/includes/chroot/usr/local/bin"
-mkdir -p "$BUILD_DIR/includes/chroot/usr/local/sbin"
+# A fresh build at the point of use — the same contract build-installer.sh
+# verifies — because the generator sources these scripts: a stale committed
+# script can never bake stale content into the image.
+FRESH_OUT="$(mktemp -d)"
+trap 'rm -rf "$FRESH_OUT"' EXIT
+bash "$TREE/build.sh" --out "$FRESH_OUT" >/dev/null
 
-# The backup scripts were removed here (ADR-0011, enforced by the suite's
-# rejected-scripts case); the health server is the one remaining bin copy.
-# Unrolled rather than a single-item loop — shellcheck SC2066.
-[ -f "$TREE/scripts/openskylight-health" ] && cp "$TREE/scripts/openskylight-health" "$BUILD_DIR/includes/chroot/usr/local/bin/"
-[ -f "$TREE/scripts/openskylight-admin" ] && cp "$TREE/scripts/openskylight-admin" "$BUILD_DIR/includes/chroot/usr/local/sbin/"
+# The image's kiosk content and chroot hooks, emitted from the Flow's own
+# content emitters (ADR-0016): the launcher, the kiosk and health units, the
+# autostart and session entries, the LightDM conf, the two root tools, and
+# three thin hooks. The committed hand-copied hooks are gone — this is their
+# only writer.
+bash "$HERE/generate-live.sh" "$FRESH_OUT" "$BUILD_DIR/includes/chroot" "$BUILD_DIR/hooks/normal"
 
 # The wall's declarations as a sourced file, so the chroot hooks read facts
 # (ports, user, paths, ELF magic) instead of re-declaring them as literals
@@ -120,6 +124,12 @@ printf 'build-live.sh: downloading AppImage...\n'
 mkdir -p "$BUILD_DIR/includes/chroot$WALL_INSTALL_DIR"
 curl -fsSL "$APPIMAGE_URL" -o "$BUILD_DIR/includes/chroot$WALL_INSTALL_DIR/$WALL_PAYLOAD_FILE"
 chmod 755 "$BUILD_DIR/includes/chroot$WALL_INSTALL_DIR/$WALL_PAYLOAD_FILE"
+
+# The rollback copy the launcher and the admin helper keep in step: baked at
+# build time so the launcher's rollback path is live from first boot. A flowed
+# install writes it in the payload step; the live image bakes it here.
+cp "$BUILD_DIR/includes/chroot$WALL_INSTALL_DIR/$WALL_PAYLOAD_FILE" \
+   "$BUILD_DIR/includes/chroot$WALL_INSTALL_DIR/$WALL_PAYLOAD_FILE$WALL_ROLLBACK_SUFFIX"
 
 # ── Build ───────────────────────────────────────────────────────────────
 
