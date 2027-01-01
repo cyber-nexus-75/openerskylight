@@ -937,6 +937,42 @@ case_the_installer_preseed_carries_no_secrets() {
   fi
 }
 
+# The installer bakes what was built (ADR-0015), and freshness is now verified
+# at the point of use: the builder rebuilds the Published scripts into a
+# scratch directory and refuses a committed setup-linux.sh that differs from
+# the current src/ — before any netinst download. A maintainer who edits src/
+# and runs the builder directly cannot bake a stale bring-up into the artifact
+# that gets flashed to walls; until now the guarantee lived only in the
+# suite's freshness case, which may not have run.
+case_the_installer_refuses_a_stale_bring_up_script() {
+  local tmp rc out
+  tmp="$(mktemp -d)"
+  cp -r src wall.json build.sh iso setup-linux.sh "$tmp"/
+  # Break freshness the way a maintainer would: edit a Flow module without
+  # rebuilding the committed script.
+  printf '# stale-marker\n' >> "$tmp/src/flow.sh"
+  rc=0
+  out="$(XORRISO=/bin/true NETINST_ISO=/nonexistent bash "$tmp/iso/build-installer.sh" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ] && has "$out" "is stale"; then
+    pass
+  else
+    fail "a stale setup-linux.sh was not refused: rc=$rc out=$out"
+  fi
+  rm -rf "$tmp"
+  # A fresh tree passes the check and fails later, on the missing netinst —
+  # proof the refusal above is the freshness check and not a broken build.
+  tmp="$(mktemp -d)"
+  cp -r src wall.json build.sh iso setup-linux.sh "$tmp"/
+  rc=0
+  out="$(XORRISO=/bin/true NETINST_ISO=/nonexistent bash "$tmp/iso/build-installer.sh" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ] && has "$out" "netinst ISO not found" && ! has "$out" "is stale"; then
+    pass
+  else
+    fail "a fresh tree did not pass the freshness check: rc=$rc out=$out"
+  fi
+  rm -rf "$tmp"
+}
+
 # wall.json is the one declaration point for wall facts (ADR-0015): no
 # hand-written file re-declares the app repo or the declared ports as
 # literals. Generated files (setup-linux.sh, setup-cachyos.sh, enable-ssh.sh,
