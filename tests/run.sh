@@ -1060,18 +1060,31 @@ case_the_live_image_content_comes_from_the_flow() {
   fi
 }
 
-# wall.json is the one declaration point for wall facts (ADR-0015): no
-# hand-written file re-declares the app repo or the declared ports as
-# literals. Generated files (setup-linux.sh, setup-cachyos.sh, enable-ssh.sh,
-# scripts/) and docs may name them; hand-written code may not — the iso hooks
-# source the generated wall-declarations.sh instead.
+# wall.json is the one declaration point for wall facts (ADR-0015, extended by
+# ADR-0016): no hand-written code re-declares a declared value as a literal.
+# The literal list is derived from wall.json itself, so adding a fact extends
+# the guard automatically — the old hand-written list proved only 3 of the 13
+# facts and two drifts (the unit name in reachability's summary, the install
+# dir in build-live.sh) sat invisible until the derived list caught them.
+# Stated exclusions: docs (*.md) and comment lines are prose and may name
+# facts; and values that are plain lowercase words (kiosk_user's "kiosk") are
+# indistinguishable from the English word by grep — their declaration-once
+# property is carried by the WALL_* variable every consumer reads.
 case_the_wall_facts_are_declared_once() {
-  local hits=""
-  hits="$(grep -rn 'cyber-nexus-75/OpenSkyLight' \
-    src/ build.sh \
-    iso/build-installer.sh iso/build-live.sh iso/installer/ iso/live/ \
-    2>/dev/null || true)"
-  hits="$hits$(grep -rn '8420\|8421' iso/installer/ iso/live/ 2>/dev/null || true)"
+  local hits="" value
+  while IFS= read -r value; do
+    [ -n "$value" ] || continue
+    hits="$hits$(grep -rnF -- "$value" src/ iso/ build.sh 2>/dev/null \
+      | grep -v '\.md:' \
+      | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+  done < <(python3 -c '
+import json
+for v in json.load(open("wall.json")).values():
+    s = str(v)
+    if s.isalpha() and s.islower():
+        continue
+    print(s)
+')
   if [ -z "$hits" ]; then
     pass
   else
